@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+@testable import RecompStudioCore
+
+@Suite struct SDKManagerTests {
+    let sandbox: Sandbox
+    init() throws { sandbox = try Sandbox() }
+
+    private func manager() -> SDKManager {
+        SDKManager(libraryURL: sandbox.url("support/library.sqlite"), sdkFolder: sandbox.url("support/SDKs"), logger: AppLogger(folder: sandbox.url("logs")),
+                   tools: { ToolFinder() }, registry: sandbox.url("registry"))
+    }
+
+    /// Looks like an SDK, but its tool only prints a version.
+    @discardableResult
+    private func fakeSDK(_ path: String, version: String = "0.15.0", script: String? = nil) throws -> URL {
+        let tool = try sandbox.file("\(path)/bin/rexglue", "#!/bin/sh\n\(script ?? "echo \(version); echo A licence line")\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        try sandbox.file("\(path)/lib/cmake/rexglue/rexglueConfig.cmake", "")
+        return sandbox.url(path)
+    }
+
+    /// A release whose package is a local file.
+    private func release(_ package: URL, sha256: String) -> SDKCatalog.Release {
+        SDKCatalog.Release(version: "0.15.0", commit: String(repeating: "a", count: 40), packageURL: package, packageBytes: 0, packageSHA256: sha256,
+                           packageRoot: "mac-arm64", sourceURL: package, sourceTag: "v0.15.0")
+    }
+
+    @Test func addsAFolderAndKeepsIt() async throws {
+        try fakeSDK("pack/\(HostArchitecture.current.preset)")
+        let sdk = try await manager().add(folder: sandbox.url("pack"))
+        #expect(sdk.version == "0.15.0" && sdk.commit == nil && sdk.kind == .chosenFolder)
+        let again = manager()
+        #expect(try await again.installed() == [sdk])
+        try await again.add(folder: sdk.folder)
+        #expect(try await again.installed().count == 1)
+        let id = try #require(try await again.installed().first?.id)
+        try await again.remove(id)
+        #expect(try await again.installed().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: sdk.tool.path))
+    }
+
+    @Test func refusesOtherFoldersAndBrokenTools() async throws {
+        try sandbox.folder("empty")
+        try fakeSDK("broken", script: "echo dyld: missing >&2; exit 6")
+        let manager = manager()
+        await #expect { try await manager.add(folder: sandbox.url("empty")) } throws: { ($0 as? AppError)?.title == "This is not a ReXGlue SDK" }
+        await #expect { try await manager.add(folder: sandbox.url("broken")) } throws: { ($0 as? AppError)?.details?.contains("dyld: missing") == true }
+        #expect(try await manager.installed().isEmpty)
+    }
+
+    @Test func offersRegisteredSDKsOnly() async throws {
+        let sdk = try fakeSDK("elsewhere")
+        try sandbox.file("registry/abc", sdk.path + "\n")
+        try sandbox.file("registry/def", "/no/such/folder\n")
+        let manager = manager()
+        #expect(try await manager.found().map(\.path) == [sdk.path])
+        #expect(try await manager.resolve(version: nil, commit: nil) == .noneInstalled)
+        try await manager.add(folder: sdk)
+        #expect(try await manager.found().isEmpty)
+    }
+
+    @Test func keepsAProjectOnItsVersion() async throws {
+        let manager = manager()
+        let old = try await manager.add(folder: fakeSDK("old", version: "0.14.0"))
+        let new = try await manager.add(folder: fakeSDK("new"))
+        #expect(try await manager.resolve(version: nil, commit: nil) == .ready(new))
+        #expect(try await manager.resolve(version: "0.14.0", commit: nil) == .ready(old))
+        #expect(try await manager.resolve(version: "0.13.0", commit: "c") == .pinnedMissing(version: "0.13.0", commit: "c", available: new))
+    }
+
+    @Test func installsAPackageOnlyWhenItsChecksumMatches() async throws {
+        guard HostArchitecture.current == .appleSilicon else { return }
+        try fakeSDK("stage/mac-arm64")
+        let zip = sandbox.url("package.zip")
+        let result = try await ProcessRunner.run(ToolCommand(URL(filePath: "/usr/bin/ditto"), ["-c", "-k", "--keepParent", sandbox.url("stage/mac-arm64").path, zip.path], folder: sandbox.root, environment: [:])) { _ in }
+        #expect(result.succeeded)
+        let manager = manager()
+        let bad = release(zip, sha256: String(repeating: "0", count: 64))
+        await #expect { try await manager.installPackage(bad) { _ in } } throws: { ($0 as? AppError)?.title == "The download is not the expected file" }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("support/SDKs").path).isEmpty)
+        #expect(try await manager.installed().isEmpty)
+
+        let good = release(zip, sha256: try #require(try await FileFingerprinter.fingerprint(zip).sha256))
+        let sdk = try await manager.installPackage(good) { _ in }
+        #expect(sdk.kind == .prebuilt && sdk.commit == good.commit && sdk.packageSHA256 == good.packageSHA256)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("support/SDKs").path) == ["0.15.0-aaaaaaaa"])
+    }
+
+    /// Clones and builds the real SDK, which takes minutes and gigabytes. Set RECOMPSTUDIO_SOURCE_BUILD=1 to run it.
+    /// ReXGlue's install step adds an entry to ~/.cmake/packages/rexglue. The test removes the one that points to its own folder.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RECOMPSTUDIO_SOURCE_BUILD"] == "1"))
+    func buildsFromSource() async throws {
+        let sdk = try await manager().buildFromSource { event in
+            if case .step(let step) = event { print("STEP \(Date.now): \(step)") }
+        }
+        print("BUILT \(sdk)")
+        #expect(sdk.kind == .sourceBuild && sdk.version == SDKCatalog.current.version && sdk.commit == SDKCatalog.current.commit)
+        let registry = URL.homeDirectory.appending(path: ".cmake/packages/rexglue")
+        for file in try FileManager.default.contentsOfDirectory(at: registry, includingPropertiesForKeys: nil)
+        where try String(contentsOf: file, encoding: .utf8).contains(sandbox.root.lastPathComponent) {
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+}

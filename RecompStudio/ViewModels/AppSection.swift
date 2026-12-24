@@ -1,0 +1,54 @@
+/// The sidebar, in the order of the specification.
+enum AppSection: String, CaseIterable, Identifiable {
+    case dashboard, projects, gameAnalyzer, recompiler, compatibility, runtime, ps5Builder, logs, settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dashboard: "Dashboard"
+        case .projects: "Projects"
+        case .gameAnalyzer: "Game Analyzer"
+        case .recompiler: "Recompiler"
+        case .compatibility: "Compatibility"
+        case .runtime: "Runtime"
+        case .ps5Builder: "PS5 Builder"
+        case .logs: "Logs"
+        case .settings: "Settings"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .dashboard: "gauge.with.dots.needle.33percent"
+        case .projects: "folder"
+        case .gameAnalyzer: "doc.text.magnifyingglass"
+        case .recompiler: "cpu"
+        case .compatibility: "checklist"
+        case .runtime: "play.rectangle"
+        case .ps5Builder: "shippingbox"
+        case .logs: "text.alignleft"
+        case .settings: "gearshape"
+        }
+    }
+
+    /// Set for a section that does not work yet.
+    var plan: SectionPlan? {
+        switch self {
+        case .runtime:
+            SectionPlan(phase: "a later phase", summary: "Will start a built game on this Mac and keep its log.", items: [
+                "Starting and stopping the program that Recompiler built",
+                "Its output, speed and crashes",
+            ], note: "Until then, a game can only be started outside the app. What a PS5 runtime needs is on the PS5 Builder page.")
+        case .dashboard, .projects, .gameAnalyzer, .recompiler, .compatibility, .ps5Builder, .logs, .settings:
+            nil
+        }
+    }
+}
+
+struct SectionPlan {
+    let phase: String
+    let summary: String
+    let items: [String]
+    let note: String
+}

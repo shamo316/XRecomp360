@@ -1,0 +1,141 @@
+{
+  "format": 1,
+  "sdk_version": "0.15.0",
+  "sdk_commit": "0a5135fadf3befbf7782a7417cef68c730c5b443",
+  "areas": [
+    {
+      "id": "entry",
+      "title": "Program entry",
+      "interface": "REX_TITLE_APP, rex::app::TitleApp",
+      "work": "A normal main function that starts the app",
+      "sdk_change": "None"
+    },
+    {
+      "id": "start",
+      "title": "Runtime start",
+      "interface": "App::OnRegisterCoreModules, OnModules, OnRegisterModules",
+      "work": "Hands over the linked modules",
+      "sdk_change": "None. Shown on Linux only"
+    },
+    {
+      "id": "memory",
+      "title": "Guest memory",
+      "interface": "rex/memory/virtual_memory.h, src/kernel/memory.cpp",
+      "work": "Maps one block of direct memory at the addresses the guest expects, then checks the mirrored views",
+      "sdk_change": "New platform file, a PS5 branch beside MapViewsMac, and allow REX_PHYSICAL_OFFSET_IN_CODE on x86-64"
+    },
+    {
+      "id": "threads",
+      "title": "Threads",
+      "interface": "rex/platform/thread.h",
+      "work": "Large stacks in direct memory, user signals, no affinity",
+      "sdk_change": "New platform file. Copy the Mac choices"
+    },
+    {
+      "id": "fibers",
+      "title": "Fibers",
+      "interface": "rex::platform::Fiber",
+      "work": "Own x86-64 switch",
+      "sdk_change": "New platform file. The header stores a ucontext_t, so it changes too"
+    },
+    {
+      "id": "faults",
+      "title": "Faults",
+      "interface": "rex/platform/exception_handler.h",
+      "work": "Reads registers from the console's signal data",
+      "sdk_change": "New platform file, also for crash_posix.cpp"
+    },
+    {
+      "id": "clock",
+      "title": "Clock",
+      "interface": "rex::Clock",
+      "work": "CPU time counter",
+      "sdk_change": "New platform file"
+    },
+    {
+      "id": "graphics",
+      "title": "Graphics",
+      "interface": "IGraphicsDriver, IXenosGraphicsDriver",
+      "work": "Uses ReXGlue's own Vulkan driver with RADV linked in",
+      "sdk_change": "Start from a linked function instead of a loaded library (vulkan_instance.cpp)"
+    },
+    {
+      "id": "display",
+      "title": "Display",
+      "interface": "IUIDriver, NativeWindow",
+      "work": "One fixed screen",
+      "sdk_change": "Add a screen type to NativeWindow and to gpu::Surface, and create it with VK_KHR_display"
+    },
+    {
+      "id": "sound",
+      "title": "Sound",
+      "interface": "rex::apu::IAudioDriver",
+      "work": "One thread that asks for 256 samples and passes them to sceAudioOut. ReXGlue mixes to stereo when the driver says 2 channels",
+      "sdk_change": "None"
+    },
+    {
+      "id": "controller",
+      "title": "Controller",
+      "interface": "rex::hid::IInputDriver",
+      "work": "scePad. PadType::kPS5 already exists",
+      "sdk_change": "None for buttons, sticks, triggers and vibration. Light bar and trigger effects have no place and are left out"
+    },
+    {
+      "id": "files",
+      "title": "Files",
+      "interface": "TitlePaths settings, IFileSystemProvider",
+      "work": "Reads the game from the app folder",
+      "sdk_change": "Platform file for folders. Read disc images with pread instead of mapping them (filesystem/container.cpp)"
+    },
+    {
+      "id": "assets",
+      "title": "Assets",
+      "interface": "TitleApp::CreateGameSource",
+      "work": "Folder, package or disc image, as on the Mac",
+      "sdk_change": "None beyond Files"
+    },
+    {
+      "id": "modules",
+      "title": "Extra game modules (DLL files)",
+      "interface": "src/kernel/module_registry.cpp",
+      "work": "Links them in",
+      "sdk_change": "Accept a table of linked modules. Today they are always loaded as libraries"
+    },
+    {
+      "id": "lifecycle",
+      "title": "Start, exit, restart",
+      "interface": "App::OnInit, OnStop, platform::Relaunch",
+      "work": "Hides the splash screen and restarts through the system service",
+      "sdk_change": "Platform file for restart"
+    },
+    {
+      "id": "saves",
+      "title": "Saves",
+      "interface": "user_data_root setting, ReXGlue's content manager",
+      "work": "A folder the app may write to",
+      "sdk_change": "None expected"
+    },
+    {
+      "id": "messages",
+      "title": "Message boxes",
+      "interface": "IUIDriver::ShowMessageBox",
+      "work": "Drawn by the app and used with the controller",
+      "sdk_change": "Not studied fully"
+    },
+    {
+      "id": "log",
+      "title": "Log and crash report",
+      "interface": "platform::CrashReporterOptions",
+      "work": "Writes to the app's data folder",
+      "sdk_change": "Platform file"
+    }
+  ],
+  "elsewhere": [
+    {
+      "title": "ReXGlue linked into one program",
+      "platform": "Linux x86-64",
+      "date": "2026-12-24",
+      "result": "A made up test program ran with every ReXGlue module linked in. It drew nothing and no game was used."
+    }
+  ]
+}

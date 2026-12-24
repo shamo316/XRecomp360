@@ -1,0 +1,301 @@
+// Describes Xbox 360 executables as JSON. Part of RecompStudio.
+//
+//   xexinfo list <folder or image>            the executables in a game source
+//   xexinfo read <folder or image> <path>     one executable: identity, sections, imports and exports
+//
+// Everything is read by the ReXGlue SDK's own loader and nothing is written. A file that the SDK cannot open is an
+// error. The JSON goes to standard output and messages go to standard error.
+
+#include <rex/filesystem/file_system_factory.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/init.h>
+#include <rex/kernel/export.h>
+#include <rex/kernel/types/xex.h>
+#include <rex/logging/logger.h>
+#include <rex/version.h>
+
+#include <CommonCrypto/CommonDigest.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace rex::filesystem;
+using namespace rex::kernel;
+using rex::u16;
+using rex::u32;
+using rex::u8;
+
+namespace {
+
+[[noreturn]] void Fail(const std::string& message) { throw std::runtime_error(message); }
+
+std::string Quoted(std::string_view text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (c == '"' || c == '\\') out += std::string("\\") + c;
+    else if (byte < 0x20 || byte > 0x7E) out += std::format("\\u{:04x}", byte);
+    else out += c;
+  }
+  return out + "\"";
+}
+
+std::string Hex(std::span<const u8> bytes) {
+  std::string out;
+  for (const u8 b : bytes) out += std::format("{:02x}", b);
+  return out;
+}
+
+std::string SHA256(std::span<const u8> bytes) {
+  std::array<u8, CC_SHA256_DIGEST_LENGTH> digest{};
+  CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest.data());
+  return Hex(digest);
+}
+
+struct Source {
+  fs::path root;
+  std::unique_ptr<IContainerImage> image;
+
+  explicit Source(const fs::path& path) : root(path) {
+    if (fs::is_directory(path)) return;
+    auto opened = REX_FILES()->OpenContainer(path);
+    if (!opened) Fail(opened.error().GetDescription());
+    image = std::move(*opened);
+  }
+
+  std::vector<u8> Read(const std::string& path, size_t limit = SIZE_MAX) const {
+    std::vector<u8> bytes;
+    if (image) {
+      const ContainerNode* node = image->Find(path);
+      if (!node) Fail(path + " is not in the image");
+      bytes.resize(std::min<size_t>(node->info.size, limit));
+      for (size_t done = 0; done < bytes.size();) {
+        const auto count = image->Read(*node, done, std::span(bytes).subspan(done));
+        if (!count) Fail(count.error().GetDescription());
+        if (*count == 0) Fail(path + " ends too early");
+        done += *count;
+      }
+      return bytes;
+    }
+    std::ifstream file(root / path, std::ios::binary | std::ios::ate);
+    if (!file) Fail((root / path).string() + " could not be opened");
+    bytes.resize(std::min<size_t>(static_cast<size_t>(file.tellg()), limit));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) Fail(path + " could not be read");
+    return bytes;
+  }
+
+  /** Every file that starts with the magic of an XEX, with forward slashes in its path. */
+  std::vector<std::pair<std::string, rex::u64>> Executables() const {
+    std::vector<std::pair<std::string, rex::u64>> found;
+    const auto check = [&](std::string path, rex::u64 size) {
+      if (size < 4) return;
+      const auto magic = Read(path, 4);
+      if (std::memcmp(magic.data(), "XEX2", 4) != 0 && std::memcmp(magic.data(), "XEX1", 4) != 0) return;
+      std::ranges::replace(path, '\\', '/');
+      found.emplace_back(std::move(path), size);
+    };
+    if (image) {
+      for (const ContainerNode& node : image->GetNodes()) {
+        if (node.children.empty() && node.info.size > 0) check(image->GetNodePath(node), node.info.size);
+      }
+    } else {
+      for (const auto& entry : fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied)) {
+        if (entry.is_regular_file()) check(fs::relative(entry.path(), root).string(), entry.file_size());
+      }
+    }
+    std::ranges::sort(found);
+    return found;
+  }
+};
+
+/** Bounds checked access to the decoded image by guest address. */
+struct Memory {
+  std::vector<u8> bytes;
+  u32 base = 0;
+
+  const u8* At(rex::u64 address, rex::u64 size) const {
+    if (address < base || address - base + size > bytes.size()) return nullptr;
+    return bytes.data() + (address - base);
+  }
+  std::optional<u32> Big32(rex::u64 address) const {
+    const u8* p = At(address, 4);
+    return p ? std::optional<u32>(u32{p[0]} << 24 | u32{p[1]} << 16 | u32{p[2]} << 8 | p[3]) : std::nullopt;
+  }
+  std::optional<u32> Little(rex::u64 address, int size) const {
+    const u8* p = At(address, static_cast<rex::u64>(size));
+    if (!p) return std::nullopt;
+    u32 value = 0;
+    for (int i = 0; i < size; ++i) value |= u32{p[i]} << (8 * i);
+    return value;
+  }
+  std::string Text(rex::u64 address) const {
+    std::string text;
+    for (; text.size() < 512; ++address) {
+      const u8* p = At(address, 1);
+      if (!p || *p == 0) break;
+      text += static_cast<char>(*p);
+    }
+    return text;
+  }
+};
+
+struct Export {
+  u32 ordinal;
+  std::string name;
+  u32 address;
+};
+
+std::vector<Export> Exports(const IXEXImage& xex, const Memory& memory, std::vector<std::string>& warnings) {
+  std::vector<Export> exports;
+  if (const u32 table = xex.GetSecurity().export_table) {
+    const auto image_base = memory.Big32(table + offsetof(XEXExportTable, image_base_address));
+    const auto count = memory.Big32(table + offsetof(XEXExportTable, count));
+    const auto first = memory.Big32(table + offsetof(XEXExportTable, base));
+    if (!image_base || !count || !first || *count > 0x10000) {
+      warnings.push_back("The export table is outside the image, so its exports are not listed.");
+    } else {
+      for (u32 i = 0; i < *count; ++i) {
+        const auto offset = memory.Big32(table + offsetof(XEXExportTable, ordinal_offset) + rex::u64{4} * i);
+        if (offset && *offset) exports.push_back({*first + i, "", *offset + (*image_base << 16)});
+      }
+    }
+  }
+  if (const auto* directory = xex.GetOptHeader<XEXOptDataDirectory>(kXEXHeaderExportsByName)) {
+    const rex::u64 table = rex::u64{memory.base} + directory->offset;
+    const auto field = [&](size_t offset) { return memory.Little(table + offset, 4); };
+    const auto names = field(offsetof(X_IMAGE_EXPORT_DIRECTORY, NumberOfNames)), first = field(offsetof(X_IMAGE_EXPORT_DIRECTORY, Base));
+    const auto functions = field(offsetof(X_IMAGE_EXPORT_DIRECTORY, AddressOfFunctions)), name_table = field(offsetof(X_IMAGE_EXPORT_DIRECTORY, AddressOfNames)),
+               ordinals = field(offsetof(X_IMAGE_EXPORT_DIRECTORY, AddressOfNameOrdinals));
+    if (!names || !first || !functions || !name_table || !ordinals || *names > 0x10000) {
+      warnings.push_back("The table of named exports is outside the image, so the names are not listed.");
+      return exports;
+    }
+    for (u32 i = 0; i < *names; ++i) {
+      const auto name = memory.Little(table + *name_table + rex::u64{4} * i, 4), index = memory.Little(table + *ordinals + rex::u64{2} * i, 2);
+      const auto address = index ? memory.Little(table + *functions + rex::u64{4} * *index, 4) : std::nullopt;
+      if (!name || !address) continue;
+      const u32 guest = memory.base + *address;
+      const auto known = std::ranges::find(exports, guest, &Export::address);
+      if (known != exports.end() && known->name.empty()) known->name = memory.Text(table + *name);
+      else exports.push_back({*first + *index, memory.Text(table + *name), guest});
+    }
+  }
+  return exports;
+}
+
+std::string Join(const std::vector<std::string>& items) {
+  std::string out = "[";
+  for (const auto& item : items) out += (out.size() > 1 ? ",\n" : "") + item;
+  return out + "]";
+}
+
+std::string VersionText(XEXVersion v) { return std::format("{}.{}.{}.{}", static_cast<u32>(v.major), static_cast<u32>(v.minor), static_cast<u32>(v.build), static_cast<u32>(v.qfe)); }
+
+std::string Describe(const Source& source, const std::string& path) {
+  const std::vector<u8> file = source.Read(path);
+  auto parsed = REX_FILES()->ParseXEX(file);
+  if (!parsed) Fail(parsed.error().GetDescription());
+  const IXEXImage& xex = **parsed;
+  if (xex.IsPatch()) Fail(path + " is a title update. It changes another executable and has no program of its own.");
+  const XEXSecurityInfo& security = xex.GetSecurity();
+
+  // Codegen uses the page descriptors for the size of the image.
+  Memory memory;
+  memory.base = xex.GetOptHeaderValue(kXEXHeaderImageBaseAddress).value_or(security.load_address);
+  memory.bytes.resize(std::max(xex.GetImageSize(), security.image_size));
+  if (auto decoded = (*parsed)->Decode(file, memory.bytes); !decoded) Fail(decoded.error().GetDescription());
+  const auto pe = REX_FILES()->ParsePE(memory.bytes);
+  if (!pe) Fail(pe.error().GetDescription());
+
+  std::vector<std::string> warnings, sections, imports, exports;
+  for (const PESection& s : pe->sections) {
+    sections.push_back(std::format(R"({{"name":{},"address":{},"size":{},"executable":{},"writable":{}}})", Quoted(s.name), memory.base + s.address, s.size,
+                                   (s.flags & (kPESectionMemoryExecute | kPESectionContainsCode)) != 0, (s.flags & kPESectionMemoryWrite) != 0));
+  }
+  for (const XEXImportLibrary& library : xex.GetImports()) {
+    struct Item { u32 slot = 0, thunk = 0; };
+    std::map<u16, Item> items;
+    for (const u32 record : library.records) {
+      const auto value = memory.Big32(record);
+      if (!value) { warnings.push_back(std::format("An import record of {} at 0x{:08X} is outside the image.", library.name, record)); continue; }
+      // The high byte is the kind of record: a slot that holds an address, or a thunk that the game calls.
+      const u32 kind = *value >> 24;
+      Item& item = items[static_cast<u16>(*value)];
+      if (kind == 0) item.slot = record;
+      else if (kind == 1) item.thunk = record;
+      else warnings.push_back(std::format("An import record of {} at 0x{:08X} has the unknown kind {}.", library.name, record, kind));
+    }
+    const auto module = ModuleFromName(library.name);
+    std::vector<std::string> rows;
+    for (const auto& [ordinal, item] : items) {
+      const ExportEntry* entry = module ? FindByOrdinal(*module, ordinal) : nullptr;
+      rows.push_back(std::format(R"({{"ordinal":{},"name":{},"exported_by_sdk":{},"variable":{},"slot":{},"thunk":{}}})", ordinal, entry ? Quoted(entry->name) : "null", entry != nullptr,
+                                 entry ? entry->type == ExportType::kVariable : item.thunk == 0, item.slot ? std::to_string(item.slot) : "null", item.thunk ? std::to_string(item.thunk) : "null"));
+    }
+    imports.push_back(std::format(R"({{"library":{},"version":{},"minimum_version":{},"is_kernel":{},"functions":{}}})", Quoted(library.name), Quoted(VersionText(library.version)),
+                                  Quoted(VersionText(library.min_version)), module.has_value(), Join(rows)));
+  }
+  for (const Export& e : Exports(xex, memory, warnings)) {
+    exports.push_back(std::format(R"({{"ordinal":{},"name":{},"address":{}}})", e.ordinal, e.name.empty() ? "null" : Quoted(e.name), e.address));
+  }
+
+  std::string identity = R"("title_id":null,"media_id":null,"version":null,"base_version":null)";
+  if (const auto* info = xex.GetOptHeader<XEXOptExecutionInfo>(kXEXHeaderExecutionInfo)) {
+    identity = std::format(R"("title_id":"{:08X}","media_id":"{:08X}","version":"{}","base_version":"{}","disc":{},"disc_count":{})", static_cast<u32>(info->title_id), static_cast<u32>(info->media_id),
+                           VersionText(XEXVersion{static_cast<u32>(info->version_value)}), VersionText(XEXVersion{static_cast<u32>(info->base_version_value)}), static_cast<u32>(info->disc_number), static_cast<u32>(info->disc_count));
+  }
+  const auto* original = xex.GetOptHeader<XEXOptOriginalPEName>(kXEXHeaderOriginalPEName);
+  const u32 flags = static_cast<u32>(static_cast<XEXModuleFlags>(xex.GetHeader().module_flags));
+  std::vector<std::string> quoted;
+  for (const auto& w : warnings) quoted.push_back(Quoted(w));
+  const auto digest = std::span<const u8>(security.section_digest);
+  const bool has_digest = std::ranges::any_of(digest, [](u8 b) { return b != 0; });
+  return std::format(R"("path":{},"byte_count":{},"sha256":"{}",{},
+"original_name":{},"is_title":{},"is_dll":{},"load_address":{},"image_size":{},"entry_point":{},"section_digest":{},
+"sections":{},
+"imports":{},
+"exports":{},
+"warnings":{})", Quoted(path), file.size(), SHA256(file), identity, original ? Quoted(original->name) : "null", (flags & kXEXModuleTitle) != 0, (flags & kXEXModuleDLLModule) != 0, memory.base, xex.GetImageSize(),
+                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), Join(quoted));
+}
+
+std::string Run(const std::vector<std::string>& args) {
+  if (args.size() == 2 && args[0] == "list") {
+    std::vector<std::string> rows;
+    for (const auto& [path, size] : Source(args[1]).Executables()) rows.push_back(std::format(R"({{"path":{},"byte_count":{}}})", Quoted(path), size));
+    return R"("executables":)" + Join(rows);
+  }
+  if (args.size() == 3 && args[0] == "read") return Describe(Source(args[1]), args[2]);
+  Fail("usage: xexinfo list <folder or image> | xexinfo read <folder or image> <path>");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // The SDK writes its log lines to the console, which would mix with the JSON.
+  if (auto quiet = REX_LOGGER().console.Set(false); !quiet) std::fprintf(stderr, "%s\n", quiet.error().GetDescription().c_str());
+  if (auto started = rex::Init({.core_modules = {"rexfilesystem"}}); !started) {
+    std::fprintf(stderr, "%s\n", started.error().GetDescription().c_str());
+    return 2;
+  }
+  int code = 0;
+  try {
+    const std::string body = Run({argv + 1, argv + argc});
+    std::printf("{\"format\":1,\"sdk_version\":\"%s\",\n%s}\n", REXGLUE_VERSION_STRING, body.c_str());
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    code = 1;
+  }
+  rex::Shutdown();
+  return code;
+}

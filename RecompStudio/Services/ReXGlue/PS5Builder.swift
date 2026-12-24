@@ -1,0 +1,287 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Where the PS5 version of a project is kept, and what of it is there.
+public struct PS5Output: Sendable, Equatable {
+    /// `ps5` in the ReXGlue project.
+    public let root: URL
+    public let appID: String
+    public let title: String
+
+    public init(_ project: Project) {
+        root = project.rexFolder.appending(path: "ps5", directoryHint: .isDirectory)
+        appID = project.ps5AppID ?? Self.standardAppID(project.id)
+        title = project.ps5Title ?? project.displayName
+    }
+
+    /// The app as a folder: the program, the console's files about it, and the game.
+    public var app: URL { root.appending(path: appID, directoryHint: .isDirectory) }
+    public var game: URL { app.appending(path: "game", directoryHint: .isDirectory) }
+    public var program: URL { app.appending(path: "eboot.bin") }
+    public var packages: URL { root.appending(path: "pkg", directoryHint: .isDirectory) }
+    /// The icon the person chose, already in the console's size.
+    public var icon: URL { root.appending(path: "icon0.png") }
+
+    public var hasGame: Bool { Self.executable(in: game) != nil }
+    public var hasProgram: Bool { FileManager.default.fileExists(atPath: program.path) }
+    public var hasIcon: Bool { FileManager.default.fileExists(atPath: icon.path) }
+    public var package: URL? {
+        ((try? FileManager.default.contentsOfDirectory(at: packages, includingPropertiesForKeys: nil)) ?? [])
+            .first { $0.pathExtension == "pkg" && $0.lastPathComponent.contains("-\(appID)_") }
+    }
+
+    /// The same project always gets the same id, because the console keeps saves by it. The range was picked to stay away from
+    /// the ids of games in shops, and from those of the test programs in the PS5 runtime.
+    static func standardAppID(_ project: UUID) -> String {
+        let number = withUnsafeBytes(of: project.uuid) { $0.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 } }
+        return "PPSA\(90_000 + number % 9_000)"
+    }
+
+    public static func isAppID(_ text: String) -> Bool { text.wholeMatch(of: /PPSA[0-9]{5}/) != nil }
+
+    /// A disc can write the name as Default.xex.
+    static func executable(in game: URL) -> URL? {
+        (try? FileManager.default.contentsOfDirectory(atPath: game.path))?.first { $0.lowercased() == "default.xex" }.map { game.appending(path: $0) }
+    }
+}
+
+/// The programs and scripts of the PS5 steps. They are in folders of their own, and the app runs them as separate programs.
+public struct PS5Kit: Sendable {
+    /// The folder with `ps5-status.json`.
+    public let backend: URL
+    /// The folder with `vm.sh`.
+    public let toolchain: URL
+
+    public init(backend: URL, toolchain: URL) {
+        self.backend = backend
+        self.toolchain = toolchain
+    }
+
+    var buildScript: URL { backend.appending(path: "rexglue/build-game.sh") }
+    var packageScript: URL { backend.appending(path: "make-pkg.sh") }
+    var startScript: URL { toolchain.appending(path: "start.sh") }
+    /// Next to the build tools.
+    static func packageTools(_ toolchain: URL) -> URL { toolchain.deletingLastPathComponent().appending(path: "pkg-tools", directoryHint: .isDirectory) }
+
+    func environment(_ finder: ToolFinder) -> [String: String] {
+        finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path]) { $1 }
+    }
+
+    func require(_ files: [URL]) throws {
+        guard let missing = files.first(where: { !FileManager.default.isExecutableFile(atPath: $0.path) }) else { return }
+        throw AppError(title: "A part of the PS5 build tools is missing", explanation: "There is no program at \(missing.path).", suggestion: "See the list of build tools on the PS5 Builder page.")
+    }
+
+    var isLinuxRunning: Bool {
+        get async {
+            var environment = ToolFinder().environment
+            environment["LIMA_HOME"] = toolchain.appending(path: "home").path
+            let command = ToolCommand(toolchain.appending(path: "lima/bin/limactl"), ["list", "ps5check", "--format", "{{.Status}}"], folder: toolchain, environment: environment)
+            return (try? await ProcessRunner.capture(command))?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "Running"
+        }
+    }
+}
+
+/// The output of the PS5 scripts and of `rexglue vfs dump`.
+public struct PS5OutputParser: OutputParser {
+    public private(set) var activity: RunActivity?
+    public private(set) var summary: String?
+    public private(set) var lastLine: String?
+    private var build = BuildOutputParser()
+
+    public init(_ activity: String) { self.activity = RunActivity(activity) }
+
+    public var diagnostics: [Diagnostic] { build.diagnostics }
+
+    public mutating func read(_ line: OutputLine) {
+        let text = line.text.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty { lastLine = text }
+        build.read(line)
+        if let step = build.activity, step.step != nil { activity = step }
+        if text.hasPrefix("=== ") { activity = RunActivity(String(text.dropFirst(4))) }
+        if let match = text.wholeMatch(of: /Bytes: +(\d+)/), let bytes = Int64(match.1) { summary = "\(bytes.formatted(.byteCount(style: .file))) unpacked" }
+    }
+}
+
+/// The three steps from a recompiled project to a `.pkg`. Everything is written below `ps5` in the ReXGlue project. The game source is only read.
+/// The result holds the game of the person who made it, and only a console that was opened for homebrew accepts it.
+extension Recompiler {
+    /// Puts a copy of the game's files into the app folder.
+    @discardableResult
+    public func unpackForPS5(_ project: Project, sdk: SDKInstallation, onEvent: @escaping Handler) async throws -> ToolRun {
+        try await exclusive(project) {
+            try requireWritable(project)
+            try requireGame(project)
+            try await requireOneExecutable(project)
+            try await requireUnchangedSource(project)
+            guard let source = project.gameSource else { throw CancellationError() }
+            let output = PS5Output(project), files = FileManager.default
+            try PathValidator.checkSeparate(output.root, role: "PS5 folder", from: source.url)
+            try createFolder(output.app)
+            try Self.requireSpace(Self.size(source.url) + (1 << 30), at: output.app)
+            let partial = output.app.appending(path: ".game-unfinished", directoryHint: .isDirectory)
+            try? files.removeItem(at: partial)
+            defer { try? files.removeItem(at: partial) }
+            let command = source.kind == .folder
+                // -c shares the data with the original where the disk can do that, so the copy takes no room.
+                ? ToolCommand(URL(filePath: "/bin/cp"), ["-cR", source.url.path, partial.path], folder: output.app, environment: tools().environment)
+                : ToolCommand(sdk.tool, ["vfs", "dump", source.url.path, partial.path], folder: output.app, environment: tools().environment)
+            return try await run(.ps5Files, command, project: project, sdk: sdk, parser: PS5OutputParser("Reading \(source.url.lastPathComponent)"), onEvent: onEvent) { _, _, note in
+                guard PS5Output.executable(in: partial) != nil else {
+                    throw AppError(title: "The game has no default.xex", explanation: "There is none at the top of \(source.url.path).", suggestion: "The PS5 program starts default.xex. Choose the folder or image that holds it.")
+                }
+                let update = partial.appending(path: "$SystemUpdate")
+                if files.fileExists(atPath: update.path) {
+                    try files.removeItem(at: update)
+                    note("Left out $SystemUpdate, an update for the Xbox 360 that the game does not use.")
+                }
+                if files.fileExists(atPath: output.game.path) {
+                    _ = try files.replaceItemAt(output.game, withItemAt: partial)
+                } else {
+                    try files.moveItem(at: partial, to: output.game)
+                }
+            }
+        }
+    }
+
+    /// Compiles the generated code with the PS5 version of ReXGlue. The Linux build system is started for it and stopped again when it was not running.
+    @discardableResult
+    public func buildForPS5(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> ToolRun {
+        try await exclusive(project) {
+            try requireWritable(project)
+            try await requireOneExecutable(project)
+            try kit.require([kit.buildScript, kit.startScript, kit.toolchain.appending(path: "vm.sh")])
+            guard sdk.version == "0.15.0" else {
+                throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version), and its code does not fit the PS5 changes.", suggestion: "Use ReXGlue 0.15.0 in this project and generate the code again.")
+            }
+            guard let codegen = try await store.lastSuccessfulCodegen(for: project.id) else {
+                throw AppError(title: "There is no generated code yet", explanation: "Code generation has not succeeded for this project in XRecomp360.", suggestion: "Generate code on the Recompiler page first.")
+            }
+            let output = PS5Output(project)
+            let name = (try Self.manifest(of: project)).flatMap { try? RexManifestReader.read($0).name } ?? project.rexName
+            guard FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/default/sources.cmake").path) else {
+                throw AppError(title: "The generated code is at another place", explanation: "The PS5 build reads generated/default in \(project.rexFolder.path), and there is none.", suggestion: "Set out_directory_path to generated/default in the manifest and generate the code again.")
+            }
+            try createFolder(output.root)
+            let environment = kit.environment(tools())
+            let wasRunning = await kit.isLinuxRunning
+            func stopLinux() async {
+                guard !wasRunning else { return }
+                let command = ToolCommand(kit.startScript, ["stop"], folder: kit.toolchain, environment: environment)
+                // A cancelled task would not start it, so it runs in a task of its own.
+                _ = await Task { try? await ProcessRunner.capture(command) }.value
+            }
+            do {
+                if !wasRunning {
+                    onEvent(.line(OutputLine(.app, "Starting the Linux build system. It stops again after the build.")))
+                    let start = try await ProcessRunner.capture(ToolCommand(kit.startScript, [], folder: kit.toolchain, environment: environment))
+                    try Task.checkCancellation()
+                    guard start.result.succeeded else {
+                        throw AppError(title: "The Linux build system did not start", explanation: String((start.stdout + "\n" + start.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
+                    }
+                }
+                let command = ToolCommand(kit.buildScript, [project.rexFolder.path, name, output.appID, output.title], folder: output.root, environment: environment)
+                let result = try await run(.ps5Build, command, project: project, sdk: sdk, isForced: codegen.isForced, parser: PS5OutputParser("Preparing"), onEvent: onEvent) { run, _, _ in
+                    guard output.hasProgram else { throw AppError(title: "No PS5 program was made", explanation: "There is none at \(output.program.path).", suggestion: "") }
+                    run.summary = "The program for \(output.appID) was built. That does not say that it works on a console"
+                }
+                await stopLinux()
+                return result
+            } catch {
+                await stopLinux()
+                throw error
+            }
+        }
+    }
+
+    /// Packs the app folder and has the result checked by two programs and a comparison of all files.
+    @discardableResult
+    public func packageForPS5(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> ToolRun {
+        try await exclusive(project) {
+            try requireWritable(project)
+            try kit.require([kit.packageScript])
+            let output = PS5Output(project)
+            guard output.hasGame, output.hasProgram else {
+                throw AppError(title: "The app folder is not complete", explanation: "\(output.app.path) needs the game's files and the PS5 program.", suggestion: "Do the first two steps.")
+            }
+            // The package, its unpacked copy for the comparison, and the packer's own files exist at the same time.
+            try Self.requireSpace(3 * Self.size(output.app) + (1 << 30), at: output.root)
+            try output.finishApp()
+            let command = ToolCommand(kit.packageScript, [output.app.path, output.packages.path], folder: output.root, environment: kit.environment(tools()))
+            // A program from forced code stays marked.
+            let isForced = try await store.runs(for: project.id, limit: 1_000).first { $0.kind == .ps5Build && $0.outcome == .succeeded }?.isForced ?? false
+            return try await run(.ps5Package, command, project: project, sdk: sdk, isForced: isForced, parser: PS5OutputParser("Packing"), onEvent: onEvent) { run, _, _ in
+                guard let package = output.package else { throw AppError(title: "No package was made", explanation: "There is none in \(output.packages.path).", suggestion: "") }
+                run.summary = "\(package.lastPathComponent), \(Self.size(package).formatted(.byteCount(style: .file))). Checked on this Mac, not on a console"
+            }
+        }
+    }
+
+    /// The PS5 program holds one executable. A game that loads more of its code from DLL modules would stop there.
+    private func requireOneExecutable(_ project: Project) async throws {
+        guard project.entrypointPath?.lowercased() == "default.xex" else {
+            throw AppError(title: "The PS5 version starts default.xex", explanation: "The executable of this project is \(project.entrypointPath ?? "not chosen").", suggestion: "Choose the folder, package or image with default.xex at its top on the Dashboard.")
+        }
+        let releases = try await store.releases(for: project.id)
+        guard releases.count < 2, releases.flatMap(\.modules).allSatisfy({ !$0.isDLL }) else {
+            throw AppError(title: "The PS5 version holds one executable for now", explanation: "This project has several releases or DLL modules, and the PS5 build cannot join them yet.", suggestion: "Make a project with one release and no DLL modules, if the game runs that way.")
+        }
+    }
+
+    private static func requireSpace(_ bytes: Int64, at folder: URL) throws {
+        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < bytes else { return }
+        throw AppError(title: "There is not enough free space", explanation: "This step needs up to \(bytes.formatted(.byteCount(style: .file))), and \(free.formatted(.byteCount(style: .file))) are free.", suggestion: "Free some space, or move the project to another disk.")
+    }
+
+    /// The size of a file, or of all files in a folder.
+    static func size(_ url: URL) -> Int64 {
+        func one(_ url: URL) -> Int64 { Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return one(url) }
+        var total: Int64 = 0
+        for case let file as URL in FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) ?? .init() { total += one(file) }
+        return total
+    }
+}
+
+extension PS5Output {
+    /// Writes the present title and icon into the app folder, so that changing them needs no new build.
+    func finishApp() throws {
+        let file = app.appending(path: "sce_sys/param.json")
+        do {
+            guard var param = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], var names = param["localizedParameters"] as? [String: Any],
+                  let language = names["defaultLanguage"] as? String, var name = names[language] as? [String: Any], param["titleId"] as? String == appID else {
+                throw AppError(title: "The app folder is not as expected", explanation: "\(file.path) has another form or app id.", suggestion: "Build the PS5 program again.")
+            }
+            name["titleName"] = title
+            names[language] = name
+            param["localizedParameters"] = names
+            try JSONSerialization.data(withJSONObject: param, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(to: file, options: .atomic)
+            if hasIcon { try Data(contentsOf: icon).write(to: app.appending(path: "sce_sys/icon0.png"), options: .atomic) }
+        } catch {
+            throw AppError.wrap(error, title: "The title and icon could not be written", suggestion: "Build the PS5 program again.")
+        }
+    }
+
+    /// Keeps a picture as the icon: 512 by 512 pixels, cut to a square from its middle. The picture itself is only read.
+    public func setIcon(from picture: URL) throws {
+        let side = 512
+        guard let source = CGImageSourceCreateWithURL(picture as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw AppError(title: "The picture could not be read", explanation: "\(picture.lastPathComponent) is not a picture that macOS knows.", suggestion: "Choose a PNG or JPEG file.")
+        }
+        let scale = CGFloat(side) / CGFloat(min(image.width, image.height))
+        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (CGFloat(side) - size.width) / 2, y: (CGFloat(side) - size.height) / 2, width: size.width, height: size.height))
+        let data = NSMutableData()
+        guard let result = context.makeImage(), let writer = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(writer, result, nil)
+        guard CGImageDestinationFinalize(writer) else { return }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try (data as Data).write(to: icon, options: .atomic)
+    }
+
+    public func removeIcon() throws { if hasIcon { try FileManager.default.removeItem(at: icon) } }
+}

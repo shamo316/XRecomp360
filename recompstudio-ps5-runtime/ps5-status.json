@@ -1,0 +1,182 @@
+{
+ "format": 1,
+ "sdk_version": "0.15.0",
+ "areas": {
+  "entry": {
+   "status": "tested on hardware",
+   "note": "Started by websrv from /data/homebrew, and as an installed app from its tile.",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "The program started, ran a recompiled test program and ended by itself"
+    },
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "32fb77e5",
+     "passed": true,
+     "result": "As an installed app the program started, ran a recompiled test program and ended by itself"
+    }
+   ]
+  },
+  "start": {
+   "status": "tested on hardware",
+   "note": "With stand-ins for screen, sound and controller, and the null graphics driver.",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "ReXGlue started with its modules linked in, loaded the test program and shut down"
+    }
+   ]
+  },
+  "memory": {
+   "status": "tested on hardware",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "4.5 GB mapped at 0x400000000 and 0x500000000, and the recompiled program used it"
+    }
+   ]
+  },
+  "threads": {
+   "status": "tested on hardware",
+   "note": "Thread priorities are stored and not applied.",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "Threads ran, paused, continued and were stopped from outside. Two guest threads worked together"
+    }
+   ]
+  },
+  "fibers": {
+   "status": "tested on hardware",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "1000 of 1000 visits, each with an exception inside the fiber"
+    }
+   ]
+  },
+  "faults": {
+   "status": "tested on hardware",
+   "note": "Vector registers are not read.",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "A read and a write were caught and told apart, with the right address"
+    }
+   ]
+  },
+  "clock": {
+   "status": "tested on hardware",
+   "tests": [
+    {
+     "date": "2026-12-23",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "f0caba77",
+     "passed": true,
+     "result": "0.2001 s counted in 0.2001 s"
+    }
+   ]
+  },
+  "files": {
+   "status": "tested on hardware",
+   "note": "The game has to be unpacked into the app's folder. Disc images and packages over 256 MB cannot be opened.",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "8e222899",
+     "passed": true,
+     "result": "A recompiled program read a 300 MB file at 1, 256 and 299 MB"
+    }
+   ]
+  },
+  "log": {
+   "status": "compiles",
+   "note": "The log text was seen in websrv. ReXGlue's own crash report was not tried on the console."
+  },
+  "graphics": {
+   "status": "tested on hardware",
+   "note": "Checked with a made-up test program. N3's first mission was also played on the console on 24 December 2026.",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "61ff91fd",
+     "passed": true,
+     "result": "600 pictures drawn with Xbox 360 shaders at 66 a second, and 917,988 compared points of the last one were right"
+    }
+   ]
+  },
+  "display": {
+   "status": "tested on hardware",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "61ff91fd",
+     "passed": true,
+     "result": "The test program's pictures were shown on the TV"
+    }
+   ]
+  },
+  "sound": {
+   "status": "tested on hardware",
+   "note": "Stereo.",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "8e222899",
+     "passed": true,
+     "result": "Tones on the left, the right and both sides, heard on the correct sides"
+    }
+   ]
+  },
+  "controller": {
+   "status": "tested on hardware",
+   "note": "The touch pad takes the place of Back.",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "8e222899",
+     "passed": true,
+     "result": "All 16 buttons, both sticks and both triggers arrived, 3600 readings without a failure, and the vibration was felt"
+    }
+   ]
+  }
+ }
+}

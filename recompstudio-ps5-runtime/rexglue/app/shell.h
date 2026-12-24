@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the test program (main.cpp) and a game (game_main.cpp) share: the log file, the crash report and the start of ReXGlue.
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <rex/app/title_app.h>
+#include <rex/chrono.h>
+#include <rex/logging/logger.h>
+#include <rex/memory/virtual_memory.h>
+#include <rex/module.h>
+#include <rex/platform/exception_handler.h>
+#include <rex/platform/thread.h>
+#include <rex/string/text.h>
+
+#include GAME_INIT_HEADER
+
+#ifdef __PROSPERO__
+#include "base/signal_registers_ps5.h"
+// The program is an installed app. It sees its own folder as /app0, and the system keeps /download0 for it.
+#define DATA_FOLDER "/download0"
+extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, size_t size, int wait);
+extern "C" int sceSystemServiceHideSplashScreen();
+extern "C" int sceKernelAvailableFlexibleMemorySize(size_t* size);
+extern "C" void ps5_count_stacks(unsigned* ours, unsigned* refused);  // ../../graphics/src/threads_ps5.c
+extern "C" size_t sceKernelGetDirectMemorySize();
+extern "C" int sceKernelAvailableDirectMemorySize(int64_t first, int64_t end, size_t alignment, int64_t* physical, size_t* size);
+#else
+#define DATA_FOLDER "/tmp/recompforge/rexglue"
+#endif
+
+// REX_DECLARE_MODULE's function, once per module, renamed by CMakeLists.txt.
+#define MODULE(id) extern "C" rex::IInterface* ReXCreateInterface_##id(const char*, rex::u32)
+MODULE(filesystem);
+MODULE(xam);
+MODULE(xbdm);
+MODULE(kernel);
+MODULE(hid);
+MODULE(apu);
+MODULE(ui);
+MODULE(gpu);
+MODULE(gpu_null);
+MODULE(gpu_vulkan);
+rex::IModule& ConsoleDriverModule();
+
+namespace {
+
+using namespace std::chrono_literals;
+
+FILE* log_file;
+
+void Say(const char* format, ...) {
+  char line[600];
+  va_list list;
+  va_start(list, format);
+  std::vsnprintf(line, sizeof line, format, list);
+  va_end(list);
+#ifndef __PROSPERO__  // nobody sees the text of an installed app, so it only goes to the log file
+  std::printf("%s\n", line);
+  std::fflush(stdout);
+#endif
+  if (log_file) {
+    std::fprintf(log_file, "%s\n", line);
+    std::fflush(log_file);
+  }
+}
+
+/// Shows a message in the corner of the console's screen.
+void Notify([[maybe_unused]] const char* text) {
+#ifdef __PROSPERO__
+  static struct {
+    uint8_t unknown[45];
+    char message[3075];
+  } request;
+  std::snprintf(request.message, sizeof request.message, "RecompForge %s: %s", GAME_NAME, text);
+  sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
+#endif
+}
+
+// ---- If something goes wrong
+
+/// On the console _exit was refused with signal 12, so this ends the program in the hardest way first.
+[[noreturn]] void EndNow() {
+  for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) signal(number, SIG_DFL);
+  kill(getpid(), SIGKILL);
+  _exit(1);
+}
+
+#ifdef __PROSPERO__
+extern "C" __attribute__((visibility("hidden"))) unsigned char __image_start[], __text_end[];
+
+void WriteLine(const char* text, int length) {
+  if (log_file) [[maybe_unused]] ssize_t written = write(fileno(log_file), text, static_cast<size_t>(length));
+}
+
+/// Prints places in the program as distances from its start, which can be looked up in the copy with symbols.
+void OnCrash(int number, siginfo_t* info, void* context) {
+  const auto& r = rex::platform::detail::RegistersOf(context);
+  const auto start = reinterpret_cast<uintptr_t>(__image_start), end = reinterpret_cast<uintptr_t>(__text_end);
+  // A second crash, such as one in this function, ends the program at once.
+  for (int other : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) signal(other, SIG_DFL);
+  char text[200];
+  WriteLine(text, std::snprintf(text, sizeof text, "CRASH signal %d at +%lx (%lx), address %p, error %lx\n", number, (unsigned long)(r.mc_rip - start),
+                                (unsigned long)r.mc_rip, info->si_addr, (unsigned long)r.mc_err));
+  WriteLine("RESULT stopped by a crash, the places follow\n", 45);
+  // Everything on the stack that looks like a place in the program. This can stop early at the end of the stack.
+  const auto* stack = reinterpret_cast<const uintptr_t*>(r.mc_rsp & ~7L);
+  for (int i = 0, shown = 0; i < 1500 && shown < 40; ++i) {
+    if (stack[i] <= start || stack[i] >= end) continue;
+    WriteLine(text, std::snprintf(text, sizeof text, "  stack +%lx\n", (unsigned long)(stack[i] - start)));
+    ++shown;
+  }
+  Notify("it crashed, see test.log");
+  EndNow();
+}
+#endif
+
+void WatchForCrashes() {
+#ifdef __PROSPERO__
+  struct sigaction action{};
+  action.sa_sigaction = OnCrash;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&action.sa_mask);
+  for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) sigaction(number, &action, nullptr);
+#endif
+  std::set_terminate([] {
+    Say("CRASH an exception was not caught");
+    __builtin_trap();
+  });
+}
+
+rex::IModule* Get(rex::CreateInterfaceFn create) {
+  return static_cast<rex::IModule*>(create(rex::IModule::kInterface.name, rex::IModule::kInterface.version));
+}
+
+std::atomic<int> exit_reason = -1;  // set when the program ends
+
+class RecompiledApp : public rex::app::TitleApp {
+ public:
+  RecompiledApp() : TitleApp(GAME_NAME, GetRecompiledModule()) {}
+
+  void OnRegisterCoreModules(std::vector<rex::IModule*>& modules) override {
+    modules = {Get(ReXCreateInterface_filesystem), Get(ReXCreateInterface_xam), Get(ReXCreateInterface_xbdm), Get(ReXCreateInterface_kernel)};
+  }
+  void OnModules(std::vector<std::string>& modules) override { modules.clear(); }  // nothing is loaded by name
+  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+    TitleApp::OnRegisterModules(modules);
+    for (rex::CreateInterfaceFn create : {ReXCreateInterface_hid, ReXCreateInterface_apu, ReXCreateInterface_ui, ReXCreateInterface_gpu, ReXCreateInterface_gpu_null, ReXCreateInterface_gpu_vulkan}) {
+      modules.push_back(Get(create));
+    }
+    modules.push_back(&ConsoleDriverModule());
+  }
+  void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    exit_reason = static_cast<int>(reason);
+    rex::app::RequestShutdown(0);
+  }
+};
+
+int RunTitle(const rex::CLIArgList& args) {
+  RecompiledApp app;
+  if (app.Init(args) && app.LaunchTitle()) {
+    app.Run();
+  }
+  return app.Shutdown();
+}
+
+std::filesystem::path FindProgramFolder(const char* argument) {
+  std::error_code error;
+  std::vector<std::filesystem::path> places;
+  if (argument && *argument) places.push_back(std::filesystem::path(argument).parent_path());
+#ifdef __PROSPERO__
+  places.push_back("/app0");
+#else
+  places.push_back(std::filesystem::current_path(error));
+#endif
+  for (const auto& place : places) {
+    // A disc can write the name as Default.xex. ReXGlue finds a game's files in any case, but this folder is read directly.
+    if (place.empty() || !std::filesystem::is_directory(place / "game", error)) continue;
+    for (const auto& entry : std::filesystem::directory_iterator(place / "game", error)) {
+      if (strcasecmp(entry.path().filename().c_str(), "default.xex") == 0) return place;
+    }
+  }
+  return {};
+}
+
+
+/// Runs ReXGlue with the console's drivers until the program ends.
+int RunReXGlue(const std::filesystem::path& folder, const char* log_level) {
+  setenv("REX_EXECUTABLE", (folder / "eboot.elf").c_str(), 1);
+  setenv("HOME", DATA_FOLDER, 1);
+  setenv("XDG_RUNTIME_DIR", DATA_FOLDER, 1);
+  std::vector<std::string> words = {(folder / "eboot.elf").string(), "--game_data_root=" + (folder / "game").string(), "--app.root=" DATA_FOLDER,
+                                    "--ui.driver=console", "--apu.driver=console", "--hid.drivers=console", "--gpu.driver=vulkan", std::string("--log.level=") + log_level};
+#ifndef __PROSPERO__
+  if (const char* driver = std::getenv("GPU_DRIVER")) words.push_back(std::string("--gpu.driver=") + driver);
+#endif
+  std::vector<char*> pointers;
+  for (std::string& word : words) pointers.push_back(word.data());
+  pointers.push_back(nullptr);
+  return rex::app::detail::RunGuarded(
+      [&] { return rex::app::detail::RunEntry(RunTitle, rex::CLIArgList::Parse(static_cast<int>(words.size()), pointers.data())); });
+}
+
+/// The log lies next to the program, or in its data folder when that cannot be written.
+/// Starts a new log. A game keeps the logs of its last runs, because playing on after a restart must not lose what happened before.
+void OpenLog([[maybe_unused]] const char* name) {
+#ifdef __PROSPERO__
+  for (const std::string folder : {"/app0/", DATA_FOLDER "/"}) {
+    const std::string path = folder + name;
+#ifdef KEEP_LOGS
+    for (int i = KEEP_LOGS; i > 0; --i) {
+      std::rename((path + (i > 1 ? "." + std::to_string(i - 1) : "")).c_str(), (path + "." + std::to_string(i)).c_str());
+    }
+#endif
+    log_file = std::fopen(path.c_str(), "w");
+    if (!log_file) continue;
+    std::fclose(log_file);
+    log_file = std::fopen(path.c_str(), "a");  // two writers, each adding at the end
+    const int errors = open(path.c_str(), O_WRONLY | O_APPEND);  // ReXGlue reports crashes on stderr
+    if (errors >= 0) dup2(errors, 2), dup2(errors, 1);
+    break;
+  }
+  Notify(log_file ? "build " BUILD_ID " started" : "build " BUILD_ID " started, but it cannot write a log");
+#else
+  std::error_code error;
+  std::filesystem::create_directories(DATA_FOLDER "/logs", error);
+  log_file = std::fopen((std::string(DATA_FOLDER "/") + name).c_str(), "w");
+  dup2(1, 2);
+#endif
+}
+
+void SayMemory() {
+#ifdef __PROSPERO__
+  size_t own = 0, shared = 0;
+  int64_t place = 0;
+  sceKernelAvailableFlexibleMemorySize(&own);
+  sceKernelAvailableDirectMemorySize(0, int64_t(sceKernelGetDirectMemorySize()), 0x200000, &place, &shared);
+  Say("Memory free: %zu MB for the program's own use, %zu MB in one piece of the %zu MB to share with graphics", own >> 20, shared >> 20, sceKernelGetDirectMemorySize() >> 20);
+  unsigned stacks = 0, refused = 0;
+  ps5_count_stacks(&stacks, &refused);
+  Say("Threads: %u on stacks in shared memory, %u refused there", stacks, refused);
+#endif
+}
+
+/// The shader compiler of the driver needs a deep stack. Returns when run has ended.
+bool RunOnDeepStack(void* (*run)(void*)) {
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setstacksize(&attributes, size_t{16} << 20);
+  pthread_t thread;
+  return pthread_create(&thread, &attributes, run, nullptr) == 0 && pthread_join(thread, nullptr) == 0;
+}
+
+}  // namespace

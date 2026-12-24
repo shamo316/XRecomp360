@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds ReXGlue 0.15.0 with the PS5 changes and one recompiled executable into a program for a jailbroken PS5.
+# Runs inside Linux with ps5-payload-sdk, after ../graphics/build-app.sh, which leaves the driver and the converter in its work folder.
+# The app is fake-signed: only a console that was opened for homebrew accepts it. Nothing is sent to a console.
+# usage: build.sh <rexglue 0.15.0 source> <generated folder> <game name> <folder with default.xex> <work folder> <output folder> <work folder of the driver> <PS5_Vulkan source>
+set -e
+# For a game, set MAIN=game_main.cpp, HOOKS, APP_ID and APP_TITLE. The folder with default.xex may then be "none": the game's files are added later.
+HERE=$(cd "$(dirname "$0")" && pwd); SOURCE=$1; GENERATED=$2; GAME=$3; FILES=$4; WORK=$5; OUT=$6; DRIVER=$7; VULKAN=$8
+APP_ID=${APP_ID:-PPSA99872}; APP_TITLE=${APP_TITLE:-RecompForge picture test}
+TOOLS=${PS5_PAYLOAD_SDK:?Set PS5_PAYLOAD_SDK to the folder of ps5-payload-sdk}
+mkdir -p "$WORK"
+# The source is copied, so the original stays as it is. Only changed files are replaced, which keeps later builds short.
+rm -rf "$WORK/new"; mkdir "$WORK/new"
+(cd "$SOURCE" && tar cf - --exclude=./out --exclude=./.git .) | tar xf - -C "$WORK/new"
+patch -s -p1 -d "$WORK/new" < "$HERE/rexglue-0.15.0.patch"
+cp "$HERE"/src/* "$WORK/new/src/base/"
+python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
+ID=$(cat "$HERE/rexglue-0.15.0.patch" "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
+# The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.
+cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$TOOLS/toolchain/prospero.cmake" -DCMAKE_C_FLAGS="-march=znver2" -DCMAKE_CXX_FLAGS="-march=znver2 -fexperimental-library -faligned-new=16" \
+  -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" $CMAKE_EXTRA
+ninja -C "$WORK/build" $NINJA_EXTRA eboot
+LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash
+mkdir -p "$WORK/symbols"; rm -f "$WORK"/symbols/*.elf
+for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do
+  "$TOOLS/bin/prospero-clang" -O2 -g1 -march=znver2 -I"$HERE/../graphics/include" -Wall -Wextra -fno-builtin -c "$HERE/../graphics/src/$name.c" -o "$WORK/$name.o"
+done
+# From the toolkit's libc only what makes no system calls.
+rm -rf "$WORK/libc"; mkdir "$WORK/libc"; (cd "$WORK/libc" && ar x "$LIB/libc.a" regcomp.o regexec.o regfree.o qsort_r.o localtime.o gmtime.o no-locale.o)
+WRAP=""; for name in malloc calloc realloc free posix_memalign aligned_alloc opendir readdir closedir pthread_create pthread_join pthread_detach; do WRAP="$WRAP --wrap=$name"; done
+"$TOOLS/bin/prospero-lld" -T "$HERE/app/app.ld" -L "$VULKAN/tooling/psbc" -L "$NATIVE" --eh-frame-hdr -e _start --no-relax --no-dependent-libraries --no-dynamic-linker $WRAP \
+  --version-script "$HERE/app/symbols.map" --exclude-libs=ALL -o "$PROGRAM" "$T/app_crt.o" "$WORK/app_ps5.o" "$WORK/system_ps5.o" "$WORK/folders_ps5.o" "$WORK/threads_ps5.o" "$WORK"/libc/*.o \
+  --whole-archive $(cat "$WORK/build/whole.txt") "$DRIVER/test/libradv.a" --no-whole-archive \
+  --start-group "$WORK"/sdk/out/linux-amd64/*.a "$LIB/libc++.a" "$LIB/libc++experimental.a" "$LIB/libc++abi.a" "$LIB/libunwind.a" --end-group \
+  --as-needed "$LIB/libkernel.so" "$LIB/libSceLibcInternal.so" "$LIB/libSceAgc.so" "$LIB/libSceAgcDriver.so" "$LIB/libSceVideoOut.so" "$LIB/libSceSystemService.so" "$LIB/libSceAudioOut.so" "$LIB/libScePad.so" "$LIB/libSceUserService.so"
+APP_ID=$APP_ID APP_TITLE=$APP_TITLE python3 -I - "$HERE/app/param.json" > "$WORK/param.json" <<'PYTHON'
+import json, os, sys
+app = json.loads(open(sys.argv[1]).read().replace("99872", os.environ["APP_ID"].removeprefix("PPSA")))
+app["localizedParameters"]["en-US"]["titleName"] = os.environ["APP_TITLE"]
+json.dump(app, sys.stdout, indent=2)
+PYTHON
+sh "$HERE/../graphics/pack-app.sh" "$T" "$VULKAN" "$PROGRAM" "$WORK/param.json" "$OUT/$APP_ID"
+if [ "$FILES" != none ]; then mkdir "$OUT/$APP_ID/game"; cp "$FILES"/* "$OUT/$APP_ID/game/"; fi
+echo "$APP_TITLE $ID"

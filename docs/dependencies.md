@@ -1,0 +1,75 @@
+# Dependencies
+
+Checked on 2026-12-23.
+
+## The app
+
+It uses no outside packages. Everything comes with macOS or Xcode: SwiftUI, AppKit, Observation, CryptoKit (SHA-256) and the system SQLite library. The tests use Swift Testing and XCTest.
+
+## Data and code from others in the app
+
+| What | From | Licence |
+|---|---|---|
+| `SDKData/exports/0.15.0.json`, the names, ordinals and state of the console functions | The source of ReXGlue 0.15.0, read by `tools/make_sdk_exports.py` | BSD-3-Clause, `SDKData/licences/ReXGlue-SDK.txt` |
+| `SDKData/profiles/4D5307DB-0.0.0.3.json`, four addresses and two known problems | https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp, commit `c285986` | BSD-3-Clause, `SDKData/licences/N3-Ninety-Nine-Nights-Recomp.txt` |
+
+`SDKData/xexinfo` is this project's own code. The app builds it with CMake and Ninja, and links it to the ReXGlue libraries on the Mac of the person using it.
+
+## Tools the app runs
+
+They run as separate programs. The app contains none of them.
+
+| Dependency | Version | Where | Source |
+|---|---|---|---|
+| ReXGlue SDK, built from source | 0.15.0, commit `0a5135fadf3befbf7782a7417cef68c730c5b443` | `ThirdParty/rexglue-sdk` | https://github.com/rexglue/rexglue-sdk |
+| ReXGlue SDK, prebuilt | 0.15.0 | `ThirdParty/rexglue-prebuilt-0.15.0` for tests. The app downloads its own copy to `~/Library/Application Support/RecompStudio/SDKs` | The project's GitHub release. SHA-256 `19bb730bb1c5a29f0b58be37d08a9d53b071932e781481bef80ce54f11a05365` |
+| Apple Clang | 21.0.0 | Xcode | Apple |
+| Git, for a source build only | | Xcode | Apple |
+| Vulkan SDK with MoltenVK | 1.4.363.1 | `~/VulkanSDK/1.4.363.1` | https://vulkan.lunarg.com |
+| CMake | 4.5.2 | Homebrew | https://cmake.org |
+| Ninja | 1.13.2 | Homebrew | https://ninja-build.org |
+
+- ReXGlue brings its own libraries as Git submodules. They are listed in `ThirdParty/rexglue-sdk/.gitmodules`, each with its own licence.
+- Building ReXGlue also created an entry in `~/.cmake/packages/rexglue`, so that CMake finds it.
+- ReXGlue's maintainers do not accept code, issues or pull requests written by AI. Keep changes to it out of this project.
+- The app pins one ReXGlue release in `RecompStudio/Services/ReXGlue/SDKCatalog.swift`. Each project records the version and commit it uses.
+- Read `ThirdParty/rexglue-sdk/LICENSE` before sharing anything built with it.
+
+## Tools for the PS5 build
+
+In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains and downloads none of them.
+
+| Dependency | Version | Source | Licence |
+|---|---|---|---|
+| Lima | 2.3.1 | https://github.com/lima-vm/lima | Apache-2.0 |
+| Ubuntu | 24.04 cloud image and 24.04.5 base archive | https://ubuntu.com | Mixed |
+| LLVM source | 20.1.8 | https://github.com/llvm/llvm-project | Apache-2.0 with LLVM exception |
+| PS5 payload SDK | commit `dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0` | https://github.com/ps5-payload-dev/sdk | GPL-3.0-or-later, FreeBSD headers BSD |
+
+## Package tools
+
+In `ThirdParty/pkg-tools`, next to the PS5 build tools. `recompstudio-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains and downloads neither.
+
+| Dependency | Version | Source | Licence |
+|---|---|---|---|
+| PS5 UltraPack | 3.0.0 | https://github.com/knutwurst/ps5-ultrapack | GPL-3.0-or-later |
+| Packwright | 1.5.3 | https://github.com/itsmemac/Packwright | GPL-3.0 |
+
+- UltraPack holds key material for the package format. Look at where it comes from before the app ever ships or downloads the tool.
+
+## PS5 graphics driver
+
+Only in `ThirdParty/ps5-graphics` and the Linux build machine, and only for `recompstudio-ps5-runtime/graphics`.
+
+| Dependency | Version | Source | Licence |
+|---|---|---|---|
+| PS5_Mesa | commit `25771336e69cad54f8d8a6dacdfa198fd00cf9a9` (Mesa 26.2.0) | https://github.com/mihawk-99/PS5_Mesa | Mesa's licences, mostly MIT. Its own files are MIT |
+| PS5_Vulkan | commit `7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc` | https://github.com/mihawk-99/PS5_Vulkan | GPL-3.0-or-later. Read for build steps and facts. Its converter, start file and `libc.prx` source are used to build the installed app |
+| Meson | 1.6.1 | https://github.com/mesonbuild/meson | Apache-2.0 |
+| Ubuntu packages | glslang-tools, python3-mako, python3-yaml, python3-packaging, libclang-20-dev, libclang-cpp20-dev, libclc-20-dev, libllvmspirvlib-20-dev, spirv-tools, bison, flex, pkg-config, zlib1g-dev, meson. For the Linux test also libdrm-dev, libelf-dev, libudev-dev | https://ubuntu.com | Mixed |
+
+- A program that contains the driver must be shared together with Mesa's licence texts.
+
+## Tools for this repository
+
+`tools/make_synthetic_xex.py`, `tools/make_sdk_exports.py` and `tools/uitest.sh` use the Python that comes with Xcode.

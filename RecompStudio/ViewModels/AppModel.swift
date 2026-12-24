@@ -1,0 +1,263 @@
+import AppKit
+import Observation
+import RecompStudioCore
+
+@MainActor @Observable
+final class AppModel {
+    var section: AppSection = .dashboard
+    var editor: ProjectEditorModel?
+    var manifestChoices: [URL] = []
+    var error: AppError?
+    private(set) var isPicking = false
+
+    let settings: SettingsModel
+    let projects: ProjectsModel
+    let dashboard: DashboardModel
+    let logs: LogsModel
+    let recompiler: RecompilerModel
+    let analyzer: AnalyzerModel
+    let ps5: PS5Model
+
+    @ObservationIgnored private let store: any ProjectStoring
+    @ObservationIgnored private let logger: AppLogger
+    @ObservationIgnored private var started = false
+
+    init(environment: AppEnvironment) {
+        store = environment.store
+        logger = environment.logger
+        settings = environment.settings
+        projects = ProjectsModel(store: environment.store)
+        dashboard = DashboardModel(store: environment.store)
+        logs = LogsModel(logger: environment.logger)
+        recompiler = RecompilerModel(environment: environment)
+        analyzer = AnalyzerModel(environment: environment)
+        ps5 = PS5Model(settings: environment.settings, logger: environment.logger)
+        analyzer.report = { [weak self] in self?.report($0, title: $1) }
+        analyzer.sdk = { [weak self] in self?.recompiler.sdk }
+        recompiler.willRun = { [weak self] in await self?.analyzer.stop() }
+        recompiler.sdkChanged = { [weak self] in
+            guard let self, self.analyzer.snapshot?.modules.contains(where: { $0.info == nil }) == true else { return }
+            self.analyzer.reload()
+        }
+        recompiler.report = { [weak self] in self?.report($0, title: $1) }
+        recompiler.projectChanged = { [weak self] project in
+            await self?.attempt("The project could not be updated") { try await self?.refresh(project) }
+        }
+    }
+
+    /// False while a sheet or file panel is open.
+    var canStartCommand: Bool { editor == nil && manifestChoices.isEmpty && !isPicking && !recompiler.isSettingUpSDK && analyzer.sheet == nil }
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        logs.start()
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        logger.info("App", "XRecomp360 \(version) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
+        await attempt("The project list could not be loaded") {
+            try await projects.reload()
+            if let id = try await store.activeProjectID() {
+                let project = try await store.open(id)
+                try await dashboard.show(project)
+                await recompiler.show(project)
+                await analyzer.show(project)
+                try await projects.reload()
+            }
+        }
+    }
+
+    // MARK: Commands
+
+    func newProject() {
+        guard canStartCommand, !blockedByRun() else { return }
+        section = .projects
+        editor = ProjectEditorModel(creatingIn: store)
+    }
+
+    func edit(_ id: UUID) {
+        guard canStartCommand, dashboard.project?.id != id || !blockedByRun() else { return }
+        run("The project could not be opened") {
+            self.editor = ProjectEditorModel(editing: try await self.store.load(id), store: self.store)
+        }
+    }
+
+    func openExistingProject() {
+        guard !blockedByRun() else { return }
+        pick {
+            await FilePicker.folder(title: "Open Existing Project", message: "Choose an XRecomp360 project folder. It contains recompstudio.sqlite.", start: self.settings.projectsFolder)
+        } then: { folder in
+            let project = try await self.store.openExisting(at: folder)
+            try await self.activate(project)
+        }
+    }
+
+    func importProject() {
+        guard !blockedByRun() else { return }
+        pick {
+            await FilePicker.folder(title: "Import ReXGlue Project", message: "Choose the folder that contains a _manifest.toml file. XRecomp360 reads it and does not change it.")
+        } then: { folder in
+            let manifests = try RexManifestReader.manifests(in: folder)
+            if manifests.count == 1 {
+                try await self.propose(manifests[0])
+            } else {
+                self.manifestChoices = manifests
+            }
+        }
+    }
+
+    func importManifest(_ url: URL) {
+        manifestChoices = []
+        run("The project could not be imported") { try await self.propose(url) }
+    }
+
+    private func propose(_ manifest: URL) async throws {
+        let proposal = try await store.proposeImport(manifest: manifest)
+        section = .projects
+        editor = ProjectEditorModel(importing: proposal, store: store)
+    }
+
+    /// Called by the editor after a project was created or saved.
+    func editorFinished(_ project: Project, isNew: Bool) {
+        editor = nil
+        run("The project list could not be updated") {
+            if isNew {
+                try await self.activate(project)
+            } else {
+                try await self.refresh(project)
+            }
+        }
+    }
+
+    func makeActive(_ id: UUID) {
+        guard !blockedByRun() else { return }
+        run("The project could not be opened") { try await self.activate(self.store.load(id)) }
+    }
+
+    private func activate(_ project: Project) async throws {
+        let opened = try await store.open(project.id)
+        try await store.setActiveProject(project.id)
+        projects.selection = project.id
+        try await projects.reload()
+        try await dashboard.show(opened)
+        await recompiler.show(opened)
+        await analyzer.show(opened)
+    }
+
+    private func refresh(_ project: Project) async throws {
+        try await projects.reload()
+        guard dashboard.project?.id == project.id else { return }
+        try await dashboard.show(project)
+        await recompiler.show(project)
+        await analyzer.show(project)
+    }
+
+    /// The page shows the active project, so that project stays active while one of its tools runs.
+    private func blockedByRun() -> Bool {
+        guard recompiler.isBusy else { return false }
+        error = AppError(title: "A tool is still running", explanation: "It works on the active project.", suggestion: "Wait for it to end, or cancel it on the Recompiler or PS5 Builder page.")
+        return true
+    }
+
+    func remove(_ id: UUID) {
+        guard dashboard.project?.id != id || !blockedByRun() else { return }
+        run("The project could not be removed") {
+            try await self.store.removeFromLibrary(id)
+            if self.dashboard.project?.id == id {
+                self.dashboard.clear()
+                await self.recompiler.show(nil)
+                await self.analyzer.show(nil)
+            }
+            self.projects.selection = nil
+            try await self.projects.reload()
+        }
+    }
+
+    /// Opens a source file in the person's editor.
+    func open(_ file: URL) {
+        guard FileManager.default.fileExists(atPath: file.path), NSWorkspace.shared.open(file) else {
+            error = AppError(title: "The file could not be opened", explanation: "\(file.path) is missing, or no app on this Mac opens it.", suggestion: "Choose an app for this kind of file in Finder.")
+            return
+        }
+    }
+
+    func showInFinder(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            error = AppError(title: "The location was not found", explanation: "\(url.path) does not exist.", suggestion: "It may have been moved, renamed or be on a disk that is not connected.")
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: Dashboard actions
+
+    func chooseGameSource() {
+        guard let project = dashboard.project, !blockedByRun() else { return }
+        pick {
+            await FilePicker.gameSource(start: project.gameSource?.url.deletingLastPathComponent())
+        } then: { url in
+            var changed = project
+            let source = try GameSourceDetector.detect(url)
+            changed.gameSource = source
+            changed.entrypointPath = source.defaultEntrypoint
+            try await self.saveFromDashboard(changed)
+        }
+    }
+
+    func chooseExecutable() {
+        guard let project = dashboard.project, !blockedByRun() else { return }
+        pick {
+            await FilePicker.executable(start: project.gameSource?.url)
+        } then: { file in
+            var changed = project
+            (changed.gameSource, changed.entrypointPath) = GameSource.containing(file, current: project.gameSource)
+            try await self.saveFromDashboard(changed)
+        }
+    }
+
+    private func saveFromDashboard(_ project: Project) async throws {
+        let store = self.store
+        let saved = try await dashboard.whileReading { try await store.save(project, progress: $0) }
+        try await refresh(saved)
+    }
+
+    func acceptCurrentSource() {
+        guard let id = dashboard.project?.id, !blockedByRun() else { return }
+        run("The game file could not be recorded") {
+            let store = self.store
+            let saved = try await self.dashboard.whileReading { try await store.acceptCurrentSource(id, progress: $0) }
+            try await self.refresh(saved)
+        }
+    }
+
+    // MARK: Helpers
+
+    private func pick(_ choose: @escaping () async -> URL?, then work: @escaping (URL) async throws -> Void) {
+        guard canStartCommand else { return }
+        isPicking = true
+        Task {
+            let url = await choose()
+            isPicking = false
+            if let url { await attempt("The selection could not be used") { try await work(url) } }
+        }
+    }
+
+    private func run(_ title: String, _ work: @escaping () async throws -> Void) {
+        Task { await attempt(title, work) }
+    }
+
+    private func attempt(_ title: String, _ work: () async throws -> Void) async {
+        do {
+            try await work()
+        } catch is CancellationError {
+            // The person cancelled, so there is nothing to report.
+        } catch {
+            report(error, title: title)
+        }
+    }
+
+    private func report(_ error: any Error, title: String) {
+        let wrapped = AppError.wrap(error, title: title, suggestion: "Try again. The Logs page has more information.")
+        logger.error("App", "\(wrapped.title). \(wrapped.explanation)")
+        self.error = wrapped
+    }
+}

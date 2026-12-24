@@ -1,0 +1,161 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import os
+import Testing
+@testable import RecompStudioCore
+
+/// The steps with small scripts in place of the PS5 tools. `realTools` at the end uses the real ones.
+@Suite struct PS5BuilderTests {
+    let sandbox: Sandbox
+    let store: ProjectStore
+    let recompiler: Recompiler
+    let sdk = SDKInstallation(folder: LiveSDK.folder, version: "0.15.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
+
+    init() throws {
+        sandbox = try Sandbox()
+        store = sandbox.store()
+        recompiler = Recompiler(store: store, logger: AppLogger(folder: sandbox.url("logs")), tools: { ToolFinder() })
+    }
+
+    private func script(_ path: String, _ text: String) throws {
+        let file = try sandbox.file(path, "#!/bin/sh\n" + text + "\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    /// The stand-in for Linux is off until `start.sh` runs, and each start and stop is written down.
+    private func kit(build: String? = nil) throws -> PS5Kit {
+        try script("tools/start.sh", "echo \"start $1\" >> \"$(dirname \"$0\")/calls\"")
+        try script("tools/vm.sh", "exit 0")
+        try script("tools/lima/bin/limactl", "echo Stopped")
+        try script("backend/rexglue/build-game.sh", build ?? """
+            echo "[1/2] Building CXX object a.o"
+            A="$1/ps5/$3"; mkdir -p "$A/sce_sys"; echo program > "$A/eboot.bin"
+            printf '{"titleId": "%s", "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "x"}}}' "$3" > "$A/sce_sys/param.json"
+            """)
+        try script("backend/make-pkg.sh", "echo '=== Checks'; mkdir -p \"$2\"; echo pkg > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
+        return PS5Kit(backend: sandbox.url("backend"), toolchain: sandbox.url("tools"))
+    }
+
+    private func calls() -> [String] { ((try? String(contentsOf: sandbox.url("tools/calls"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+
+    private func readyProject() async throws -> Project {
+        let project = try await store.create(sandbox.draft("It's a “Game” & more", game: sandbox.game()))
+        for name in ["generated/default/sources.cmake", "example_manifest.toml"] {
+            let file = project.rexFolder.appending(path: name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("[project]\nname = \"example\"\n".utf8).write(to: file)
+        }
+        try await store.saveRun(ToolRun(kind: .codegen, command: "c", folder: project.rexFolder, endedAt: Timestamp.now(), exitCode: 0, outcome: .succeeded), diagnostics: [], for: project.id)
+        return project
+    }
+
+    @Test func goesFromGameToPackage() async throws {
+        var project = try await readyProject()
+        try sandbox.file("game/$SystemUpdate/update.bin", "x")
+        let before = try await sandbox.snapshot(sandbox.url("game")), kit = try kit()
+        let unpacked = try await recompiler.unpackForPS5(project, sdk: sdk) { _ in }
+        #expect(unpacked.isCleanSuccess, "\(unpacked)")
+        let output = PS5Output(project)
+        #expect(output.hasGame && !output.hasProgram)
+        #expect(FileManager.default.fileExists(atPath: output.game.appending(path: "data/level.bin").path))
+        #expect(!FileManager.default.fileExists(atPath: output.game.appending(path: "$SystemUpdate").path))
+        #expect(try await sandbox.snapshot(sandbox.url("game")) == before, "The original files must stay as they are")
+
+        await #expect(throws: AppError.self) { try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in } }
+        let built = try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(built.isCleanSuccess, "\(built)")
+        #expect(calls() == ["start ", "start stop"], "Linux was off before, so it is off again")
+        #expect(output.hasGame && output.hasProgram, "A build keeps the game's files")
+
+        project.ps5Title = "New / Name"
+        project = try await store.save(project)
+        #expect(project.ps5Title == "New / Name")
+        let packed = try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(packed.isCleanSuccess && packed.summary?.contains("not on a console") == true, "\(packed)")
+        #expect(output.package != nil)
+        #expect(try String(contentsOf: output.app.appending(path: "sce_sys/param.json"), encoding: .utf8).contains("\"New / Name\""))
+        #expect(try await store.runs(for: project.id, limit: 3).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files])
+    }
+
+    @Test func failedBuildSaysWhyAndStopsLinux() async throws {
+        let project = try await readyProject()
+        let run = try await recompiler.buildForPS5(project, sdk: sdk, kit: kit(build: "echo 'The disk of Linux is full'; exit 1")) { _ in }
+        #expect(run.outcome == .failed)
+        #expect(try await store.diagnostics(run: run.id, project: project.id).map(\.message) == ["The disk of Linux is full"])
+        #expect(calls().last == "start stop")
+    }
+
+    @Test func cancelledBuildStopsLinux() async throws {
+        let project = try await readyProject(), kit = try kit(build: "echo ready; sleep 60")
+        let started = OSAllocatedUnfairLock(initialState: false)
+        let task = Task { try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { if case .line(let line) = $0, line.text == "ready" { started.withLock { $0 = true } } } }
+        while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+        task.cancel()
+        #expect(try await task.value.outcome == .cancelled)
+        #expect(calls().last == "start stop")
+    }
+
+    @Test func refusesWhatThePS5ProgramCannotStart() async throws {
+        try sandbox.file("other/main.xex", "XEX2")
+        var draft = sandbox.draft(game: sandbox.url("other"))
+        draft.entrypointPath = "main.xex"
+        let project = try await store.create(draft)
+        await #expect(throws: AppError.self) { try await recompiler.unpackForPS5(project, sdk: sdk) { _ in } }
+        #expect(!FileManager.default.fileExists(atPath: PS5Output(project).root.path))
+    }
+
+    @Test func eachProjectHasItsOwnID() {
+        let ids = (0..<200).map { _ in PS5Output.standardAppID(UUID()) }
+        #expect(ids.allSatisfy { PS5Output.isAppID($0) && $0 >= "PPSA90000" && $0 < "PPSA99000" })
+        #expect(Set(ids).count > 180)
+        let id = UUID()
+        #expect(PS5Output.standardAppID(id) == PS5Output.standardAppID(id))
+        #expect(!PS5Output.isAppID("PPSA1234") && !PS5Output.isAppID("CUSA12345") && !PS5Output.isAppID("PPSA12345\n"))
+    }
+
+    @Test func makesASquareIcon() async throws {
+        let project = try await store.create(sandbox.draft())
+        let output = PS5Output(project)
+        let context = try #require(CGContext(data: nil, width: 300, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let writer = try #require(CGImageDestinationCreateWithURL(sandbox.url("wide.png") as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(writer))
+        try output.setIcon(from: sandbox.url("wide.png"))
+        let source = try #require(CGImageSourceCreateWithURL(output.icon as CFURL, nil)), image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 512 && image.height == 512)
+        #expect(throws: AppError.self) { try output.setIcon(from: sandbox.file("text.png", "no picture")) }
+    }
+
+    /// The whole way with the real tools and a game of your own. PS5_LIVE_GAME is a disc image, package or folder, PS5_LIVE_OUT an empty or
+    /// new folder, and PS5_LIVE_HINTS a list such as 0x82000000,0x82000100:0x40.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PS5_LIVE_GAME"] != nil)) func realTools() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let folder = URL(filePath: try #require(environment["PS5_LIVE_OUT"]), directoryHint: .isDirectory)
+        let store = ProjectStore(libraryURL: folder.appending(path: "library.sqlite"), logger: AppLogger(folder: folder.appending(path: "applogs")), projectsFolder: { folder })
+        let recompiler = Recompiler(store: store, logger: AppLogger(folder: folder.appending(path: "applogs")), tools: { ToolFinder() })
+        var draft = ProjectDraft(folder: folder.appending(path: "project"))
+        draft.displayName = environment["PS5_LIVE_NAME"] ?? "Live test"
+        draft.rexName = "livetest"
+        draft.gameSource = try GameSourceDetector.detect(URL(filePath: try #require(environment["PS5_LIVE_GAME"])))
+        draft.entrypointPath = "default.xex"
+        let project = try await store.create(draft)
+        let kit = PS5Kit(backend: LiveSDK.repository.appending(path: "recompstudio-ps5-runtime"), toolchain: LiveSDK.repository.appending(path: "ThirdParty/ps5-check"))
+        func check(_ run: ToolRun) async throws {
+            print("LIVE \(run.kind.rawValue) \(run.outcomeTitle) \(Int(run.duration ?? 0)) s. \(run.summary ?? "")")
+            let problems = try await store.diagnostics(run: run.id, project: project.id)
+            try #require(run.isCleanSuccess, "\(problems)")
+        }
+        try await check(recompiler.createProject(project, sdk: sdk) { _ in })
+        let module = try #require(try await store.releases(for: project.id).first?.modules.first)
+        let hints = try (environment["PS5_LIVE_HINTS"] ?? "").split(separator: ",").map { hint in
+            let parts = hint.split(separator: ":").map(String.init)
+            return FunctionHint(address: try #require(UInt32(hexAddress: parts[0])), size: parts.count > 1 ? Int(parts[1].dropFirst(2), radix: 16) : nil, reason: "Test")
+        }
+        try await store.saveHints(hints, module: module.id, for: project.id)
+        try await check(recompiler.generate(project, sdk: sdk) { _ in })
+        try await check(recompiler.unpackForPS5(project, sdk: sdk) { _ in })
+        try await check(recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in })
+        try await check(recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in })
+    }
+}

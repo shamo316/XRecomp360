@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "name": "N3: Ninety-Nine Nights, USA and Europe 0.0.0.3",
+  "game": {
+    "title_id": "4D5307DB",
+    "version": "0.0.0.3",
+    "region": "USA, Europe",
+    "executable_sha256": "0fe8973b6ff45d3f8bd03a51a8c0d8cdf278b3d43e793497777e075f4e94a804",
+    "section_digest": "13a3034b7316f2f3e1945fcde19822557c5c1406"
+  },
+  "tested_with_sdk": [
+    "0.12.0"
+  ],
+  "functions": [
+    {
+      "address": "0x8253F950",
+      "reason": "A direct branch at 0x8254698C leads to it",
+      "source": "n3recomp"
+    },
+    {
+      "address": "0x82588FF8",
+      "reason": "Called through a pointer at startup",
+      "source": "n3recomp"
+    },
+    {
+      "address": "0x8253ED08",
+      "reason": "Called through a pointer while audio starts",
+      "source": "n3recomp"
+    },
+    {
+      "address": "0x8215B150",
+      "reason": "Called through a pointer in the opening cutscene",
+      "source": "n3recomp"
+    }
+  ],
+  "known_problems": [
+    {
+      "title": "Text language is chosen at two instructions",
+      "detail": "The source project replaces the language value in r3 at 0x8211019C and 0x8252FBDC with a hook in the middle of the function, and goes on at the next instruction. This profile does not add those hooks, because they need code of their own.",
+      "link": "https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp/blob/c285986200efacd362e3fe7c0387dde47195a485/n3_manifest.toml",
+      "source": "n3recomp"
+    },
+    {
+      "title": "Audio callback at 0x8253A590 needed a floating point fix on x86",
+      "detail": "On x86 the source project sets the exception masks of the host before it calls the original callback. Whether a Mac needs something similar is not known.",
+      "link": "https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp/blob/c285986200efacd362e3fe7c0387dde47195a485/docs/STATUS.md",
+      "source": "n3recomp"
+    },
+    {
+      "title": "The game runs too fast without a limit",
+      "detail": "The game moves forward one fixed step per pass of its main loop. Without a limit of 30 passes a second it runs too fast. This profile does not add the hook, because it needs code of its own: docs/n3-speed-limit.cpp of XRecomp360 has it, for src/<project>_hooks.cpp.",
+      "source": "recompforge"
+    }
+  ],
+  "sources": [
+    {
+      "id": "n3recomp",
+      "title": "N3-Ninety-Nine-Nights-Recomp, commit c285986",
+      "author": "Copyright (c) 2026 Tzeentchnet",
+      "licence": "BSD-3-Clause",
+      "link": "https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp"
+    },
+    {
+      "id": "recompforge",
+      "title": "XRecomp360, own test on ReXGlue 0.15.0",
+      "author": "XRecomp360",
+      "licence": "Not chosen yet"
+    }
+  ]
+}

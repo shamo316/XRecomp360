@@ -1,0 +1,22 @@
+vmType: vz
+arch: aarch64
+images:
+- location: "@FOLDER@/downloads/ubuntu-24.04-server-cloudimg-arm64.img"
+  arch: aarch64
+cpus: 8
+memory: 8GiB
+disk: 40GiB
+mountType: virtiofs
+mounts:
+- location: "@FOLDER@/shared"
+  mountPoint: /shared
+  writable: true
+containerd: {system: false, user: false}
+ssh: {loadDotSSHPubKeys: false, forwardAgent: false}
+hostResolver: {enabled: true}
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true
+vmOpts:
+  vz:
+    rosetta: {enabled: true, binfmt: true}

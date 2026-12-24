@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Links ReXGlue 0.15.0 with the PS5 changes and one recompiled executable into one program. ../build.sh calls it.
+# The way the modules are linked was tried on Linux first: tools/static-prototype of PS5 RecompForge.
+cmake_minimum_required(VERSION 3.25)
+project(recompforge_rex LANGUAGES C CXX)
+
+set(REXSDK_DIR "" CACHE PATH "ReXGlue 0.15.0 source with the PS5 changes")
+set(GENERATED_DIR "" CACHE PATH "Folder written by rexglue codegen")
+set(GAME_NAME "" CACHE STRING "ReXGlue project name")
+set(BUILD_ID "" CACHE STRING "Printed by the program")
+set(MAIN main.cpp CACHE STRING "main.cpp for the test, game_main.cpp for a game")
+set(HOOKS "" CACHE STRING "More source files of the game's project")
+
+set(REXGLUE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "" FORCE)
+
+# The SDK writes SHARED in every add_library call. Everything is static here, and nothing is installed.
+function(add_library name)
+  set(args ${ARGN})
+  if(NOT "IMPORTED" IN_LIST args)
+    list(TRANSFORM args REPLACE "^SHARED$" "STATIC")
+  endif()
+  _add_library(${name} ${args})
+endfunction()
+function(install)
+endfunction()
+function(export)
+endfunction()
+
+add_subdirectory(${REXSDK_DIR} sdk EXCLUDE_FROM_ALL)
+
+option(PS5_FILES_ON_LINUX "Use the PS5 files that can also run on Linux, for ../tests/run.sh" OFF)
+if(PS5_FILES_ON_LINUX)
+  get_target_property(sources rexbase SOURCES)
+  list(TRANSFORM sources REPLACE "^(fiber|mapped_memory|memory|utf8)_posix.cpp$" "\\1_ps5.cpp")
+  set_target_properties(rexbase PROPERTIES SOURCES "${sources}")
+endif()
+
+if(NOT PS5)  # the driver of the console has no windows either
+  foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(libraries rexgpu ${property})
+    list(REMOVE_ITEM libraries ${X11_XCB_LIBRARIES} ${WAYLAND_LIBRARIES} X11-xcb X11 xcb wayland-client)
+    set_target_properties(rexgpu PROPERTIES ${property} "${libraries}")
+  endforeach()
+endif()
+
+# Each module exports the same three C functions, so each gets its own prefix.
+set(module_targets "")
+foreach(entry IN ITEMS
+    "rexfilesystem|src/filesystem/module_entry.cpp|filesystem"
+    "rexxam|src/xam/module_entry.cpp|xam"
+    "rexxbdm|src/xbdm/module_entry.cpp|xbdm"
+    "rexkernel|src/kernel/module_entry.cpp|kernel"
+    "rexhid|src/hid/module_entry.cpp|hid"
+    "rexapu|src/apu/module_entry.cpp|apu"
+    "rexui|src/ui/module_entry.cpp|ui"
+    "rexgpu|src/gpu/graphics_module.cpp|gpu"
+    "rexgpu-xenos-null|src/gpu/xenos/null/null_xenos_provider.cpp|gpu_null"
+    "rexgpu-xenos-vulkan|src/gpu/xenos/vulkan/vulkan_xenos_provider.cpp|gpu_vulkan")
+  string(REPLACE "|" ";" parts "${entry}")
+  list(GET parts 0 target)
+  list(GET parts 1 file)
+  list(GET parts 2 id)
+  set_property(SOURCE "${REXSDK_DIR}/${file}" TARGET_DIRECTORY ${target} APPEND PROPERTY COMPILE_DEFINITIONS
+               ReXCreateInterface=ReXCreateInterface_${id} ReXEnumerateInterfaces=ReXEnumerateInterfaces_${id}
+               ReXBuildIdentity=ReXBuildIdentity_${id})
+  list(APPEND module_targets ${target})
+endforeach()
+
+include("${GENERATED_DIR}/sources.cmake")
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+if(PS5)
+  # ../build.sh links the app, because an installed app needs another start and another C library than the toolkit's compiler adds.
+  add_library(eboot STATIC ${MAIN} console_drivers.cpp ${HOOKS} ${GENERATED_SOURCES})
+else()
+  add_executable(eboot ${MAIN} console_drivers.cpp ${HOOKS} ${GENERATED_SOURCES})
+  set_target_properties(eboot PROPERTIES SUFFIX ".elf")
+endif()
+if(PS5)
+  target_sources(eboot PRIVATE "${REXSDK_DIR}/src/base/thread_variables_ps5.cpp")
+endif()
+if(PS5_FILES_ON_LINUX)
+  target_sources(eboot PRIVATE ../tests/fake_direct_memory.c ../tests/fake_console.c)
+endif()
+target_include_directories(eboot PRIVATE "${REXSDK_DIR}/src" "${GENERATED_DIR}" "${GENERATED_DIR}/.." "${GENERATED_DIR}/../..")
+target_compile_definitions(eboot PRIVATE GAME_INIT_HEADER="${GAME_NAME}_init.h" GAME_NAME="${GAME_NAME}"
+                           BUILD_ID="${BUILD_ID}" REXGLUE_BUILD_CONFIG="$<CONFIG>")
+rexglue_apply_target_settings(eboot)
+rexglue_link_host_allocator(eboot)
+# Export tables register themselves from static constructors, so every library is linked whole.
+set(whole rexbase rexppc rexapp ${module_targets})
+set(whole_files "")
+foreach(lib IN LISTS whole)
+  list(APPEND whole_files "$<TARGET_FILE:${lib}>")
+endforeach()
+if(PS5)
+  target_link_libraries(eboot PRIVATE ${whole})
+  list(JOIN whole_files "\n" lines)
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/whole.txt" CONTENT "$<TARGET_FILE:eboot>\n${lines}\n")
+else()
+  target_link_libraries(eboot PRIVATE -Wl,--whole-archive ${whole_files} -Wl,--no-whole-archive ${whole})
+endif()

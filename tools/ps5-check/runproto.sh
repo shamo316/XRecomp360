@@ -1,0 +1,1 @@
+cd /root/proto; timeout -s INT ${2:-20} ${1:-build}/proto --game_data_root=game --ui.driver=console --apu.driver=console --hid.drivers=console --gpu.driver=null --log.level=debug > /shared/run.log 2>&1; echo "exit $?"; grep -E "proto:|rror|\[console\]" /shared/run.log | head -20; tail -5 /shared/run.log
