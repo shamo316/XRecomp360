@@ -70,19 +70,32 @@ void SayPictures() {
 }
 
 /// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
-void ReadSettings(const std::filesystem::path& folder) {
+/// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
+std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
+  std::vector<std::string> words;
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
-  if (!file) return;
-  char line[200];
-  while (std::fgets(line, sizeof line, file)) {
-    if (std::strncmp(line, "hold_at_30=1", 12) != 0) continue;
-    rex::gpu::refreshes_per_picture = 2;
+  if (!file) return words;
+  char text[200];
+  while (std::fgets(text, sizeof text, file)) {
+    std::string line = text;
+    line.erase(line.find_last_not_of(" \r\n") + 1);
+    const size_t equals = line.find('=');
+    if (equals == std::string::npos || line.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.=") != std::string::npos) continue;
+    if (line == "hold_at_30=1") {
+      rex::gpu::refreshes_per_picture = 2;
 #ifdef __PROSPERO__
-    wsi_videoout_set_flip_rate(1);  // each picture stays for at least two refreshes
+      wsi_videoout_set_flip_rate(1);  // each picture stays for at least two refreshes
 #endif
-    Say("Held at 30 pictures a second");
+      Say("Held at 30 pictures a second");
+    } else if (line.starts_with("gpu.") || line.starts_with("runtime.")) {
+      const std::string name = "--" + line.substr(0, equals + 1);
+      std::erase_if(words, [&](const std::string& word) { return word.starts_with(name); });
+      words.push_back("--" + line);
+      Say("Setting: %s", line.c_str());
+    }
   }
   std::fclose(file);
+  return words;
 }
 
 void RunGame(const char* argument) {
@@ -108,12 +121,12 @@ void RunGame(const char* argument) {
       SayMemory();
     }
   });
-  ReadSettings(folder);
+  const std::vector<std::string> settings = ReadSettings(folder);
   LetScreenSetPace();
   int code = -1;
   {
     const auto guard = rex::GetLogger().AddSink(log_copy);
-    code = RunReXGlue(folder, "info");
+    code = RunReXGlue(folder, "info", settings);
   }
   ended = true;
   pulse.join();

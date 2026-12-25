@@ -203,8 +203,8 @@ std::filesystem::path FindProgramFolder(const char* argument) {
 }
 
 
-/// Runs ReXGlue with the console's drivers until the program ends.
-int RunReXGlue(const std::filesystem::path& folder, const char* log_level) {
+/// Runs ReXGlue with the console's drivers until the program ends. more_words are settings such as --runtime.protect_zero=false.
+int RunReXGlue(const std::filesystem::path& folder, const char* log_level, const std::vector<std::string>& more_words = {}) {
   setenv("REX_EXECUTABLE", (folder / "eboot.elf").c_str(), 1);
   setenv("HOME", DATA_FOLDER, 1);
   setenv("XDG_RUNTIME_DIR", DATA_FOLDER, 1);
@@ -213,6 +213,7 @@ int RunReXGlue(const std::filesystem::path& folder, const char* log_level) {
 #ifndef __PROSPERO__
   if (const char* driver = std::getenv("GPU_DRIVER")) words.push_back(std::string("--gpu.driver=") + driver);
 #endif
+  words.insert(words.end(), more_words.begin(), more_words.end());
   std::vector<char*> pointers;
   for (std::string& word : words) pointers.push_back(word.data());
   pointers.push_back(nullptr);

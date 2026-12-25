@@ -54,6 +54,19 @@ import Testing
         #expect(!AutomaticPackager.mayRunTooFast("Held at 30 pictures a second\n" + menus + battles))
     }
 
+    @Test func findsSettingsThatHelp() throws {
+        func found(_ log: String) -> [KnownProblems.Problem] { AutomaticPackager.problems(in: log).map(\.0) }
+        #expect(found("Vertex fetch constant 95 (00000000 00000000) has \"invalid\" type! This is") == [.fetchConstants])
+        #expect(found("SIGSEGV reading 0x10000A014, guest address 0x0000A014, guest thread 6 main") == [.firstPage])
+        #expect(found("guest address 0x0000A014 is in no heap\nguest address 0x7000A014, guest thread 6").isEmpty)
+        #expect(found("Call to invalid or unregistered function at guest address 0x00000000").isEmpty)
+        let list = try #require(KnownProblems.ofTheApp)
+        #expect(!list.games.isEmpty && list.games.keys.allSatisfy { $0.wholeMatch(of: /[0-9A-F]{8}/) != nil })
+        #expect(list.problems(titleID: "41560893").compactMap(\.setting?.key) == ["gpu.xenos.allow_invalid_fetch_constants"])
+        #expect(list.problems(titleID: "555307d6").compactMap(\.setting?.key) == ["runtime.protect_zero"])
+        #expect(list.problems(titleID: nil).isEmpty)
+    }
+
     @Test func fixesOfTheAppHookWhatTheySay() throws {
         let folder = AppData.folder.appending(path: "profiles")
         for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) where file.hasSuffix(".json") {

@@ -11,6 +11,7 @@ The button is on the page **Make .pkg**, on which the app opens. The pages under
 | New game | Makes the project, names it after the file without additions such as "(USA, Europe) (En,Fr)", picks an app id, reads the executable |
 | No icon was chosen | Draws the picture for the PS5 library from the game's own picture and the project's name, see below |
 | A game with a profile in the app (`SDKData/profiles`) | Adds its function hints and its fixes, only for exactly the same code and a tested ReXGlue version. Own hooks of the project stay |
+| A game in the list of known problems (`SDKData/known-problems.json`) | Writes the setting that helps to `settings.txt`, or warns about Kinect and an installation on the hard disk. See below |
 | ReXGlue reports a branch to a place in no function | Adds a function start there and generates again. If there turns out to be no code, it takes the hint back and stops |
 | ReXGlue ends a function too early. It does not report this, and the compiler fails much later | Finds jumps out of a function right after code generation, and lets the function go on to the start of the next one |
 | The build stops without an error in the code | Tries once more. What was compiled is kept |
@@ -47,6 +48,21 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 ## After a crash on the console
 
 A game can reach a function through a pointer only. ReXGlue notices when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
+
+It also looks for problems that a setting of ReXGlue helps with, and writes the setting to `settings.txt`:
+
+| In the log | Setting |
+|---|---|
+| A crash at an address below 0x10000 | `runtime.protect_zero=false`, which lets the game touch the first 64 KB of memory as on the Xbox 360 |
+| `has "invalid" type` | `gpu.xenos.allow_invalid_fetch_constants=true`, which accepts incomplete graphics commands |
+
+## Settings and known problems
+
+`settings.txt` in the `ps5` folder of the project has one `name=value` in each line: `hold_at_30=1`, or a setting of ReXGlue whose name begins with `gpu.` or `runtime.`. The app copies it into the package, and the program reads it at the start. A new setting needs a new package, not a new build. A program that was built before this was added knows only `hold_at_30`.
+
+`SDKData/known-problems.json` names games by their title id. Most of it are facts from the public compatibility reports of the emulator Xenia, so an entry is a lead and no proof. The app acts on an entry only when the setting does no harm to a game that does not need it. It never changes a value that is already in `settings.txt`. That a game's speed follows its pictures is only used to word the hint after a log.
+
+Tested on a Mac with ReXGlue 0.15.0: Rainbow Six: Vegas stops at the start without `runtime.protect_zero=false`, and reaches its first mission with it. The other entries are not tested.
 
 ## Games with DLL files
 

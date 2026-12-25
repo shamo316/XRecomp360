@@ -165,6 +165,15 @@ public struct AutomaticPackager: Sendable {
                 if try await analyzer.addHook(hook, to: project) { try await note(.fixed, "Added a known fix for this exact game: \(hook.title). \(hook.reason).") }
             }
         }
+        let output = PS5Output(project)
+        for problem in KnownProblems.ofTheApp?.problems(titleID: info.titleID) ?? [] {
+            // A value that is there was chosen before, by this list, a log or the person.
+            if let setting = problem.setting {
+                guard output.settingValues[setting.key] == nil else { continue }
+                try output.set(setting.key, setting.value)
+            }
+            if let text = problem.note { try await note(text.kind, text.text) }
+        }
     }
 
     // MARK: Code
@@ -274,7 +283,7 @@ public struct AutomaticPackager: Sendable {
     // MARK: A crash on the console
 
     /// Reads the log that a game wrote on the PS5. A game can reach a function through a pointer only, and then ReXGlue finds out when the game runs.
-    /// It adds the hints for them, and the next run builds them in. A game that may run too fast is only pointed out, because the log cannot prove it.
+    /// It adds the hints for them, and the next run builds them in. Some other problems need a setting. A game that may run too fast is only pointed out, because the log cannot prove it.
     public func learn(from log: URL, project: Project) async throws -> [AutomaticNote] {
         try analyzer.requireOwnFiles(project)
         let text: String
@@ -294,15 +303,39 @@ public struct AutomaticPackager: Sendable {
         let known = Set(try await store.hints(module: module.id, for: project.id).map(\.address))
         let hints = Self.functionsMissing(in: text).filter { !known.contains($0) && Self.isCode($0, info) }
             .map { FunctionHint(address: $0, reason: "\(Self.ownReason): the game called it on the console") }
-        let mayBeFast = Self.mayRunTooFast(text) && !PS5Output(project).holdsAt30
-        guard !hints.isEmpty else {
-            if mayBeFast { throw AppError(title: "The game may run too fast", explanation: Self.tooFast, suggestion: Self.holdIt) }
-            throw AppError(title: "The log shows nothing that can be repaired", explanation: "XRecomp360 looks for calls to functions that ReXGlue had missed and for signs of a game that runs too fast, and there is nothing new in it.", suggestion: "Another cause needs someone to look at the log.")
+        let output = PS5Output(project)
+        var notes: [AutomaticNote] = []
+        if !hints.isEmpty {
+            try await store.saveHints(hints, module: module.id, for: project.id)
+            notes.append(AutomaticNote(.fixed, "The game had stopped at \(hints.map(\.address.hexAddress).joined(separator: ", ")), a function that ReXGlue had missed."))
         }
-        try await store.saveHints(hints, module: module.id, for: project.id)
-        try await store.addEvent("Learned from \(log.lastPathComponent) that ReXGlue had missed \(Self.count(hints.count, "function"))", level: .info, for: project.id)
-        let places = AutomaticNote(.fixed, "The game had stopped at \(hints.map(\.address.hexAddress).joined(separator: ", ")), a function that ReXGlue had missed.")
-        return mayBeFast ? [places, AutomaticNote(.warning, "\(Self.tooFast) \(Self.holdIt)")] : [places]
+        for (problem, reason) in Self.problems(in: text) {
+            guard let setting = problem.setting, output.settingValues[setting.key] != setting.value else { continue }
+            try output.set(setting.key, setting.value)
+            notes.append(AutomaticNote(.fixed, reason))
+        }
+        for note in notes { try await store.addEvent("Learned from \(log.lastPathComponent): \(note.text)", level: .info, for: project.id) }
+        if Self.mayRunTooFast(text), !output.holdsAt30 {
+            let isReported = KnownProblems.ofTheApp?.problems(titleID: info.titleID).contains(.speed) == true
+            let why = Self.tooFast + (isReported ? " This one is reported to follow its pictures." : "")
+            if notes.isEmpty { throw AppError(title: "The game may run too fast", explanation: why, suggestion: Self.holdIt) }
+            notes.append(AutomaticNote(.warning, "\(why) \(Self.holdIt)"))
+        }
+        guard !notes.isEmpty else {
+            throw AppError(title: "The log shows nothing that can be repaired", explanation: "XRecomp360 looks for functions that ReXGlue had missed, incomplete graphics commands, crashes in the first 64 KB of memory and signs of a game that runs too fast. There is nothing new in it.", suggestion: "Another cause needs someone to look at the log.")
+        }
+        return notes
+    }
+
+    /// What the log shows that a setting of ReXGlue can help with.
+    static func problems(in log: String) -> [(KnownProblems.Problem, String)] {
+        var found: [(KnownProblems.Problem, String)] = []
+        if log.contains("has \"invalid\" type") { found.append((.fetchConstants, "The game sent incomplete graphics commands. They are accepted from now on.")) }
+        let crash = log.matches(of: /.*guest address 0x0000[0-9A-Fa-f]{4}\b.*/).contains { !$0.output.contains("function at guest") && !$0.output.contains("is in no heap") }
+        if crash {
+            found.append((.firstPage, "The game had stopped because it touched the first 64 KB of memory. That is allowed from now on."))
+        }
+        return found
     }
 
     private static let tooFast = "In parts it showed an even 30 pictures a second, and in others clearly more. Some games move faster with more pictures. Others are made for that."

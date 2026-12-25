@@ -78,6 +78,10 @@ import Testing
         let settings = output.app.appending(path: "settings.txt")
         #expect(!output.holdsAt30 && !FileManager.default.fileExists(atPath: settings.path))
         #expect(try await store.runs(for: project.id, limit: 3).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files])
+        try output.set("runtime.protect_zero", "false")
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(try String(contentsOf: settings, encoding: .utf8) == "runtime.protect_zero=false\n")
+        try FileManager.default.removeItem(at: output.settings)
         for on in [true, false] {
             try output.setHoldsAt30(on)
             try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
