@@ -18,13 +18,13 @@ open "DerivedData/Build/Products/Release/XRecomp360.app"
 
 XRecomp360 is for Macs with Apple silicon only. You need macOS 14 or newer, and Xcode with Swift 6. It was built and tested only on macOS 27.3 with Xcode 27.3. The app has no Apple signature, so macOS blocks its first start on another Mac until it is allowed under **System Settings > Privacy & Security**. It was not tried on a second Mac yet.
 
-To make a disk image of the app for another Mac, from the committed code (the version is `MARKETING_VERSION`, and each release also raises `CURRENT_PROJECT_VERSION`, in the Xcode project, now 0.1.1):
+To make a disk image of the app for another Mac, from the committed code (the version is `MARKETING_VERSION`, and each release also raises `CURRENT_PROJECT_VERSION`, in the Xcode project, now 0.2.0):
 
 ```bash
 tools/release.sh
 ```
 
-It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V0.1.1.dmg`. It publishes nothing.
+It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V0.2.0.dmg`. It publishes nothing.
 
 ## From a game to a Mac program
 
