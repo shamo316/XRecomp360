@@ -80,7 +80,7 @@ struct UpdateSettings: View {
 
     var body: some View {
         Section {
-            LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown")
+            LabeledContent("Version", value: Bundle.main.appVersion)
             if updates.isOn {
                 Toggle("Look for updates when the app opens", isOn: $updates.checksAutomatically).accessibilityIdentifier("settings.updates.automatic")
                 LabeledContent(status) {

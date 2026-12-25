@@ -82,8 +82,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         logs.start()
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-        logger.info("App", "XRecomp360 \(version) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
+        logger.info("App", "XRecomp360 \(Bundle.main.appVersion) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
         updates.start()
         await attempt("The project list could not be loaded") {
             try await projects.reload()

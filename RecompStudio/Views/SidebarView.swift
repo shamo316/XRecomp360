@@ -21,6 +21,14 @@ struct SidebarView: View {
                 row(.settings)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Text("V\(Bundle.main.appVersion)")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .accessibilityLabel("Version \(Bundle.main.appVersion)").accessibilityIdentifier("sidebar.version")
+        }
+        .alwaysVisibleSidebar()
         .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
     }
 
