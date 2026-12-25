@@ -1,56 +1,58 @@
+<img src="RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset/icon_128@2x.png" width="128" alt="XRecomp360 icon">
+
 # XRecomp360
 
-A native Mac app for working on Xbox 360 recompilation projects. It is meant for any Xbox 360 game you are allowed to use. The aim is one place for the whole path: game files, analysis, recompilation with [ReXGlue](https://github.com/rexglue/rexglue-sdk), fixes, a native build, and an experimental PS5 build.
+A Mac app that makes a PS5 `.pkg` from your own copy of an Xbox 360 game, for a jailbroken PS5. It recompiles the game with [ReXGlue](https://github.com/rexglue/rexglue-sdk), builds the PS5 program and packs it, with one button. Each step can also be done alone, with tools to look into a game, fix it, and build a Mac program from it.
 
-**The app organises projects, shows what is inside an Xbox 360 executable, generates C++ code from it, tracks what is missing, and builds a Mac program. As an experiment it also makes a `.pkg` for a jailbroken PS5 from your own game copy. It does not start games, and a program that compiles is not a game that works.**
+**This is an experiment. A `.pkg` that was made is not yet a game that works: many games will need fixes of their own.** What was played so far is under [Games](#games).
 
-## Open the app
+## Install
 
-Open `RecompStudio.xcodeproj` in Xcode and press Run, or build it in Terminal:
+You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not work.
 
-```bash
-tools/build.sh Release
-```
+1. Download the `.dmg` from [Releases](../../releases/latest).
+2. Open it and drag **XRecomp360** to **Applications**.
+3. Open the app. It has no Apple signature, so macOS blocks the first start. Allow it with **Open Anyway** under **System Settings > Privacy & Security**.
 
-```bash
-open "DerivedData/Build/Products/Release/XRecomp360.app"
-```
+It was built and tested only on macOS 27.3, and not tried on a second Mac yet.
 
-XRecomp360 is for Macs with Apple silicon only. You need macOS 14 or newer, and Xcode with Swift 6. It was built and tested only on macOS 27.3 with Xcode 27.3. The app has no Apple signature, so macOS blocks its first start on another Mac until it is allowed under **System Settings > Privacy & Security**. It was not tried on a second Mac yet.
+## Make a .pkg
 
-To make a disk image of the app for another Mac, from the committed code (the version is `MARKETING_VERSION`, and each release also raises `CURRENT_PROJECT_VERSION`, in the Xcode project, now 0.2.0):
+1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal.
+2. Choose **Choose Game and Make .pkg…** and pick your game: a disc image, a package or a folder. The app does the rest and shows each step.
+3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
+4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
 
-```bash
-tools/release.sh
-```
+The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
 
-It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V0.2.0.dmg`. It publishes nothing.
+The package and the unpacked files are in `rexglue/ps5` in the project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
+
+More about this:
+
+- [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
+- [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
+
+## Games
+
+Played on one PS5 with system 13.60:
+
+| Game | Result | Fixes in the app |
+|---|---|---|
+| Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter |
+| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | Game speed |
+
+The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet.
+
+Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`: games that need DLL files, and projects with several releases, are refused for now.
 
 ## From a game to a Mac program
 
 1. Create a project and choose the game: a folder, a package or a disc image.
 2. Open **Recompiler** and choose **Set Up** to download ReXGlue (36 MB), or use a copy you already have.
 3. Choose **Create**, then **Generate**, then **Build**. The output, problems and history are at the bottom of the page.
-
 4. Open **Game Analyzer** and **Compatibility** to see the functions and what is missing.
 
 Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompiler page downloads the first two when they are missing. The compiler comes with Xcode 26 or newer. A PS5 package needs none of these.
-
-## From a game to a PS5 package
-
-This is an experiment. Two games were played on one PS5 (system 13.60) this way. Another game may not start, or may need fixes of its own.
-
-1. The app opens on **Make .pkg**. The first time, choose **Set Up**. The app downloads and builds all PS5 tools by itself. You need no Xcode, Homebrew or Terminal.
-2. Choose **Choose Game and Make .pkg…**. The app does the rest and shows each step.
-3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
-
-What it does by itself, what it cannot do, and how to repair a game that stopped on the console: [docs/automatic-package.md](docs/automatic-package.md).
-
-What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen on the **PS5 Builder** page, under Build Tools and PS5 Backend. The picture in the PS5 library shows the game and its name. The name, app id and icon can be changed on the **PS5 Builder** page, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
-
-The package and the unpacked files are in `ps5` in the ReXGlue project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on your own console that was opened for homebrew. Plan free space for about five times the size of the game.
-
-It works with games that start from one `default.xex`. Projects with several releases or DLL modules are refused for now.
 
 ## What works
 
@@ -92,6 +94,28 @@ The app only reads the original game files. It refuses to put project data or ou
 | Files from before a change for several releases | `backups` in the project folder |
 | Log of each tool run | `logs` in the project folder |
 | Logs | `~/Library/Logs/RecompStudio` |
+
+## Build the app from source
+
+You need Xcode with Swift 6. It was built only with Xcode 27.3. Open `RecompStudio.xcodeproj` in Xcode and press Run, or build it in Terminal:
+
+```bash
+tools/build.sh Release
+```
+
+```bash
+open "DerivedData/Build/Products/Release/XRecomp360.app"
+```
+
+An app that is still in the folder it was built in uses the PS5 tools in `ThirdParty`, when they are there. Other folders can be chosen on the **PS5 Builder** page, under Build Tools and PS5 Backend.
+
+To make the disk image for a release from the committed code:
+
+```bash
+tools/release.sh
+```
+
+It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V<version>.dmg`. It publishes nothing. The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
 
 ## Tests
 
