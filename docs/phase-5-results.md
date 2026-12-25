@@ -248,7 +248,7 @@ The PS5 Builder page takes the active project to a `.pkg` in three steps: **Unpa
 
 The last one is used: `batman-arkham-asylum-fixes.cpp`, a hook written for this project. The place of the switch (0x833992D8, set in `sub_82878A70`) was known from a community patch for this disc. Edges may be rougher. Other Unreal Engine 3 games may need the same.
 
-**Smoothness.** The cause on the PS5 is not known yet.
+**Smoothness.** The causes on the PS5 were found later, see the next section.
 
 - The early uploads that fixed the lag of N3 make no difference for Batman (16 to 17 frames per second with and without). They were not added to the PS5 build.
 - On the Mac the limit is its graphics processor and MoltenVK, which says nothing about the PS5.
@@ -269,4 +269,4 @@ Only for Batman: the hook in `batman-arkham-asylum-fixes.cpp`. It is needed when
 
 Same scene on the Mac with an equal set of 342 shaders: 48 pictures held back without the wait, 0 with it, 197 ms waited in all, pictures look the same. In a first run, when macOS had no shaders stored and one took up to 274 ms, the limit of 100 ms was often reached and 51 were still held back. How long the PS5 takes per shader is not known yet; the new "Shaders" lines in `game.log` tell it. `rexglue/tests/screen_blanks.cpp` checks the pace for screens of 59.94, 60 and 119.88 Hz.
 
-Build `4dd83c18`, package `PPSA91702` ("test 3"): 36 checks passed, 0 failed, 2,657 files the same. Linux with the PS5 parts, films and menu only: 80 seconds with the software renderer and 60 with the PS5 driver's model, no crash. There the 59.94 Hz pace gave an even 30 pictures a second; a timer stood in for the television. **Not run on a console yet.**
+Build `4dd83c18`, package `PPSA91702` ("test 3"): 36 checks passed, 0 failed, 2,657 files the same. Linux with the PS5 parts, films and menu only: 80 seconds with the software renderer and 60 with the PS5 driver's model, no crash. There the 59.94 Hz pace gave an even 30 pictures a second; a timer stood in for the television. **Played on the PS5 the same day: it runs without problems, and the stutter is gone.** No log of that run was read, so it does not show how much each of the two fixes helped.

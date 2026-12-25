@@ -8,6 +8,7 @@ xcuserdata/
 .DS_Store
 docs/logs/
 TestProjects/
+releases/
 out/
 generated/
 *.pkg
