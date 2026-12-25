@@ -110,6 +110,7 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 | The picture is black while the game runs on, with sound and control | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
 | Extra content of more than 256 MB on a disc is refused | Not needed. The cause was in the PS5 runtime | Repaired in the PS5 runtime for every game |
 | The game reads back what the graphics processor drew | Yes, while the game runs | The PS5 runtime notices which parts of pictures a game reads, and gives it those |
+| Things in the background and people disappear and come back | Not needed. The cause was in the fast reading back of shader results of ReXGlue 0.15.0 | Repaired in the PS5 runtime for every game |
 | The game is slow on a PS5, about 3 pictures a second, while the graphics processor waits | Not needed. The cause was in the reading back of pictures of version 0.4.0 | Repaired in the PS5 runtime for every game |
 | "Saving" stays on the screen, and only the first save is kept | Not needed. The cause was in the PS5 runtime | Repaired in the PS5 runtime for every game |
 | Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
@@ -128,6 +129,8 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 **Start.** The patch for whole numbers also repairs a crash that could happen when a game named a thread while the thread was starting.
 
 On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn stretched into long stripes. The translated shader is right: worked out by hand, it gives the right places. The same shader gives wrong ones on the graphics processor of the Mac outside the game too, and other wrong ones with other compiler settings. The PS5 uses another compiler.
+
+**Things that disappear and come back.** A game can let a shader work out which things can be seen, and read the answer to decide what to draw. Splinter Cell: Blacklist does this five or six times per picture, for the scene and for its shadows, and always in the same memory. ReXGlue's fast way gave the game the answer that was ready, which was the one before: that of another view or of an older picture. For up to 442 of about 1000 things that was wrong. The runtime now collects the answers and gives them to the game just before the graphics processor reports that they are there, with one wait for all of them. `gpu.xenos.readback_memexport_fast=false` waits after every single draw instead.
 
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.15.0.patch`, and the PS5 program uses it for every game:
 

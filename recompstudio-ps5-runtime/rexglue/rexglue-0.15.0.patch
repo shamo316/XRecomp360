@@ -709,14 +709,98 @@
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
    }
-@@ -1035,6 +1039,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+@@ -440,6 +444,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
+     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
+       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
+       u32 mem_addr = scratch_addr + (scratch_reg * 4);
++      DeliverReadbacks();
+       StoreReleaseHost(physical_memory_, mem_addr, value);
+     }
+   } else {
+@@ -715,6 +720,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
+   } while (reader.GetReadCount());
+   primary_reader_ = nullptr;
+ 
++  DeliverReadbacks();
+   OnPrimaryBufferEnd();
+ 
+   return write_index;
+@@ -997,6 +1003,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
+   REX_PROFILE_SCOPE("gpu");
+ 
+   u32 cpu_mask = reader->ReadAndSwap<u32>();
++  DeliverReadbacks();
+   for (int n = 0; n < 6; n++) {
+     if (cpu_mask & (1 << n)) {
+       if (graphics_system_) {
+@@ -1034,7 +1041,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+   u32 frontbuffer_height = reader->ReadAndSwap<u32>();
    reader->AdvanceRead((count - 4) * sizeof(u32));
  
++  DeliverReadbacks();
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
 +  WaitForPictureLimit();
    if (graphics_system_) {
      graphics_system_->NotifySwap();
    }
+@@ -1126,6 +1135,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+     if (!matched) {
+       // The guest may wait for ring space before it writes what this packet waits on. A wait in an
+       // indirect buffer publishes only up to the primary packet that started the buffer.
++      if (attempts == 0) {
++        DeliverReadbacks();
++      }
+       if (attempts == 0 && primary_reader_ != nullptr) {
+         PublishReadPointer(reader == primary_reader_
+                                ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
+@@ -1178,6 +1190,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
+   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
+   mem_addr &= ~0x3;
+   reg_val = GPUSwap(reg_val, endianness);
++  DeliverReadbacks();
+   StoreRelease(physical_memory_, mem_addr, reg_val);
+ 
+   return true;
+@@ -1186,6 +1199,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
+ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
+                                                     [[maybe_unused]] u32 packet, u32 count) {
+   u32 write_addr = reader->ReadAndSwap<u32>();
++  DeliverReadbacks();
+   for (u32 i = 0; i < count - 1; i++) {
+     u32 write_data = reader->ReadAndSwap<u32>();
+ 
+@@ -1253,6 +1267,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
+       auto endianness = static_cast<xenos::Endian>(write_reg_addr & 0x3);
+       write_reg_addr &= ~0x3;
+       write_data = GPUSwap(write_data, endianness);
++      DeliverReadbacks();
+       StoreRelease(physical_memory_, write_reg_addr, write_data);
+     } else {
+       WriteRegister(write_reg_addr, write_data);
+@@ -1290,6 +1305,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
+   auto endianness = static_cast<xenos::Endian>(address & 0x3);
+   address &= ~0x3;
+   data_value = GPUSwap(data_value, endianness);
++  DeliverReadbacks();
+   StoreRelease(physical_memory_, address, data_value);
+   return true;
+ }
+@@ -1312,6 +1328,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
+       1,                                         // max z
+   };
+   REX_ASSERT(endianness == xenos::Endian::k8in16);
++  DeliverReadbacks();
+   u8* extents_destination = GetPhysicalForWrite(physical_memory_, address, sizeof(extents));
+   if (!extents_destination) {
+     return true;
+@@ -1337,6 +1354,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+   u32 initiator = reader->ReadAndSwap<u32>();
+   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
+ 
++  DeliverReadbacks();
+   auto fake_sample_count = GetXenosSettings().query_occlusion_fake_sample_count.Get();
+   if (fake_sample_count >= 0) {
+     auto* sample_counts = GetPhysicalForWrite<DepthSampleCounts>(
 --- a/src/gpu/xenos/command_processor.h
 +++ b/src/gpu/xenos/command_processor.h
 @@ -48,6 +48,7 @@ class Shader;
@@ -727,6 +811,20 @@
    kFast,
    kSome,
    kFull,
+@@ -298,6 +299,13 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+ 
+   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
+   virtual void OnPrimaryBufferEnd() {}
++
++  /**
++   * Gives the title the shader results that still wait for the GPU. Runs before each write or
++   * interrupt that can tell the title that the results are there.
++   */
++  virtual void DeliverReadbacks() {}
++
+   void ExecuteIndirectBuffer(u32 ptr, u32 length);
+   bool ExecutePacket(memory::RingBuffer* reader);
+   bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);
 --- /dev/null
 +++ b/src/gpu/xenos/host/picture_counts.h
 @@ -0,0 +1,70 @@
@@ -1551,7 +1649,31 @@
  #include "gpu/xenos/pipeline/shader/shader.h"
  #include "gpu/xenos/pipeline/shader/spirv_translator.h"
  #include <rex/title.h>
-@@ -2163,6 +2164,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1787,21 +1788,8 @@ void VulkanCommandProcessor::ShutdownContext() {
+     }
+   }
+   readback_buffers_.clear();
+-  for (auto& readback_pair : memexport_readback_buffers_) {
+-    ReadbackBuffer& readback = readback_pair.second;
+-    for (u32 i = 0; i < 2; ++i) {
+-      if (readback.mapped_data[i] && readback.memories[i] != VK_NULL_HANDLE) {
+-        dfn.vkUnmapMemory(device, readback.memories[i]);
+-      }
+-      gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, readback.buffers[i]);
+-      gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, readback.memories[i]);
+-      readback.mapped_data[i] = nullptr;
+-      readback.sizes[i] = 0;
+-      readback.submission_written[i] = 0;
+-      readback.written_size[i] = 0;
+-    }
+-  }
+-  memexport_readback_buffers_.clear();
++  memexport_pending_.clear();
++  DestroyMemexportReadbackBuffer();
+ 
+   resolve_downscale_buffer_size_ = 0;
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+@@ -2163,6 +2151,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
      return;
    }
  
@@ -1560,7 +1682,7 @@
    bool skip_present_due_async_placeholder =
        GetVulkanSettings().async_skip_incomplete_frames.Get() &&
        frame_used_async_placeholder_pipeline_;
-@@ -2175,6 +2178,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -2175,6 +2165,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
            "pipelines were still being created");
      }
      REX_PERF_INC("frames_skipped_incomplete");
@@ -1568,7 +1690,7 @@
      EndSubmission(true);
      return;
    }
-@@ -3663,14 +3667,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3663,14 +3654,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
    if (pipeline_is_placeholder) {
@@ -1598,7 +1720,231 @@
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
      current_guest_graphics_pipeline_ = pipeline;
      current_external_graphics_pipeline_ = VK_NULL_HANDLE;
-@@ -4148,11 +4160,77 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -3917,8 +3916,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     }
+     if (memexport_total_size) {
+       if (GetXenosSettings().readback_memexport_fast.Get()) {
+-        IssueDrawMemexportReadbackFastPath(memexport_total_size);
++        IssueDrawMemexportReadbackDeferred(memexport_total_size);
+       } else {
++        DeliverReadbacks();
+         IssueDrawMemexportReadbackFullPath(memexport_total_size);
+       }
+     }
+@@ -4008,126 +4008,117 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
+   return true;
+ }
+ 
+-bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
+-  if (!total_size || memexport_ranges_.empty()) {
+-    return true;
+-  }
+-
++bool VulkanCommandProcessor::CreateMemexportReadbackBuffer(u32 size) {
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+ 
+-  const u64 readback_key =
+-      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size);
+-  ReadbackBuffer& readback = memexport_readback_buffers_[readback_key];
+-  readback.last_used_frame = frame_current_;
+-
+-  auto acquire_readback_slot = [&](u32 index, u32 size) -> bool {
+-    if (readback.buffers[index] != VK_NULL_HANDLE && readback.memories[index] != VK_NULL_HANDLE &&
+-        readback.mapped_data[index] != nullptr && size <= readback.sizes[index]) {
+-      return true;
+-    }
+-
+-    VkBuffer new_buffer = VK_NULL_HANDLE;
+-    VkDeviceMemory new_memory = VK_NULL_HANDLE;
+-    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+-            vulkan_device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+-            gpu::vulkan::objects::MemoryPurpose::kReadback, new_buffer, new_memory)) {
+-      return false;
+-    }
+-
+-    void* new_mapping = nullptr;
+-    if (dfn.vkMapMemory(device, new_memory, 0, VK_WHOLE_SIZE, 0, &new_mapping) != VK_SUCCESS) {
+-      dfn.vkDestroyBuffer(device, new_buffer, nullptr);
+-      dfn.vkFreeMemory(device, new_memory, nullptr);
+-      return false;
+-    }
++  VkBuffer buffer = VK_NULL_HANDLE;
++  VkDeviceMemory memory = VK_NULL_HANDLE;
++  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
++          vulkan_device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++          gpu::vulkan::objects::MemoryPurpose::kReadback, buffer, memory)) {
++    return false;
++  }
++  void* mapping = nullptr;
++  if (dfn.vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
++    dfn.vkDestroyBuffer(device, buffer, nullptr);
++    dfn.vkFreeMemory(device, memory, nullptr);
++    return false;
++  }
++  DestroyMemexportReadbackBuffer();
++  memexport_readback_buffer_ = buffer;
++  memexport_readback_memory_ = memory;
++  memexport_readback_mapping_ = static_cast<u8*>(mapping);
++  memexport_readback_size_ = size;
++  return true;
++}
+ 
+-    if (readback.buffers[index] != VK_NULL_HANDLE || readback.memories[index] != VK_NULL_HANDLE) {
+-      if (!AwaitAllQueueOperationsCompletion()) {
+-        dfn.vkUnmapMemory(device, new_memory);
+-        dfn.vkDestroyBuffer(device, new_buffer, nullptr);
+-        dfn.vkFreeMemory(device, new_memory, nullptr);
+-        return false;
+-      }
+-      if (readback.mapped_data[index] != nullptr && readback.memories[index] != VK_NULL_HANDLE) {
+-        dfn.vkUnmapMemory(device, readback.memories[index]);
+-      }
+-      if (readback.buffers[index] != VK_NULL_HANDLE) {
+-        dfn.vkDestroyBuffer(device, readback.buffers[index], nullptr);
+-      }
+-      if (readback.memories[index] != VK_NULL_HANDLE) {
+-        dfn.vkFreeMemory(device, readback.memories[index], nullptr);
+-      }
+-    }
++void VulkanCommandProcessor::DestroyMemexportReadbackBuffer() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  if (memexport_readback_mapping_) {
++    dfn.vkUnmapMemory(device, memexport_readback_memory_);
++  }
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
++                                             memexport_readback_buffer_);
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, memexport_readback_memory_);
++  memexport_readback_mapping_ = nullptr;
++  memexport_readback_size_ = 0;
++  memexport_readback_used_ = 0;
++}
+ 
+-    readback.buffers[index] = new_buffer;
+-    readback.memories[index] = new_memory;
+-    readback.mapped_data[index] = new_mapping;
+-    readback.sizes[index] = size;
+-    readback.submission_written[index] = 0;
+-    readback.written_size[index] = 0;
++// A title can write other results to the same memory several times in a frame, such as what each view
++// of the scene can see. It has to get those of the last draw and not those of an earlier one.
++bool VulkanCommandProcessor::IssueDrawMemexportReadbackDeferred(u32 total_size) {
++  if (!total_size || memexport_ranges_.empty()) {
+     return true;
+-  };
++  }
+ 
+-  const u32 write_index = readback.current_index;
+-  const u32 read_index = 1 - write_index;
+-  const u32 readback_size = AlignReadbackBufferSize(total_size);
+-  if (!acquire_readback_slot(write_index, readback_size)) {
+-    return IssueDrawMemexportReadbackFullPath(total_size);
++  constexpr u32 kSmallestBuffer = 1024 * 1024;
++  constexpr u32 kLargestBuffer = 64 * 1024 * 1024;
++  if (total_size > memexport_readback_size_ - memexport_readback_used_) {
++    // Nothing uses the buffer after this.
++    DeliverReadbacks();
++    if (total_size > memexport_readback_size_ &&
++        (total_size > kLargestBuffer ||
++         !CreateMemexportReadbackBuffer(std::max(kSmallestBuffer, std::bit_ceil(total_size))))) {
++      return IssueDrawMemexportReadbackFullPath(total_size);
++    }
+   }
+ 
+   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+   SubmitBarriers(true);
+ 
+-  u32 readback_offset = 0;
++  const u32 first_offset = memexport_readback_used_;
+   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+     VkBufferCopy readback_region = {};
+     readback_region.srcOffset = memexport_range.base_address_dwords << 2;
+-    readback_region.dstOffset = readback_offset;
++    readback_region.dstOffset = memexport_readback_used_;
+     readback_region.size = memexport_range.size_bytes;
++    if (!readback_region.size) {
++      continue;
++    }
+     deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(),
+-                                             readback.buffers[write_index], 1, &readback_region);
+-    readback_offset += memexport_range.size_bytes;
++                                             memexport_readback_buffer_, 1, &readback_region);
++    memexport_pending_.push_back({memexport_range.base_address_dwords << 2,
++                                  memexport_range.size_bytes, memexport_readback_used_});
++    memexport_readback_used_ += memexport_range.size_bytes;
+   }
+-  PushBufferMemoryBarrier(readback.buffers[write_index], 0, total_size,
++  PushBufferMemoryBarrier(memexport_readback_buffer_, first_offset, total_size,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+-  readback.submission_written[write_index] = GetCurrentSubmission();
+-  readback.written_size[write_index] = total_size;
+-
+-  CheckSubmissionFenceAndDeviceLoss(0);
+-  bool previous_slot_ready =
+-      readback.buffers[read_index] != VK_NULL_HANDLE &&
+-      readback.memories[read_index] != VK_NULL_HANDLE &&
+-      readback.mapped_data[read_index] != nullptr && total_size <= readback.sizes[read_index] &&
+-      total_size <= readback.written_size[read_index] && readback.submission_written[read_index] &&
+-      readback.submission_written[read_index] <= submission_completed_;
+-  if (!previous_slot_ready) {
+-    IssueDrawMemexportReadbackFullPath(total_size);
+-    readback.current_index = read_index;
+-    return true;
+-  }
++  memexport_readback_submission_ = GetCurrentSubmission();
++  return true;
++}
+ 
+-  VkMappedMemoryRange readback_memory_range = {};
+-  readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+-  readback_memory_range.memory = readback.memories[read_index];
+-  readback_memory_range.offset = 0;
+-  readback_memory_range.size = VK_WHOLE_SIZE;
+-  dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
++void VulkanCommandProcessor::DeliverReadbacks() {
++  if (memexport_pending_.empty()) {
++    return;
++  }
+ 
+-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[read_index]);
+-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+-    if (u8* memexport_destination =
+-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
+-                                memexport_range.size_bytes)) {
+-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
++  CheckSubmissionFenceAndDeviceLoss(memexport_readback_submission_);
++  if (submission_completed_ >= memexport_readback_submission_) {
++    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++    VkMappedMemoryRange readback_memory_range = {};
++    readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++    readback_memory_range.memory = memexport_readback_memory_;
++    readback_memory_range.offset = 0;
++    readback_memory_range.size = VK_WHOLE_SIZE;
++    vulkan_device->GetFunctions().vkInvalidateMappedMemoryRanges(vulkan_device->GetDevice(), 1,
++                                                                 &readback_memory_range);
++    for (const PendingReadback& pending : memexport_pending_) {
++      if (u8* destination =
++              GetPhysicalForWrite(physical_memory_, pending.address, pending.length)) {
++        std::memcpy(destination, memexport_readback_mapping_ + pending.offset, pending.length);
++      }
+     }
+-    readback_bytes += memexport_range.size_bytes;
++  } else {
++    REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
+   }
+-
+-  readback.current_index = read_index;
+-  return true;
++  memexport_pending_.clear();
++  memexport_readback_used_ = 0;
+ }
+ 
+ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4148,11 +4139,77 @@ bool VulkanCommandProcessor::IssueCopy() {
    return IssueCopyReadbackResolvePath();
  }
  
@@ -1680,7 +2026,7 @@
    u32 written_address, written_length;
    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                       written_address, written_length)) {
-@@ -4167,6 +4245,24 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4167,6 +4224,24 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      return true;
    }
  
@@ -1705,7 +2051,7 @@
    ReadbackResolveMode readback_mode =
        GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
    if (readback_mode == ReadbackResolveMode::kDisabled) {
-@@ -4399,7 +4495,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4399,7 +4474,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
  
    bool use_delayed_sync =
@@ -1715,7 +2061,7 @@
    u32 read_index = write_index;
    if (use_delayed_sync) {
      read_index = 1 - write_index;
-@@ -4431,6 +4528,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4431,6 +4507,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
      if (destination) {
        std::memcpy(destination, readback.mapped_data[read_index], written_length);
@@ -1723,7 +2069,15 @@
      }
    }
  
-@@ -4791,9 +4889,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4734,6 +4811,7 @@ u64 VulkanCommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
+ }
+ 
+ void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u64 samples) {
++  DeliverReadbacks();
+   auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
+       physical_memory_, sample_count_address, sizeof(xenos::DepthSampleCounts));
+   if (!sample_counts) {
+@@ -4791,9 +4869,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
        while (fences_awaited < fences_to_await) {
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -1738,7 +2092,7 @@
          if (wait_result != VK_SUCCESS) {
            REXGPU_ERROR("Failed to await submission completion Vulkan fences");
            if (wait_result == VK_ERROR_DEVICE_LOST) {
-@@ -4989,6 +5092,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4989,6 +5072,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    if (is_opening_frame) {
      frame_open_ = true;
      frame_used_async_placeholder_pipeline_ = false;
@@ -1747,7 +2101,15 @@
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -5052,6 +5157,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5042,7 +5127,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+     }
+ 
+     EvictOldReadbackBuffers(readback_buffers_);
+-    EvictOldReadbackBuffers(memexport_readback_buffers_);
+ 
+     primitive_processor_->BeginFrame();
+ 
+@@ -5052,6 +5136,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -1766,7 +2128,7 @@
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("gpu");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -5130,6 +5247,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5130,6 +5226,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
  
      EndRenderPass();
  
@@ -1786,7 +2148,7 @@
  #include <array>
  #include <climits>
  #include <cstdint>
-@@ -454,6 +455,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -454,8 +455,15 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    void ClearTransientDescriptorPools();
    bool IssueCopyReadbackResolvePath();
@@ -1794,9 +2156,16 @@
 +  /** Watches some of the results for reads by the title, and gives the parts of this one to read back. */
 +  u32 GetResolvePartsThatTitleReads(u32 address, u32 length, std::array<PhysicalRange, 2>& parts);
    bool IssueDrawMemexportReadbackFullPath(u32 total_size);
-   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+-  bool IssueDrawMemexportReadbackFastPath(u32 total_size);
++  /** Copies the results of a draw to host memory, for DeliverReadbacks to give to the title. */
++  bool IssueDrawMemexportReadbackDeferred(u32 total_size);
++  void DeliverReadbacks() override;
++  bool CreateMemexportReadbackBuffer(u32 size);
++  void DestroyMemexportReadbackBuffer();
  
-@@ -551,6 +555,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void SplitPendingBarrier();
+ 
+@@ -551,6 +559,11 @@ class VulkanCommandProcessor : public CommandProcessor {
    static constexpr u32 kMaxFramesInFlight = 3;
    bool frame_open_ = false;
    bool frame_used_async_placeholder_pipeline_ = false;
@@ -1808,10 +2177,11 @@
    u64 frame_current_ = 1;
    u64 frame_completed_ = 0;
    u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
-@@ -735,6 +744,14 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -735,7 +748,27 @@ class VulkanCommandProcessor : public CommandProcessor {
      bool valid = false;
    } active_occlusion_query_;
    std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
+-  std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 +  struct ResolveWatch {
 +    u64 frame = 0;
 +    u32 count = 0;
@@ -1820,9 +2190,22 @@
 +    bool is_end_shared = false;   /**< The same behind it, in its last host page. */
 +  };
 +  std::unordered_map<u64, ResolveWatch> resolve_watches_;
-   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
++  struct PendingReadback {
++    u32 address;
++    u32 length;
++    u32 offset;
++  };
++  // Results in the order of the draws, a later one can go to the same memory.
++  std::vector<PendingReadback> memexport_pending_;
++  VkBuffer memexport_readback_buffer_ = VK_NULL_HANDLE;
++  VkDeviceMemory memexport_readback_memory_ = VK_NULL_HANDLE;
++  u8* memexport_readback_mapping_ = nullptr;
++  u32 memexport_readback_size_ = 0;
++  u32 memexport_readback_used_ = 0;
++  u64 memexport_readback_submission_ = 0;
  
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 @@ -38,6 +38,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
@@ -2124,6 +2507,18 @@
    REX_SETTING(bool, readback_memexport, true,
                "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
                "adds GPU and CPU sync cost");
+@@ -87,8 +88,9 @@ class XenosSettings : public SettingOwner {
+               "When draw resolution scaling is active, sample from the center of each scaled block "
+               "during resolve readback downscale");
+   REX_SETTING(bool, readback_memexport_fast, true,
+-              "Use fast double buffered memexport readback when possible, with automatic fallback "
+-              "to full synchronous readback");
++              "Read the memexport results back together, before the title is told that they are "
++              "there, instead of waiting for the GPU after each draw. On Direct3D 12 the title gets "
++              "the results of an earlier draw instead when they are ready");
+   REX_SETTING(
+       bool, async_shader_compilation, true,
+       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
 --- a/src/kernel/memory.cpp
 +++ b/src/kernel/memory.cpp
 @@ -638,8 +638,21 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
@@ -2336,6 +2731,86 @@
      if (license_mask_ptr && result == kernel::X_ERROR_SUCCESS) {
        *license_mask_ptr = content_license;
      }
+--- a/tests/unit/gpu/register_run_test.cpp
++++ b/tests/unit/gpu/register_run_test.cpp
+@@ -63,7 +63,7 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
+  public:
+   RegisterRunCommandProcessor(rex::gpu::null::NullXenosGraphicsDriver& driver,
+                               rex::test::FakeTitleContext& title)
+-      : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title) {}
++      : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title), title_(title) {}
+ 
+   void IssueSwap(u32, u32, u32) override {}
+ 
+@@ -92,6 +92,7 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
+     CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
+   }
+ 
++  using CommandProcessor::ExecutePacket;
+   using CommandProcessor::GetGammaRamp256EntryTable;
+   using CommandProcessor::GetGammaRampPWLRGB;
+   using CommandProcessor::ReadRegisterValue;
+@@ -100,6 +101,9 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
+     return extended_register_values_;
+   }
+ 
++  /** The stores the title had seen at each delivery of results. */
++  std::vector<size_t> stores_at_delivery;
++
+   u32 write_register_calls = 0;
+   u32 table_writes = 0;
+   u32 pwl_writes = 0;
+@@ -115,6 +119,10 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
+   bool IssueCopy() override { return true; }
+   void OnGammaRamp256EntryTableValueWritten() override { ++table_writes; }
+   void OnGammaRampPWLValueWritten() override { ++pwl_writes; }
++  void DeliverReadbacks() override { stores_at_delivery.push_back(title_.GetStores().size()); }
++
++ private:
++  rex::test::FakeTitleContext& title_;
+ };
+ 
+ /** One processor with its own register file and its own store log. */
+@@ -356,3 +364,39 @@ REX_TEST_CASE_METHOD(Fixture,
+   CHECK(h->title.GetStores().empty());
+   CHECK(h->driver.GetRegisterFile()->values[0x23FF] == rex::memory::load<be_u32>(&block[0x3FF]));
+ }
++
++REX_TEST_CASE_METHOD(Fixture, "shader results reach the title before a write that announces them",
++                     "[gpu][xenos][pm4]") {
++  constexpr u32 kAddress = 0x1000;
++  const auto type3 = [](u32 opcode, u32 count) {
++    return UINT32_C(3) << 30 | (count - 1) << 16 | opcode << 8;
++  };
++  const std::vector<u32> packets[] = {
++      {type3(rex::xenos::PM4_EVENT_WRITE_SHD, 3), 0, kAddress, 1},
++      {type3(rex::xenos::PM4_MEM_WRITE, 2), kAddress, 1},
++      {type3(rex::xenos::PM4_REG_TO_MEM, 2), Reg(Register::RB_SAMPLE_COUNT_ADDR), kAddress},
++      // Always, and to memory.
++      {type3(rex::xenos::PM4_COND_WRITE, 6), 0x107, Reg(Register::RB_SAMPLE_COUNT_ADDR), 0, 0,
++       kAddress, 1},
++  };
++  for (const std::vector<u32>& packet : packets) {
++    CAPTURE(packet[0]);
++    Harness h;
++    std::vector<u32> ring = ToRing(packet);
++    ring.push_back(0);  // a full ring buffer reads as an empty one
++    rex::memory::RingBuffer reader(reinterpret_cast<rex::u8*>(ring.data()),
++                                   ring.size() * sizeof(u32));
++    reader.SetWriteOffset(packet.size() * sizeof(u32));
++    REQUIRE(h.cp.ExecutePacket(&reader));
++    CHECK(h.title.GetStores().size() == 1);
++    CHECK(h.cp.stores_at_delivery == std::vector<size_t>{0});
++  }
++
++  // A register write that the title gets a copy of.
++  Harness h;
++  h.cp.WriteRegister(Reg(Register::SCRATCH_UMSK), 1);
++  h.cp.WriteRegister(Reg(Register::SCRATCH_ADDR), kAddress);
++  h.cp.WriteRegister(Reg(Register::SCRATCH_REG0), 5);
++  CHECK(h.title.GetStores().size() == 1);
++  CHECK(h.cp.stores_at_delivery == std::vector<size_t>{0});
++}
 --- a/tests/unit/kernel/access_violation_test.cpp
 +++ b/tests/unit/kernel/access_violation_test.cpp
 @@ -11,6 +11,7 @@
