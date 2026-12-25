@@ -1,0 +1,793 @@
+--- a/src/filesystem/container.cpp
++++ b/src/filesystem/container.cpp
+@@ -24,12 +24,11 @@ namespace {
+ 
+ constexpr size_t kExtractChunk = size_t{4} * 1024 * 1024;
+ 
+-std::span<const u8> BytesOf(const memory::MappedMemory& map) {
+-  return {map.GetData(), map.GetSize()};
+-}
++/** Hosts refuse or cut a single read of 2 GiB and more. */
++constexpr size_t kLargestRead = size_t{1} << 30;
+ 
+-bool IsPackageMagic(std::span<const u8> bytes) {
+-  auto magic = detail::ReadAt<BE<XContentPackageType>>(bytes, 0);
++bool IsPackageMagic(const detail::DataFile& file) {
++  auto magic = detail::ReadAt<BE<XContentPackageType>>(file, 0);
+   if (!magic) {
+     return false;
+   }
+@@ -38,6 +37,16 @@ bool IsPackageMagic(std::span<const u8> bytes) {
+          value == XContentPackageType::kPirs;
+ }
+ 
++Result<XContentPackageHeader> ReadHeaderOf(const detail::DataFile& file) {
++  std::vector<u8> bytes(
++      static_cast<size_t>(std::min<u64>(file.GetSize(), sizeof(XContentPackageHeader))));
++  if (!file.Read(0, bytes)) {
++    return Err<XContentPackageHeader>(
++        BuildError(FileSystemError::kIO, "the package header cannot be read"));
++  }
++  return ReadSTFSHeader(bytes);
++}
++
+ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& folder) {
+   std::deque<std::filesystem::path> queue{folder};
+   std::error_code ec;
+@@ -52,8 +61,8 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path&
+         queue.push_back(entry.path());
+         continue;
+       }
+-      auto map = memory::MappedMemory::Open(entry.path(), memory::MappedMemory::Mode::kRead, 0, 4);
+-      if (map && IsPackageMagic(BytesOf(*map))) {
++      auto file = detail::DataFile::Open(entry.path());
++      if (file && IsPackageMagic(*file)) {
+         return entry.path();
+       }
+     }
+@@ -63,17 +72,68 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path&
+ 
+ }  // namespace
+ 
++namespace detail {
++
++std::unique_ptr<DataFile> DataFile::Open(const std::filesystem::path& path) {
++  std::error_code ec;
++  const u64 size = std::filesystem::file_size(path, ec);
++  if (ec) {
++    return nullptr;
++  }
++  auto file = HostFile::OpenExisting(path, Access::kReadData);
++  if (!file) {
++    return nullptr;
++  }
++  return std::unique_ptr<DataFile>(new DataFile(std::move(*file), size));
++}
++
++bool DataFile::Read(u64 offset, std::span<u8> buffer) const {
++  if (!IsInBounds(*this, offset, buffer.size())) {
++    return false;
++  }
++  while (!buffer.empty()) {
++    auto count = file_->Read(offset, buffer.first(std::min(buffer.size(), kLargestRead)));
++    if (!count || *count == 0) {
++      return false;
++    }
++    offset += *count;
++    buffer = buffer.subspan(*count);
++  }
++  return true;
++}
++
++std::span<const u8> DataFile::View(u64 offset, u64 length) const {
++  if (!IsInBounds(*this, offset, length)) {
++    return {};
++  }
++  std::call_once(map_once_, [this] {
++    map_ = memory::MappedMemory::Open(file_->GetPath(), memory::MappedMemory::Mode::kRead);
++  });
++  if (!map_) {
++    return {};
++  }
++  const std::span<const u8> bytes(map_->GetData(), map_->GetSize());
++  return IsInBounds(bytes, offset, length) ? bytes.subspan(offset, length)
++                                           : std::span<const u8>{};
++}
++
++bool HasTextAt(const DataFile& file, u64 offset, std::string_view text) {
++  std::string found(text.size(), '\0');
++  return file.Read(offset, {reinterpret_cast<u8*>(found.data()), found.size()}) && found == text;
++}
++
++}  // namespace detail
++
+ Result<ProviderType> DetectProviderType(const std::filesystem::path& path) {
+-  auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
+-  if (!map) {
++  auto file = detail::DataFile::Open(path);
++  if (!file) {
+     return Err<ProviderType>(BuildError(FileSystemError::kNotFound,
+-                                        std::format("cannot map '{}'", string::PathToUTF8(path))));
++                                        std::format("cannot open '{}'", string::PathToUTF8(path))));
+   }
+-  const std::span<const u8> bytes = BytesOf(*map);
+-  if (IsPackageMagic(bytes)) {
++  if (IsPackageMagic(*file)) {
+     return ProviderType::kSTFS;
+   }
+-  if (detail::IsGDFX(bytes)) {
++  if (detail::IsGDFX(*file)) {
+     return ProviderType::kDiscImage;
+   }
+   return Err<ProviderType>(
+@@ -98,33 +158,32 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
+     }
+     file = *found;
+   }
+-  auto map = memory::MappedMemory::Open(file, memory::MappedMemory::Mode::kRead);
+-  if (!map) {
++  auto data = detail::DataFile::Open(file);
++  if (!data) {
+     return Err<Container>(BuildError(FileSystemError::kNotFound,
+-                                     std::format("cannot map '{}'", string::PathToUTF8(file))));
++                                     std::format("cannot open '{}'", string::PathToUTF8(file))));
+   }
+ 
+   Container container;
+   container.path_ = file;
+   container.nodes_.emplace_back().info.attributes = FileAttributes::kDirectory;
+-  const std::span<const u8> bytes = BytesOf(*map);
+ 
+-  if (IsPackageMagic(bytes)) {
+-    REX_TRY(XContentPackageHeader header, ReadSTFSHeader(bytes));
++  if (IsPackageMagic(*data)) {
++    REX_TRY(XContentPackageHeader header, ReadHeaderOf(*data));
+     container.header_ = std::make_unique<XContentPackageHeader>(header);
+-    container.total_size_ = map->GetSize();
++    container.total_size_ = data->GetSize();
+     const XContentPackageHeader& stored = *container.header_;
+     const XContentVolumeType volume_type =
+         memory::load<BE<XContentVolumeType>>(&stored.metadata.volume_type);
+     const u32 data_file_count = memory::load<be_u32>(&stored.metadata.data_file_count);
+     if (volume_type == XContentVolumeType::kSTFS) {
+       container.type_ = ContainerType::kSTFS;
+-      container.files_.push_back(std::move(map));
+-      REX_TRY_VOID(detail::ParseSTFS(stored, BytesOf(*container.files_[0]), container.nodes_));
++      container.files_.push_back(std::move(data));
++      REX_TRY_VOID(detail::ParseSTFS(stored, *container.files_[0], container.nodes_));
+     } else if (volume_type == XContentVolumeType::kSVOD) {
+       container.type_ = ContainerType::kSVOD;
+       if (data_file_count <= 1) {
+-        container.files_.push_back(std::move(map));
++        container.files_.push_back(std::move(data));
+       } else {
+         const std::filesystem::path fragments = platform::ResolveEntryCase(
+             file.parent_path(), string::PathToUTF8(file.filename()) + ".data");
+@@ -152,32 +211,27 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
+                                      string::PathToUTF8(fragments), names.size())));
+         }
+         for (const auto& name : names) {
+-          auto fragment = memory::MappedMemory::Open(name, memory::MappedMemory::Mode::kRead);
++          auto fragment = detail::DataFile::Open(name);
+           if (!fragment) {
+             return Err<Container>(
+                 BuildError(FileSystemError::kNotFound,
+-                           std::format("cannot map '{}'", string::PathToUTF8(name))));
++                           std::format("cannot open '{}'", string::PathToUTF8(name))));
+           }
+           container.total_size_ += fragment->GetSize();
+           container.files_.push_back(std::move(fragment));
+         }
+       }
+-      std::vector<std::span<const u8>> spans;
+-      spans.reserve(container.files_.size());
+-      for (const auto& fragment : container.files_) {
+-        spans.push_back(BytesOf(*fragment));
+-      }
+-      REX_TRY_VOID(detail::ParseSVOD(stored, spans, container.nodes_));
++      REX_TRY_VOID(detail::ParseSVOD(stored, container.files_, container.nodes_));
+     } else {
+       return Err<Container>(BuildError(
+           FileSystemError::kCorrupt,
+           std::format("volume type {} is not STFS or SVOD", std::to_underlying(volume_type))));
+     }
+-  } else if (detail::IsGDFX(bytes)) {
++  } else if (detail::IsGDFX(*data)) {
+     container.type_ = ContainerType::kGDFX;
+-    container.total_size_ = map->GetSize();
+-    container.files_.push_back(std::move(map));
+-    REX_TRY_VOID(detail::ParseGDFX(BytesOf(*container.files_[0]), container.nodes_));
++    container.total_size_ = data->GetSize();
++    container.files_.push_back(std::move(data));
++    REX_TRY_VOID(detail::ParseGDFX(*container.files_[0], container.nodes_));
+   } else {
+     return Err<Container>(BuildError(
+         FileSystemError::kCorrupt,
+@@ -244,13 +298,16 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
+     }
+     const u64 skip = offset > source ? offset - source : 0;
+     const u64 length = std::min(extent.length - skip, remaining);
+-    const std::span<const u8> file = BytesOf(*files_[extent.file]);
++    const detail::DataFile& file = *files_[extent.file];
+     const u64 start = extent.offset + skip;
+     if (!detail::IsInBounds(file, start, length)) {
+       REXFS_WARN("container read of '{}' stops at the end of the data file", node.info.name);
+       break;
+     }
+-    std::memcpy(buffer.data() + copied, file.data() + start, length);
++    if (!file.Read(start, buffer.subspan(copied, length))) {
++      return Err<size_t>(
++          BuildError(FileSystemError::kIO, std::format("cannot read '{}'", node.info.name)));
++    }
+     copied += length;
+     remaining -= length;
+     source += extent.length;
+@@ -263,11 +320,7 @@ std::span<const u8> Container::View(const ContainerNode& node) const {
+     return {};
+   }
+   const ContainerExtent& extent = node.extents.front();
+-  const std::span<const u8> file = BytesOf(*files_[extent.file]);
+-  if (!detail::IsInBounds(file, extent.offset, node.info.size)) {
+-    return {};
+-  }
+-  return file.subspan(extent.offset, node.info.size);
++  return files_[extent.file]->View(extent.offset, node.info.size);
+ }
+ 
+ Result<void> Container::Extract(const std::filesystem::path& destination) const {
+@@ -357,12 +410,12 @@ Result<XContentPackageHeader> ReadSTFSHeader(std::span<const u8> bytes) {
+ }
+ 
+ Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path) {
+-  auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
+-  if (!map) {
++  auto file = detail::DataFile::Open(path);
++  if (!file) {
+     return Err<XContentPackageHeader>(BuildError(
+         FileSystemError::kNotFound, std::format("cannot open '{}'", string::PathToUTF8(path))));
+   }
+-  return ReadSTFSHeader(std::span<const u8>(map->GetData(), map->GetSize()));
++  return ReadHeaderOf(*file);
+ }
+ 
+ }  // namespace rex::filesystem
+--- a/src/filesystem/container.h
++++ b/src/filesystem/container.h
+@@ -24,12 +24,12 @@
+ #include <rex/types.h>
+ #include <rex/utility.h>
+ 
+-namespace rex::memory {
+-class MappedMemory;
+-}  // namespace rex::memory
+-
+ namespace rex::filesystem {
+ 
++namespace detail {
++class DataFile;
++}  // namespace detail
++
+ /**
+  * Reads the package header from the first bytes of a package.
+  *
+@@ -51,11 +51,11 @@ namespace rex::filesystem {
+  *
+  * @param path The container file.
+  * @return kSTFS for a CON, LIVE or PIRS package, kDiscImage for a GDFX image, kNotFound when the
+- *         file cannot be mapped, or kCorrupt when it is neither.
++ *         file cannot be opened, or kCorrupt when it is neither.
+  */
+ [[nodiscard]] Result<ProviderType> DetectProviderType(const std::filesystem::path& path);
+ 
+-/** A mapped and parsed container image. Move only. */
++/** An open and parsed container image. Move only. */
+ class Container final : public IContainerImage, public MoveOnly {
+  public:
+   Container(Container&& other) noexcept;
+@@ -63,7 +63,7 @@ class Container final : public IContainerImage, public MoveOnly {
+   ~Container() override;
+ 
+   /**
+-   * Maps and parses a container. A folder is searched breadth first for a package. SVOD data
++   * Opens and parses a container. A folder is searched breadth first for a package. SVOD data
+    * fragments come from the \<name\>.data folder beside the header file.
+    *
+    * @param path The container file or a folder that holds one.
+@@ -91,7 +91,7 @@ class Container final : public IContainerImage, public MoveOnly {
+   ContainerType type_ = ContainerType::kSTFS;
+   std::filesystem::path path_;
+   std::unique_ptr<XContentPackageHeader> header_;
+-  std::vector<std::unique_ptr<memory::MappedMemory>> files_;
++  std::vector<std::unique_ptr<detail::DataFile>> files_;
+   std::vector<ContainerNode> nodes_;
+   u64 total_size_ = 0;
+ };
+--- a/src/filesystem/container_parse.h
++++ b/src/filesystem/container_parse.h
+@@ -11,19 +11,54 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
+ #include <cstring>
++#include <filesystem>
++#include <memory>
++#include <mutex>
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include <rex/filesystem/stfs.h>
+ #include <rex/filesystem/file_system_error.h>
++#include <rex/memory/virtual_memory.h>
+ #include <rex/result.h>
+ #include <rex/types.h>
++#include <rex/utility.h>
++
++#include "filesystem/host_file.h"
+ 
+ namespace rex::filesystem::detail {
+ 
++/**
++ * A container file, read at the place that is asked for. A package can hold gigabytes, which not
++ * every system can map or keep in memory.
++ */
++class DataFile : public NonCopyable {
++ public:
++  /** Opens a file, or returns null when the host refuses. */
++  [[nodiscard]] static std::unique_ptr<DataFile> Open(const std::filesystem::path& path);
++
++  [[nodiscard]] u64 GetSize() const { return size_; }
++
++  /** Fills buffer from offset. Returns false when the file holds fewer bytes or cannot be read. */
++  [[nodiscard]] bool Read(u64 offset, std::span<u8> buffer) const;
++
++  /** Maps the file on first use. Empty when the host cannot map it or the range is outside. */
++  [[nodiscard]] std::span<const u8> View(u64 offset, u64 length) const;
++
++ private:
++  DataFile(std::unique_ptr<HostFile> file, u64 size) : file_(std::move(file)), size_(size) {}
++
++  std::unique_ptr<HostFile> file_;
++  u64 size_ = 0;
++  mutable std::once_flag map_once_;
++  mutable std::unique_ptr<memory::MappedMemory> map_;
++};
++
+ /**
+  * Copies a value out of a byte span.
+  *
+@@ -44,6 +79,23 @@ inline bool IsInBounds(std::span<const u8> bytes, u64 offset, u64 length) {
+   return offset <= bytes.size() && bytes.size() - offset >= length;
+ }
+ 
++/** Copies a value out of a container file. Empty when it does not fit inside the file. */
++template <typename T>
++std::optional<T> ReadAt(const DataFile& file, u64 offset) {
++  T value;
++  if (!file.Read(offset, {reinterpret_cast<u8*>(&value), sizeof(T)})) {
++    return std::nullopt;
++  }
++  return value;
++}
++
++inline bool IsInBounds(const DataFile& file, u64 offset, u64 length) {
++  return offset <= file.GetSize() && file.GetSize() - offset >= length;
++}
++
++/** Reports whether a file holds the text at offset. */
++bool HasTextAt(const DataFile& file, u64 offset, std::string_view text);
++
+ inline rex::Error Corrupt(std::string message) {
+   return BuildError(FileSystemError::kCorrupt, std::move(message));
+ }
+@@ -52,11 +104,11 @@ inline rex::Error Corrupt(std::string message) {
+  * Parses an STFS package into nodes. nodes holds the root on entry.
+  *
+  * @param header The package header.
+- * @param file The whole package file.
++ * @param file The package file.
+  * @param nodes The node list to fill.
+  * @return kCorrupt when a table, a chain or an index is out of range.
+  */
+-[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, std::span<const u8> file,
++[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, const DataFile& file,
+                                      std::vector<ContainerNode>& nodes);
+ 
+ /**
+@@ -68,11 +120,11 @@ inline rex::Error Corrupt(std::string message) {
+  * @return kCorrupt when the magic block is missing or an entry is out of range.
+  */
+ [[nodiscard]] Result<void> ParseSVOD(const XContentPackageHeader& header,
+-                                     std::span<const std::span<const u8>> files,
++                                     std::span<const std::unique_ptr<DataFile>> files,
+                                      std::vector<ContainerNode>& nodes);
+ 
+ /** Reports whether an image holds the GDFX magic at one of the candidate offsets. */
+-bool IsGDFX(std::span<const u8> image);
++bool IsGDFX(const DataFile& image);
+ 
+ /**
+  * Parses a GDFX disc image into nodes. nodes holds the root on entry.
+@@ -80,6 +132,6 @@ bool IsGDFX(std::span<const u8> image);
+  * @param nodes The node list to fill.
+  * @return kCorrupt when the magic is missing or an entry is out of range.
+  */
+-[[nodiscard]] Result<void> ParseGDFX(std::span<const u8> image, std::vector<ContainerNode>& nodes);
++[[nodiscard]] Result<void> ParseGDFX(const DataFile& image, std::vector<ContainerNode>& nodes);
+ 
+ }  // namespace rex::filesystem::detail
+--- a/src/filesystem/gdfx.cpp
++++ b/src/filesystem/gdfx.cpp
+@@ -40,14 +40,9 @@ constexpr std::string_view kMagic = "MICROSOFT*XBOX*MEDIA";
+ 
+ constexpr u64 kUnixEpochTicks = 10000 * 11644473600000LL;
+ 
+-bool MagicAt(std::span<const u8> image, u64 offset) {
+-  return IsInBounds(image, offset, kMagic.size()) &&
+-         std::memcmp(image.data() + offset, kMagic.data(), kMagic.size()) == 0;
+-}
+-
+-std::optional<u64> FindGameOffset(std::span<const u8> image) {
++std::optional<u64> FindGameOffset(const DataFile& image) {
+   for (const u64 offset : kGameOffsets) {
+-    if (MagicAt(image, offset + (kMagicSector * kSectorSize))) {
++    if (HasTextAt(image, offset + (kMagicSector * kSectorSize), kMagic)) {
+       return offset;
+     }
+   }
+@@ -68,7 +63,7 @@ struct Visit {
+ 
+ class GDFXReader {
+  public:
+-  GDFXReader(std::span<const u8> image, u64 game_offset)
++  GDFXReader(const DataFile& image, u64 game_offset)
+       : image_(image), game_offset_(game_offset) {}
+ 
+   [[nodiscard]] Result<void> Walk(u64 root_table, std::vector<ContainerNode>& nodes) {
+@@ -93,11 +88,12 @@ class GDFXReader {
+           std::format("GDFX entry {} of the table at {:#x} repeats", visit.ordinal, visit.table)));
+     }
+     const u64 entry_offset = static_cast<u64>(visit.ordinal) * 4;
+-    if (!IsInBounds(image_, visit.table + entry_offset, kEntryHeaderSize)) {
++    auto header = ReadAt<std::array<u8, kEntryHeaderSize>>(image_, visit.table + entry_offset);
++    if (!header) {
+       return Err(Corrupt(std::format("GDFX entry {} of the table at {:#x} is outside the image",
+                                      visit.ordinal, visit.table)));
+     }
+-    const u8* p = image_.data() + visit.table + entry_offset;
++    const u8* p = header->data();
+     u16 node_l = 0;
+     u16 node_r = 0;
+     Visit entry{
+@@ -108,10 +104,11 @@ class GDFXReader {
+     std::memcpy(&entry.length, p + 8, sizeof(entry.length));
+     entry.attributes = p[12];
+     const u8 name_length = p[13];
+-    if (!IsInBounds(image_, visit.table + entry_offset + kEntryHeaderSize, name_length)) {
++    entry.name.resize(name_length);
++    if (!image_.Read(visit.table + entry_offset + kEntryHeaderSize,
++                     {reinterpret_cast<u8*>(entry.name.data()), entry.name.size()})) {
+       return Err(Corrupt(std::format("GDFX name of entry {} is outside the image", visit.ordinal)));
+     }
+-    entry.name.assign(reinterpret_cast<const char*>(p + kEntryHeaderSize), name_length);
+     if (node_r) {
+       stack.push_back({.table = visit.table, .ordinal = node_r, .parent = visit.parent});
+     }
+@@ -147,18 +144,18 @@ class GDFXReader {
+     }
+   }
+ 
+-  std::span<const u8> image_;
++  const DataFile& image_;
+   u64 game_offset_ = 0;
+   std::set<std::pair<u64, u32>> visited_;
+ };
+ 
+ }  // namespace
+ 
+-bool IsGDFX(std::span<const u8> image) {
++bool IsGDFX(const DataFile& image) {
+   return FindGameOffset(image).has_value();
+ }
+ 
+-[[nodiscard]] Result<void> ParseGDFX(std::span<const u8> image, std::vector<ContainerNode>& nodes) {
++[[nodiscard]] Result<void> ParseGDFX(const DataFile& image, std::vector<ContainerNode>& nodes) {
+   auto game_offset = FindGameOffset(image);
+   if (!game_offset) {
+     return Err(Corrupt("GDFX magic not found"));
+--- a/src/filesystem/stfs.cpp
++++ b/src/filesystem/stfs.cpp
+@@ -33,7 +33,7 @@ constexpr u16 kRootDirectoryIndex = 0xFFFF;
+ 
+ class STFSReader {
+  public:
+-  STFSReader(const XContentPackageHeader& header, std::span<const u8> file)
++  STFSReader(const XContentPackageHeader& header, const DataFile& file)
+       : header_(header), file_(file) {
+     const auto& descriptor = header_.metadata.volume_descriptor.stfs;
+     blocks_per_hash_table_ = descriptor.flags.bits.read_only_format ? 1 : 2;
+@@ -133,7 +133,7 @@ class STFSReader {
+   }
+ 
+   const XContentPackageHeader& header_;
+-  std::span<const u8> file_;
++  const DataFile& file_;
+   u32 blocks_per_hash_table_ = 1;
+   std::array<u32, 2> block_step_{};
+   std::unordered_map<u64, STFSHashTable> cache_;
+@@ -152,7 +152,7 @@ void AppendExtent(ContainerNode& node, u64 offset, u64 length) {
+ 
+ }  // namespace
+ 
+-[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, std::span<const u8> file,
++[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, const DataFile& file,
+                                      std::vector<ContainerNode>& nodes) {
+   STFSReader reader(header, file);
+   const auto& descriptor = header.metadata.volume_descriptor.stfs;
+--- a/src/filesystem/svod.cpp
++++ b/src/filesystem/svod.cpp
+@@ -12,7 +12,6 @@
+ 
+ #include "container_parse.h"
+ 
+-#include <cstring>
+ #include <format>
+ #include <set>
+ #include <string>
+@@ -70,20 +69,15 @@ struct Location {
+   u64 offset = 0;
+ };
+ 
+-bool HasMagic(std::span<const u8> bytes, u64 offset, std::string_view magic) {
+-  return IsInBounds(bytes, offset, magic.size()) &&
+-         std::memcmp(bytes.data() + offset, magic.data(), magic.size()) == 0;
+-}
+-
+ class SVODReader {
+  public:
+-  SVODReader(const XContentPackageHeader& header, std::span<const std::span<const u8>> files)
++  SVODReader(const XContentPackageHeader& header, std::span<const std::unique_ptr<DataFile>> files)
+       : header_(header), files_(files) {}
+ 
+   [[nodiscard]] Result<u64> FindMagicOffset() {
+-    std::span<const u8> first = files_[0];
++    const DataFile& first = *files_[0];
+     if (header_.metadata.volume_descriptor.svod.features.bits.enhanced_gdf_layout) {
+-      if (!HasMagic(first, 0x2000, kMediaMagic)) {
++      if (!HasTextAt(first, 0x2000, kMediaMagic)) {
+         return Err<u64>(
+             Corrupt("SVOD uses the enhanced GDF layout and has no magic block at 0x2000"));
+       }
+@@ -91,12 +85,12 @@ class SVODReader {
+       base_offset_ = 0;
+       return 0x2000;
+     }
+-    if (HasMagic(first, 0x12000, kMediaMagic)) {
++    if (HasTextAt(first, 0x12000, kMediaMagic)) {
+       base_offset_ = 0x10000;
+-      layout_ = HasMagic(first, 0x2000, kXSFMagic) ? Layout::kXSF : Layout::kUnknown;
++      layout_ = HasTextAt(first, 0x2000, kXSFMagic) ? Layout::kXSF : Layout::kUnknown;
+       return 0x12000;
+     }
+-    if (HasMagic(first, 0xD000, kMediaMagic)) {
++    if (HasTextAt(first, 0xD000, kMediaMagic)) {
+       base_offset_ = 0xB000;
+       if (header_.metadata.data_file_count == 1) {
+         layout_ = Layout::kSingleFile;
+@@ -174,10 +168,12 @@ class SVODReader {
+     if (!location) {
+       return Err(Corrupt(std::format("SVOD block {} is outside the data files", visit.block)));
+     }
+-    const std::span<const u8> file = files_[location->file];
++    const DataFile& file = *files_[location->file];
+     const u64 address = location->offset + (ordinal_offset % kSVODBlockSize);
+     auto entry = ReadAt<DirectoryEntry>(file, address);
+-    if (!entry || !IsInBounds(file, address + sizeof(DirectoryEntry), entry->name_length)) {
++    std::string name(entry ? entry->name_length : 0, '\0');
++    if (!entry || !file.Read(address + sizeof(DirectoryEntry),
++                             {reinterpret_cast<u8*>(name.data()), name.size()})) {
+       return Err(
+           Corrupt(std::format("SVOD directory entry at {:#x} is outside the data file", address)));
+     }
+@@ -189,9 +185,7 @@ class SVODReader {
+                      .parent = visit.parent,
+                      .emit = true,
+                      .entry = *entry,
+-                     .name = std::string(reinterpret_cast<const char*>(file.data() + address +
+-                                                                       sizeof(DirectoryEntry)),
+-                                         entry->name_length)});
++                     .name = std::move(name)});
+     if (entry->node_l) {
+       stack.push_back({.block = visit.block, .ordinal = entry->node_l, .parent = visit.parent});
+     }
+@@ -246,7 +240,7 @@ class SVODReader {
+   }
+ 
+   const XContentPackageHeader& header_;
+-  std::span<const std::span<const u8>> files_;
++  std::span<const std::unique_ptr<DataFile>> files_;
+   Layout layout_ = Layout::kUnknown;
+   u64 base_offset_ = 0;
+   std::set<std::pair<u32, u32>> visited_;
+@@ -255,14 +249,14 @@ class SVODReader {
+ }  // namespace
+ 
+ [[nodiscard]] Result<void> ParseSVOD(const XContentPackageHeader& header,
+-                                     std::span<const std::span<const u8>> files,
++                                     std::span<const std::unique_ptr<DataFile>> files,
+                                      std::vector<ContainerNode>& nodes) {
+   if (files.empty()) {
+     return Err(Corrupt("SVOD has no data file"));
+   }
+   SVODReader reader(header, files);
+   REX_TRY(const u64 magic_offset, reader.FindMagicOffset());
+-  auto root = ReadAt<RootData>(files[0], magic_offset + 0x14);
++  auto root = ReadAt<RootData>(*files[0], magic_offset + 0x14);
+   if (!root) {
+     return Err(Corrupt("SVOD root record is outside the data file"));
+   }
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -934,6 +934,32 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
+   }
+   info_out.color_edram_info = color_edram_info;
+ 
++  // The copy shaders write fixed-point components as fractions, scaled so that 1.0 is the largest
++  // value a component holds. A destination of whole numbers wants the scaled value itself, which
++  // is the fraction with the width of the component taken off the exponent. Without that all but
++  // the darkest values reach the limit. Negative values still become 0 in the shaders. Without
++  // a bias, whole numbers could only be 0 and 1, so that is left as the plain copy it was.
++  if (!is_depth && rb_copy_dest_info.copy_dest_exp_bias &&
++      (rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kUnsignedInteger ||
++       rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger)) {
++    i32 component_bits = 0;
++    switch (dest_format) {
++      case xenos::TextureFormat::k_8:
++      case xenos::TextureFormat::k_8_8:
++      case xenos::TextureFormat::k_8_8_8_8:
++        component_bits = 8;
++        break;
++      case xenos::TextureFormat::k_16:
++      case xenos::TextureFormat::k_16_16:
++      case xenos::TextureFormat::k_16_16_16_16:
++        component_bits = 16;
++        break;
++      default:
++        break;
++    }
++    exp_bias = std::max(exp_bias - component_bits, static_cast<i32>(-32));
++  }
++
+   info_out.copy_dest_info = rb_copy_dest_info;
+   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
+   info_out.copy_dest_info.copy_dest_exp_bias = exp_bias;
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -478,9 +478,12 @@ X_STATUS KernelThread::Create() {
+ 
+     rex::platform::SetCallerThreadID(GetHandle());
+ 
+-    thread_->SetName(thread_name_);
+-
+-    REX_PROFILE_THREAD(thread_name_.c_str());
++    {
++      // The title may name this thread while it starts.
++      std::lock_guard<std::mutex> lock(thread_lock_);
++      thread_->SetName(thread_name_);
++      REX_PROFILE_THREAD(thread_name_.c_str());
++    }
+     REX_PERF_INC("active_threads");
+ 
+     current_thread_tls = this;
+--- a/tests/unit/base/container_test.cpp
++++ b/tests/unit/base/container_test.cpp
+@@ -15,6 +15,7 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <filesystem>
++#include <fstream>
+ #include <random>
+ #include <span>
+ #include <string>
+@@ -302,6 +303,35 @@ REX_TEST_CASE("Container reports truncated and out of range images as corrupt",
+   CHECK(fs::CodeOf(garbage.error()) == fs::FileSystemError::kCorrupt);
+ }
+ 
++REX_TEST_CASE("Container reads a file far inside a large image", "[base][container]") {
++  constexpr rex::u32 kFarSector = 0x300000;  // 6 GiB from the start.
++  TempFolder temp;
++  auto gdfx = Fixture("gdfx.iso");
++  const size_t entry = size_t{33} * 0x800;
++  rex::u32 length = 0;
++  std::memcpy(&length, &gdfx[entry + 8], sizeof(length));
++  const std::string name(gdfx.begin() + entry + 14, gdfx.begin() + entry + 14 + gdfx[entry + 13]);
++  REQUIRE((gdfx[entry + 12] & 0x10) == 0);
++  std::memcpy(&gdfx[entry + 4], &kFarSector, sizeof(kFarSector));
++  const auto path = WriteVariant(temp, "large.iso", gdfx);
++  std::vector<rex::u8> data(length);
++  for (size_t i = 0; i < data.size(); ++i) {
++    data[i] = static_cast<rex::u8>(i * 7 + 3);
++  }
++  {
++    // The space between is a hole and takes no room on the disk.
++    std::ofstream file(path, std::ios::binary | std::ios::in);
++    file.seekp(static_cast<std::streamoff>(kFarSector) * 0x800);
++    file.write(reinterpret_cast<const char*>(data.data()), length);
++    REQUIRE(file.good());
++  }
++  auto container = fs::Container::Open(path);
++  REQUIRE(container);
++  const fs::ContainerNode* node = container->Find(name);
++  REQUIRE(node);
++  CHECK(ReadNode(*container, *node) == data);
++}
++
+ REX_TEST_CASE("Container finds the SVOD data folder without regard to case",
+               "[base][container][case]") {
+   TempFolder temp;
+--- a/tests/unit/gpu/draw_state_test.cpp
++++ b/tests/unit/gpu/draw_state_test.cpp
+@@ -93,7 +93,8 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
+ constexpr rex::u32 kResolveVerticesAddress = 0x1000;
+ constexpr rex::u32 kCopyDestBase = 0x200000;
+ 
+-auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
++rex::gpu::draw_state::ResolveRequest ResolveTo(reg::RB_COPY_DEST_INFO dest_info, rex::u32 x0,
++                                               rex::u32 dest_base) {
+   XenosOwner settings;
+   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
+   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
+@@ -121,8 +122,6 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
+   screen_br.br_x = 1280;
+   screen_br.br_y = 720;
+   Write(*regs, screen_br);
+-  reg::RB_COPY_DEST_INFO dest_info{};
+-  dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
+   Write(*regs, dest_info);
+   reg::RB_COPY_DEST_PITCH dest_pitch{};
+   dest_pitch.copy_dest_pitch = 1024;
+@@ -132,6 +131,13 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
+ 
+   rex::gpu::draw_state::ResolveRequest info;
+   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
++  return info;
++}
++
++auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
++  reg::RB_COPY_DEST_INFO dest_info{};
++  dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
++  const auto info = ResolveTo(dest_info, x0, dest_base);
+   return std::array<rex::u32, 5>{info.copy_dest_base, info.copy_dest_coordinate_info.offset_x_div_8,
+                                  info.copy_dest_coordinate_info.offset_y_div_8,
+                                  info.copy_dest_extent_start, info.copy_dest_extent_length};
+@@ -154,6 +160,27 @@ REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low
+   }
+ }
+ 
++REX_TEST_CASE("A resolve to whole numbers takes the component width off the exponent", "[gpu]") {
++  using rex::xenos::ColorFormat;
++  using rex::xenos::SurfaceNumberFormat;
++  const auto bias = [](ColorFormat format, SurfaceNumberFormat number, rex::i32 exp_bias) {
++    reg::RB_COPY_DEST_INFO dest_info{};
++    dest_info.copy_dest_format = format;
++    dest_info.copy_dest_number = number;
++    dest_info.copy_dest_exp_bias = exp_bias;
++    return static_cast<rex::i32>(
++        ResolveTo(dest_info, 0, kCopyDestBase).copy_dest_info.copy_dest_exp_bias);
++  };
++  CHECK(bias(ColorFormat::k_16_16_16_16, SurfaceNumberFormat::kSignedInteger, 10) == -6);
++  CHECK(bias(ColorFormat::k_16_16, SurfaceNumberFormat::kUnsignedInteger, 16) == 0);
++  CHECK(bias(ColorFormat::k_8_8_8_8, SurfaceNumberFormat::kUnsignedInteger, 8) == 0);
++  CHECK(bias(ColorFormat::k_16_16_16_16, SurfaceNumberFormat::kSignedInteger, -32) == -32);
++  // Without a bias, and for fractions and floating point, nothing changes.
++  CHECK(bias(ColorFormat::k_8_8_8_8, SurfaceNumberFormat::kUnsignedInteger, 0) == 0);
++  CHECK(bias(ColorFormat::k_16_16_16_16, SurfaceNumberFormat::kUnsignedRepeatingFraction, 3) == 3);
++  CHECK(bias(ColorFormat::k_16_16_16_16_FLOAT, SurfaceNumberFormat::kSignedInteger, 3) == 3);
++}
++
+ REX_TEST_CASE("A depth test that never passes ends rasterization without a pixel shader memexport",
+               "[gpu][draw_state]") {
+   auto regs = MakeDraw(CompareFunction::kNever, true, false);

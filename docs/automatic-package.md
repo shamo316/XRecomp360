@@ -85,7 +85,11 @@ A game tells which disc a file is, and how many there are. When a disc is missin
 - Plan free space for all discs together: about three times their size while the package is made.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
-Tested on a Mac with Splinter Cell: Blacklist: it changes from disc 2 to disc 1 and starts the campaign, and it finds its textures on disc 2. The change to disc 2 in the middle of the game was not reached, and nothing of this was run on a console yet.
+Tested with Splinter Cell: Blacklist:
+
+- On a PS5 it changed from disc 2 to disc 1 and started the campaign. The mission itself was black, and the console refused the textures on disc 2 because their file is larger than 256 MB. Both are repaired, see the next chapters. The repairs have run on a Mac and not on a console yet.
+- On a Mac the first mission shows, with the textures of disc 2.
+- The change to disc 2 in the middle of the game was not reached.
 
 ## Questions and messages of a game
 
@@ -97,6 +101,8 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 |---|---|---|
 | Light and shadows are missing | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
 | Lighting is wrong, such as a nearly white picture, because old data replaces what the graphics processor drew | Not needed. The cause was a mistake in ReXGlue 0.15.0 on systems with memory pages of 16 KB | Repaired in the PS5 runtime for every game |
+| The picture is black while the game runs on, with sound and control | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
+| Extra content of more than 256 MB on a disc is refused | Not needed. The cause was in the PS5 runtime | Repaired in the PS5 runtime for every game |
 | The game reads back what the graphics processor drew | Yes, while the game runs | The PS5 runtime notices which parts of pictures a game reads, and gives it those |
 | Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
 | The game runs too fast | No, only a hint. A game that moves one step per picture asks the console for the same as a game that is made for 60 | **Hold at 30 pictures a second** on the Make .pkg page, off at first |
@@ -104,6 +110,14 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 **Light and shadows.** Some games write depth from a pixel shader, for example to put back the depth of a picture that was drawn in strips. ReXGlue keeps 24-bit floating point depth of 0 to 1 as 0 to 0.5 on the graphics processor. Its Vulkan shaders did not halve the depth that a shader writes, so it was twice as large as the depth of everything else, and light and shadows drawn after it failed their depth test. Its Direct3D shaders do halve it. The change is in `rexglue-0.15.0.patch`, file `spirv_translator_rb.cpp`. A game that writes no such depth gets the same shaders as before.
 
 **Old data over a new picture.** The Xbox 360 has memory pages of 4 KB, and the PS5 and Macs with Apple silicon have pages of 16 KB. When a game writes into a page, ReXGlue sends the whole page to the graphics processor again. A small picture that the graphics processor drew in the same page was then replaced by what the game's memory held there, which is old. Rainbow Six: Vegas measures its brightness in such a picture, and each measurement starts from the last one, so one such write turned the picture white for good. The runtime now remembers what the game's memory held in the 4 KB blocks next to other data, and leaves out blocks that the game did not change. If a game writes exactly the same bytes again into such a block, the picture stays.
+
+**Black picture.** A game can ask the graphics processor to store a picture as whole numbers instead of fractions of 1. ReXGlue did not look at that choice, so a scene that was copied this way with a multiplier became white in every place, and the game read that as -1, which is black. Splinter Cell: Blacklist copies its lit scene like this. The runtime now takes the number of bits out of the multiplier. Values below zero still become 0. The change is in `rexglue-0.15.0-whole-numbers-and-large-packages.patch`, file `draw_state.cpp`.
+
+**Large content packages.** ReXGlue maps a whole package into memory. The PS5 runtime cannot map a file and loads it instead, up to 256 MB. The same patch reads packages and disc images at the place that is asked for, so their size does not matter.
+
+**Start.** The same patch also repairs a crash that could happen when a game named a thread while the thread was starting.
+
+On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn stretched into long stripes. The translated shader is right: worked out by hand, it gives the right places. The same shader gives wrong ones on the graphics processor of the Mac outside the game too, and other wrong ones with other compiler settings. The PS5 uses another compiler.
 
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.15.0.patch`, and the PS5 program uses it for every game:
 
