@@ -63,7 +63,7 @@ struct AutomaticPackageView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Toggle("Show PS5 buttons in “\(project.displayName)”", isOn: Binding(get: { recompiler.ps5State.showsPS5Buttons }, set: { recompiler.setShowsPS5Buttons($0) }))
                                 .disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.buttons")
-                            Text("Cross, circle, square and triangle in place of A, B, X and Y, where the game keeps them as small pictures. Turn it off and make the .pkg again if a picture looks wrong.")
+                            Text("Cross, circle, square and triangle in place of A, B, X and Y, where the game keeps them as pictures that can be found. Turn it off and make the .pkg again if a picture looks wrong.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }

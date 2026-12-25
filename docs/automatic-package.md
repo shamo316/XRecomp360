@@ -191,18 +191,21 @@ Two games have icons made for them by hand, see below. For every other game the 
 - It looks at every small picture (16 to 128 pixels wide) that the game hands to the graphics chip, and compares round ones with the letters A, B, X and Y. It holds the letters as lines, not as pictures from a game.
 - It changes nothing until it has seen all four letters in pictures of the same size and kind. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.
 - The size and kind are kept in `ps5-buttons.txt` in the game's data folder, so that the next start changes them at once. `game.log` has a line for each changed picture.
-- Not found: buttons in one large picture together with others, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
+- In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays. Nothing is kept for these, they are found again at each start.
+- Not found: sets with only some of the four, buttons that touch something else, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
-Looked at on a Mac on 25 December 2026. It was not run on a console yet.
+Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. It was not run on a console yet.
 
 | Game | Result of the search |
 |---|---|
 | Splinter Cell: Blacklist, without its own icons | All signs with A, B, X and Y that were seen had the new icons: pause menu, messages, skipping a film. The buttons on the picture of the controller, LB, RB and the others stayed |
-| N3: Ninety-Nine Nights, menus | Nothing changed, the Xbox buttons stayed |
+| N3: Ninety-Nine Nights | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 | Batman: Arkham Asylum, without its own icons, first menus | Nothing changed, the Xbox buttons stayed |
-| Rainbow Six: Vegas, menus | Nothing changed, the Xbox buttons stayed |
+| Rainbow Six: Vegas | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 
-In 2,586 pictures (small pictures of Blacklist and drawn letters and digits), each of the 62 buttons was recognised as the right letter.
+The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
+
+In 2,586 pictures (small pictures of Blacklist and drawn letters and digits), each of the 62 buttons was recognised as the right letter. In 1,000 larger pictures made for the test from other signs, letters and digits, 600 of them in the four button colours, no set was found by mistake. Of 300 with real sets, 283 were found.
 
 **The switch.** "Show PS5 buttons in …" on the Make .pkg page is on for every game. Turned off, it writes `gpu.xenos.ps5_button_icons=false` to `settings.txt`, and the next `.pkg` shows the Xbox buttons. It also turns off the icons made by hand for Batman and Blacklist. For those two the search is never used. A program that was built before this was added has to be built again.
 
