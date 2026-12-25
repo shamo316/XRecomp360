@@ -293,7 +293,7 @@ final class AcceptanceUITests: XCTestCase {
         snap("72-ps5-built")
         app.buttons["ps5.package"].click()
         waitForResult("Make .pkg: Succeeded", id: "ps5.result", seconds: 300)
-        XCTAssertTrue(app.staticTexts["UP9000-PPSA99001_00-RECOMPFORGE00002-A0100-V0100.pkg"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["[Made up game]-[X360]-[PPSA99001].pkg"].waitForExistence(timeout: 10), app.debugDescription)
         snap("73-ps5-package")
         section("recompiler")
         app.radioButtons["History"].firstMatch.click()

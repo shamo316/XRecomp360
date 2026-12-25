@@ -21,6 +21,12 @@ The button is on the page **Make .pkg**, on which the app opens. The pages under
 
 The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-setup.md).
 
+## The file name
+
+A package is called `[Game name]-[X360]-[PPSA id].pkg`, such as `[Example Game - Part Two]-[X360]-[PPSA90123].pkg`, with the PS5 name of the project. Characters that a FAT or exFAT drive refuses are replaced or left out, square brackets in the name become round ones, and a very long name is cut. Only the file has this name. The content ID inside, by which the console knows the game and its saves, does not change.
+
+A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
+
 ## Several games
 
 **Choose Games and Make .pkg…** takes one or more games, and more can be added while the app works. It makes one package after another, because all builds share one Linux system.

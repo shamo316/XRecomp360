@@ -71,9 +71,44 @@ public struct PS5Output: Sendable, Equatable {
     public var hasGame: Bool { Self.executable(in: game) != nil }
     public var hasProgram: Bool { FileManager.default.fileExists(atPath: program.path) }
     public var hasIcon: Bool { FileManager.default.fileExists(atPath: icon.path) }
+    /// The finished package. One from before the name was changed counts too, and so does one with the name the packer gives.
     public var package: URL? {
+        let found = ownPackages
+        return found.first { $0.lastPathComponent == packageName } ?? found.first
+    }
+
+    /// `[Game name]-[X360]-[PPSA90123].pkg`. Only the file has this name. The console knows the package by the content id inside, which stays as it is.
+    public var packageName: String { "[\(Self.fileName(title))]\(packageEnding)" }
+    private var packageEnding: String { "-[X360]-[\(appID)].pkg" }
+
+    private var ownPackages: [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: packages, includingPropertiesForKeys: nil)) ?? [])
-            .first { $0.pathExtension == "pkg" && $0.lastPathComponent.contains("-\(appID)_") }
+            .filter { isFromPacker($0) || $0.lastPathComponent.hasPrefix("[") && $0.lastPathComponent.hasSuffix(packageEnding) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+    /// The packer names its file after the content id, such as `UP9000-PPSA90123_00-RECOMPFORGE00002-A0100-V0100.pkg`.
+    private func isFromPacker(_ file: URL) -> Bool { file.pathExtension == "pkg" && file.lastPathComponent.hasPrefix("UP9000-\(appID)_") }
+
+    /// Gives the package that was just made its name. It takes the place of an older one of this app id, also when the game had another name then.
+    func namePackage() throws -> URL? {
+        let own = ownPackages
+        guard let made = own.first(where: isFromPacker) else { return nil }
+        for old in own where old != made { try FileManager.default.removeItem(at: old) }
+        let named = packages.appending(path: packageName)
+        try FileManager.default.moveItem(at: made, to: named)
+        return named
+    }
+
+    /// A name that macOS and the FAT and exFAT drives for the console accept. Square brackets become round ones, because they frame the parts of the file name.
+    static func fileName(_ title: String) -> String {
+        var text = title.precomposedStringWithCanonicalMapping.replacing(/\s*:\s+/, with: " - ").replacing(/[\/\\:|]/, with: "-").replacing(/[?*"<>]/, with: "")
+        text = text.replacing("[", with: "(").replacing("]", with: ")")
+        text = String(String.UnicodeScalarView(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : $0 }))
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // A file name can have 255 bytes. This leaves room for the rest, and for programs that add to it.
+        while text.utf8.count > 150 { text.removeLast() }
+        text = text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? "Game" : text
     }
 
     /// The same project always gets the same id, because the console keeps saves by it. The range was picked to stay away from
@@ -349,8 +384,9 @@ extension Recompiler {
             let command = ToolCommand(kit.packageScript, [output.app.path, output.packages.path], folder: output.root, environment: kit.environment(tools()))
             // A program from forced code stays marked.
             let isForced = try await store.runs(for: project.id, limit: 1_000).first { $0.kind == .ps5Build && $0.outcome == .succeeded }?.isForced ?? false
-            return try await run(.ps5Package, command, project: project, sdk: sdk, isForced: isForced, parser: PS5OutputParser("Packing"), onEvent: onEvent) { run, _, _ in
-                guard let package = output.package else { throw AppError(title: "No package was made", explanation: "There is none in \(output.packages.path).", suggestion: "") }
+            return try await run(.ps5Package, command, project: project, sdk: sdk, isForced: isForced, parser: PS5OutputParser("Packing"), onEvent: onEvent) { run, _, note in
+                guard let package = try output.namePackage() else { throw AppError(title: "No package was made", explanation: "There is none in \(output.packages.path).", suggestion: "") }
+                note("Named: \(package.path)")
                 run.summary = "\(package.lastPathComponent), \(Self.size(package).formatted(.byteCount(style: .file))). Checked on this Mac, not on a console"
             }
         }

@@ -73,7 +73,10 @@ import Testing
         #expect(project.ps5Title == "New / Name")
         let packed = try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
         #expect(packed.isCleanSuccess && packed.summary?.contains("not on a console") == true, "\(packed)")
-        #expect(output.package != nil)
+        let renamed = PS5Output(project)
+        #expect(renamed.package?.lastPathComponent == "[New - Name]-[X360]-[\(output.appID)].pkg")
+        #expect(output.package == renamed.package, "A package from before a new name is still found")
+        #expect(packed.summary?.hasPrefix(renamed.packageName) == true)
         #expect(try String(contentsOf: output.app.appending(path: "sce_sys/param.json"), encoding: .utf8).contains("\"New / Name\""))
         let settings = output.app.appending(path: "settings.txt")
         #expect(!output.holdsAt30 && !FileManager.default.fileExists(atPath: settings.path))
@@ -86,6 +89,41 @@ import Testing
             try output.setHoldsAt30(on)
             try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
             #expect(output.holdsAt30 == on && FileManager.default.fileExists(atPath: settings.path) == on)
+        }
+    }
+
+    @Test func namesPackagesAfterTheGame() throws {
+        #expect(PS5Output.fileName("Tom Clancy's Splinter Cell: Blacklist") == "Tom Clancy's Splinter Cell - Blacklist")
+        #expect(PS5Output.fileName("Tom Clancy's Splinter Cell - Blacklist") == "Tom Clancy's Splinter Cell - Blacklist")
+        #expect(PS5Output.fileName(" A/B\\C|D:E \n\"F\"* <G>? [H] ") == "A-B-C-D-E F G (H)")
+        #expect(PS5Output.fileName("Poke\u{301}mon $HOME `x`") == "Pok\u{e9}mon $HOME `x`")
+        #expect(PS5Output.fileName(" ?* ") == "Game")
+        let long = PS5Output.fileName(String(repeating: "\u{e9}", count: 300))
+        #expect(long.utf8.count == 150 && long.allSatisfy { $0 == "\u{e9}" })
+    }
+
+    @Test func aNewPackageReplacesTheOlderOne() async throws {
+        var project = try await store.create(sandbox.draft("Game", game: sandbox.game()))
+        let id = PS5Output(project).appID, folder = PS5Output(project).packages, made = "UP9000-\(id)_00-RECOMPFORGE00002-A0100-V0100.pkg"
+        func put(_ name: String, _ text: String) throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appending(path: name))
+        }
+        func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
+        #expect(try PS5Output(project).namePackage() == nil)
+        let others = ["UP9000-PPSA99999_00-A.pkg", "[Game]-[X360]-[PPSA99999].pkg", "notes.txt"]
+        for name in others { try put(name, "other") }
+        #expect(PS5Output(project).package == nil, "Packages of another app id are not this game's")
+        try put(made, "one")
+        #expect(PS5Output(project).package?.lastPathComponent == made, "Packages of earlier versions are still found")
+        // The Mac's disk sees no difference between "Game" and "GAME".
+        for (title, text) in [("Game", "two"), ("Game", "three"), ("GAME", "four"), ("It's: a “Game” & more", "five")] {
+            project.ps5Title = title
+            try put(made, text)
+            let named = try #require(try PS5Output(project).namePackage())
+            #expect(try String(contentsOf: named, encoding: .utf8) == text)
+            #expect(try names() == (others + [PS5Output(project).packageName]).sorted())
+            #expect(PS5Output(project).package?.lastPathComponent == named.lastPathComponent)
         }
     }
 
