@@ -1,0 +1,1071 @@
+--- a/include/rex/filesystem/file_system.h
++++ b/include/rex/filesystem/file_system.h
+@@ -70,6 +70,14 @@ class IFileSystem : public NonCopyable {
+    */
+   [[nodiscard]] virtual Result<void> Unlink(std::string_view link) = 0;
+ 
++  /**
++   * Gives a link another target in one step, so no lookup finds the link missing. Open files stay
++   * on the mount they were opened from.
++   *
++   * @return kNotFound when no link has the name.
++   */
++  [[nodiscard]] virtual Result<void> Relink(std::string_view link, std::string_view target) = 0;
++
+   /**
+    * Returns the target of the link with the longest name that is a prefix of path, case
+    * insensitive, empty when no link matches.
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -139,6 +139,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
+ 
+   virtual void ReleaseUIBlock() = 0;
+ 
++  /**
++   * Returns the pad buttons that went down on any pad since the last call, and clears them. Only
++   * presses made during a UI block count, so a button held since before it does not. The left stick
++   * counts as the directional pad. The dialog that holds the block takes them.
++   *
++   * @return The button bits of PadButton, 0 without a UI block.
++   */
++  [[nodiscard]] virtual u16 TakeUIPresses() = 0;
++
+   virtual bool IsKeyDown(VirtualKey key) const = 0;
+ 
+   virtual bool IsAnyKeyDown() const = 0;
+--- a/include/rex/ui/dialog.h
++++ b/include/rex/ui/dialog.h
+@@ -40,6 +40,8 @@ struct PromptConfig {
+   std::string default_text = {};
+   /** Longest text the field accepts in characters. 0 means no limit. */
+   u32 max_length = 0;
++  /** Index of the button a controller starts on. */
++  u32 default_button = 0;
+ };
+ 
+ struct PromptResult {
+--- a/src/filesystem/file_system.cpp
++++ b/src/filesystem/file_system.cpp
+@@ -372,6 +372,18 @@ Result<void> FileSystem::Unlink(std::string_view link) {
+   return Ok();
+ }
+ 
++Result<void> FileSystem::Relink(std::string_view link, std::string_view target) {
++  std::lock_guard lock(mutex_);
++  const auto it = std::ranges::find_if(
++      links_, [&](const auto& entry) { return string::utf8_equal_case(link, entry.first); });
++  if (it == links_.end()) {
++    return Err(BuildError(FileSystemError::kNotFound, std::format("no link '{}'", link)));
++  }
++  REXFS_DEBUG("'{}' now links to '{}' instead of '{}'", it->first, target, it->second);
++  it->second = target;
++  return Ok();
++}
++
+ std::optional<std::string> FileSystem::FindLink(std::string_view path) const {
+   std::lock_guard lock(mutex_);
+   const auto it = FindLongest(links_, path,
+--- a/src/filesystem/file_system.h
++++ b/src/filesystem/file_system.h
+@@ -37,6 +37,7 @@ class FileSystem final : public IFileSystem {
+   [[nodiscard]] std::vector<MountEntry> GetMounts() const override;
+   [[nodiscard]] Result<void> Link(std::string_view link, std::string_view target) override;
+   [[nodiscard]] Result<void> Unlink(std::string_view link) override;
++  [[nodiscard]] Result<void> Relink(std::string_view link, std::string_view target) override;
+   [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;
+   [[nodiscard]] Result<void> ConfigureStandardMounts(const StandardMounts& mounts) override;
+   [[nodiscard]] Result<void> AddVFSOverlay(std::string_view mount_path,
+--- a/src/hid/input_system.cpp
++++ b/src/hid/input_system.cpp
+@@ -77,6 +77,12 @@ struct InputSystem::State {
+   std::array<bool, detail::kMaxUsers> connected{};
+   std::array<u16, detail::kMaxUsers> consumed{};
+   std::array<u16, detail::kMaxUsers> presses{};
++  u16 ui_presses = 0;
++  std::array<u16, detail::kMaxUsers> ui_stick{};
++  // Work that a change of the block left for the next one who holds the mutex. A pad driver can wait
++  // for the UI thread under the mutex, so a dialog on the UI thread must not wait for the mutex.
++  std::atomic<bool> ui_block_is_new{false};
++  std::atomic<u32> users_to_consume{0};
+   std::array<u32, detail::kMaxUsers> packet{};
+   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
+   std::array<u64, detail::kMaxUsers> last_signature{};
+@@ -117,6 +123,7 @@ struct InputSystem::State {
+   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
+   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
+   Result<rex::hid::PadState> ReadRawLocked(u32 user);
++  void StartUIBlockLocked();
+   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
+   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
+   void Fire(const std::vector<ConnectionEvent>& events) const;
+@@ -228,6 +235,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+   }
+   rex::hid::PadState merged;
+   bool any = false;
++  const bool consumes = ui_blocks.load() == 0 && (users_to_consume.load() & (1u << user)) != 0;
+   for (const detail::DeviceKey& key : users[user]) {
+     auto state = sources[key.source]->GetDeviceState(key.id);
+     if (!state) {
+@@ -249,8 +257,12 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+         break;
+       }
+     }
+-    if (ui_blocks.load() == 0 && !neutral) {
+-      presses[user] |= pressed;
++    if (!neutral && !consumes) {
++      if (ui_blocks.load() == 0) {
++        presses[user] |= pressed;
++      } else {
++        ui_presses |= pressed;
++      }
+     }
+     if (!any) {
+       merged = *state;
+@@ -267,16 +279,21 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+   }
+   detail::ApplyDeadzones(merged, owner.GetSettings().left_stick_deadzone.Get(),
+                          owner.GetSettings().right_stick_deadzone.Get());
++  if (consumes) {
++    users_to_consume.fetch_and(~(1u << user));
++    consumed[user] |= merged.buttons;
++  }
+   return merged;
+ }
+ 
+ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
++  const bool blocked = ui_blocks.load() > 0;
+   auto raw = ReadRawLocked(user);
+   if (!raw) {
+     return std::unexpected(raw.error());
+   }
+   rex::hid::PadState state = *raw;
+-  if (ui_blocks.load() > 0) {
++  if (blocked) {
+     state = {};
+   } else if (consumed[user] != 0) {
+     consumed[user] &= state.buttons;
+@@ -597,16 +614,70 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool
+   });
+ }
+ 
++void InputSystem::State::StartUIBlockLocked() {
++  // Takes note of what is held now, which then is no press of the dialog.
++  for (u32 user = 0; user < detail::kMaxUsers; ++user) {
++    (void)ReadRawLocked(user);
++  }
++  ui_presses = 0;
++  ui_stick.fill(0xFFFF);
++}
++
+ void InputSystem::AcquireUIBlock() {
+-  state_->ui_blocks.fetch_add(1);
+-  state_->NotifyPointerListener();
++  State& state = *state_;
++  if (state.ui_blocks.fetch_add(1) == 0) {
++    state.ui_block_is_new.store(true);
++    std::vector<ConnectionEvent> events;
++    if (std::unique_lock lock(state.mutex, std::try_to_lock); lock && state.started) {
++      state.RefreshDevicesLocked(events);
++      if (state.ui_block_is_new.exchange(false)) {
++        state.StartUIBlockLocked();
++      }
++    }
++    state.Fire(events);
++  }
++  state.NotifyPointerListener();
++}
++
++u16 InputSystem::TakeUIPresses() {
++  State& state = *state_;
++  std::vector<ConnectionEvent> events;
++  u16 taken = 0;
++  if (std::unique_lock lock(state.mutex, std::try_to_lock);
++      lock && state.started && state.ui_blocks.load() > 0) {
++    state.RefreshDevicesLocked(events);
++    if (state.ui_block_is_new.exchange(false)) {
++      state.StartUIBlockLocked();
++    }
++    for (u32 user = 0; user < detail::kMaxUsers; ++user) {
++      const auto raw = state.ReadRawLocked(user);
++      if (!raw) {
++        continue;
++      }
++      u16 stick = 0;
++      constexpr i32 kFar = 16000;
++      if (raw->thumb_lx <= -kFar) {
++        stick = kPadDPadLeft;
++      } else if (raw->thumb_lx >= kFar) {
++        stick = kPadDPadRight;
++      } else if (raw->thumb_ly >= kFar) {
++        stick = kPadDPadUp;
++      } else if (raw->thumb_ly <= -kFar) {
++        stick = kPadDPadDown;
++      }
++      taken |= static_cast<u16>(stick & ~state.ui_stick[user]);
++      state.ui_stick[user] = stick;
++    }
++    taken |= std::exchange(state.ui_presses, u16{0});
++  }
++  state.Fire(events);
++  return taken;
+ }
+ 
+ void InputSystem::ReleaseUIBlock() {
+   State& state = *state_;
+   std::vector<ConnectionEvent> events;
+-  {
+-    std::lock_guard lock(state.mutex);
++  if (std::unique_lock lock(state.mutex, std::try_to_lock); lock) {
+     if (state.started) {
+       state.RefreshDevicesLocked(events);
+       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+@@ -616,6 +687,9 @@ void InputSystem::ReleaseUIBlock() {
+       }
+     }
+     state.ui_blocks.fetch_sub(1);
++  } else {
++    state.users_to_consume.store((1u << detail::kMaxUsers) - 1);
++    state.ui_blocks.fetch_sub(1);
+   }
+   state.Fire(events);
+   state.NotifyPointerListener();
+--- a/src/hid/input_system.h
++++ b/src/hid/input_system.h
+@@ -43,6 +43,7 @@ class InputSystem final : public rex::hid::IInputSystem {
+       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
+   void AcquireUIBlock() override;
+   void ReleaseUIBlock() override;
++  [[nodiscard]] u16 TakeUIPresses() override;
+   bool IsKeyDown(VirtualKey key) const override;
+   bool IsAnyKeyDown() const override;
+   KeyModifiers GetModifiers() const override;
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -22,6 +22,15 @@ add_library(
+   video_mode.cpp
+   window_settings.cpp
+ )
++# Roboto of Dear ImGui (Apache License 2.0) for the prompts, as an array.
++set(_font "${REXGLUE_ROOT}/thirdparty/imgui/misc/fonts/Roboto-Medium.ttf")
++set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_font}")
++file(READ "${_font}" _bytes HEX)
++string(REGEX REPLACE "(..)" "0x\\1," _bytes "${_bytes}")
++file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/font/prompt_font.h" @ONLY CONTENT
++     "static constexpr unsigned char kPromptFontData[] = {@_bytes@};\n"
++)
++target_include_directories(rexui-objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/font")
+ add_library(rexui SHARED module_entry.cpp $<TARGET_OBJECTS:rexui-objects>)
+ add_library(rex::ui ALIAS rexui)
+ rex_target_headers(rexui DIRS ui)
+--- a/src/ui/imgui_host.cpp
++++ b/src/ui/imgui_host.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+ #include <iterator>
+@@ -32,6 +33,8 @@
+ 
+ #include <imgui.h>
+ 
++#include "prompt_font.h"
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -348,6 +351,13 @@ void ImGuiHost::Initialize() {
+   }
+ #endif
+ 
++  ImFontConfig prompt_config;
++  prompt_config.FontDataOwnedByAtlas = false;
++  std::snprintf(prompt_config.Name, sizeof(prompt_config.Name), "%s", kPromptFontName);
++  io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(kPromptFontData),
++                                 static_cast<int>(std::size(kPromptFontData)), 0.0f,
++                                 &prompt_config);
++
+   frame_time_tick_frequency_ = static_cast<f64>(rex::Clock::GetHostTickFrequency());
+   last_frame_time_ticks_ = rex::Clock::GetHostTickCount();
+ }
+--- a/src/ui/imgui_host.h
++++ b/src/ui/imgui_host.h
+@@ -29,6 +29,9 @@
+ 
+ namespace rex::ui {
+ 
++/** The name of the font prompts use. It can be shown at any size. */
++inline constexpr const char* kPromptFontName = "Prompt";
++
+ class ImGuiHost final {
+  public:
+   struct Hooks {
+--- a/src/ui/prompt.cpp
++++ b/src/ui/prompt.cpp
+@@ -1,21 +1,39 @@
+ #include "ui/prompt.h"
+ 
++#include <algorithm>
++#include <cfloat>
++#include <cstring>
+ #include <format>
+ 
+ #include <imgui.h>
+ 
++#include <rex/hid/pad.h>
+ #include <rex/string/text.h>
+ 
++#include "ui/imgui_host.h"
++
+ namespace rex::ui {
+ 
+ namespace {
+ 
+ constexpr u32 kDefaultTextCapacity = 1024;
++constexpr std::chrono::milliseconds kPressDelay(300);
++
++/** Returns the font for prompts, null for the font in use. */
++ImFont* FindPromptFont(const ImFontAtlas& fonts) {
++  for (ImFont* font : fonts.Fonts) {
++    if (!font->Sources.empty() && std::strcmp(font->Sources[0]->Name, kPromptFontName) == 0) {
++      return font;
++    }
++  }
++  return nullptr;
++}
+ 
+ }  // namespace
+ 
+-PromptDialog::PromptDialog(PromptConfig config, PromptDone done)
+-    : config_(std::move(config)), done_(std::move(done)) {
++PromptDialog::PromptDialog(PromptConfig config, PromptDone done,
++                           MoveOnlyFunction<u16()> take_presses)
++    : config_(std::move(config)), done_(std::move(done)), take_presses_(std::move(take_presses)) {
+   if (config_.title.empty()) {
+     if (config_.text_input && !config_.body.empty()) {
+       config_.title = std::move(config_.body);
+@@ -31,7 +49,10 @@ PromptDialog::PromptDialog(PromptConfig config, PromptDone done)
+   } else {
+     buttons_ = config_.buttons.empty() ? std::vector<std::string>{"OK"} : config_.buttons;
+   }
+-  label_ = std::format("{}###prompt{}", config_.title, reinterpret_cast<u64>(this));
++  selected_ = config_.text_input || config_.default_button >= buttons_.size()
++                  ? 0
++                  : config_.default_button;
++  label_ = std::format("###prompt{}", reinterpret_cast<u64>(this));
+ }
+ 
+ PromptDialog::~PromptDialog() {
+@@ -51,65 +72,190 @@ std::string PromptDialog::GetText() const {
+   return std::string(buffer_.data());
+ }
+ 
+-void PromptDialog::DrawButtons() {
++void PromptDialog::Cancel() {
++  Complete({});
++  closing_ = true;
++}
++
++void PromptDialog::HandlePresses(u16 presses) {
++  const u32 count = static_cast<u32>(buttons_.size());
++  if ((presses & (hid::kPadDPadLeft | hid::kPadDPadUp)) && selected_ > 0) {
++    --selected_;
++  }
++  if ((presses & (hid::kPadDPadRight | hid::kPadDPadDown)) && selected_ + 1 < count) {
++    ++selected_;
++  }
++  if (closing_) {
++    return;
++  }
++  const bool back = (presses & hid::kPadB) != 0;
++  if (config_.text_input ? back || ((presses & hid::kPadA) && selected_ == 1) : false) {
++    Cancel();
++  } else if ((presses & hid::kPadA) || (back && count == 1)) {
++    Choose(selected_, config_.text_input ? GetText() : std::string());
++  }
++}
++
++void PromptDialog::DrawBody(f32 width, f32 most_height, f32 font_size) {
++  if (config_.body.empty()) {
++    return;
++  }
++  const char* text = config_.body.c_str();
++  ImFont* font = ImGui::GetFont();
++  // A long text gets smaller letters, so that the buttons stay on the screen.
++  while (font_size > 12.0f &&
++         font->CalcTextSizeA(font_size, FLT_MAX, width, text).y > most_height) {
++    font_size *= 0.9f;
++  }
++  ImGui::PushFont(font, font_size);
++  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
++  ImGui::TextUnformatted(text);
++  ImGui::PopTextWrapPos();
++  ImGui::PopFont();
++}
++
++bool PromptDialog::DrawButtons(f32 width) {
++  const ImGuiStyle& style = ImGui::GetStyle();
++  const f32 gap = style.ItemSpacing.x;
++  const f32 count = static_cast<f32>(buttons_.size());
++  f32 widest = ImGui::GetFontSize() * 5;
++  for (const std::string& button : buttons_) {
++    widest = std::max(widest, ImGui::CalcTextSize(button.c_str()).x + 2 * style.FramePadding.x);
++  }
++  const f32 row = widest * count + gap * (count - 1);
++  const bool stacked = row > width;
++  const f32 left = ImGui::GetCursorPosX();
++  bool pressed = false;
+   for (size_t index = 0; index < buttons_.size(); ++index) {
+-    if (index != 0) {
++    const f32 place = static_cast<f32>(index);
++    if (index != 0 && !stacked) {
+       ImGui::SameLine();
+     }
+-    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str())) {
+-      ImGui::CloseCurrentPopup();
+-      Choose(static_cast<u32>(index), {});
+-      return;
++    ImGui::SetCursorPosX(stacked ? left : left + (width - row) / 2 + (widest + gap) * place);
++    const bool selected = take_presses_ && index == selected_;
++    if (selected) {
++      ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
++      ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Text));
++      ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, ImGui::GetFontSize() / 10);
++    }
++    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str(),
++                      ImVec2(stacked ? width : widest, 0))) {
++      selected_ = static_cast<u32>(index);
++      pressed = true;
++    }
++    if (selected) {
++      ImGui::PopStyleVar();
++      ImGui::PopStyleColor(2);
+     }
+   }
++  return pressed;
+ }
+ 
+-void PromptDialog::DrawInput() {
+-  const bool entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
+-                                        ImGuiInputTextFlags_EnterReturnsTrue);
+-  bool accepted = entered;
+-  if (ImGui::Button("OK")) {
+-    accepted = true;
+-  }
+-  ImGui::SameLine();
+-  if (ImGui::Button("Cancel")) {
+-    ImGui::CloseCurrentPopup();
+-    Complete({});
+-    closing_ = true;
+-    return;
++void PromptDialog::DrawHint(f32 width, f32 font_size) {
++  // The font has no signs for the pad's buttons, so they are drawn.
++  const bool back = config_.text_input;
++  const f32 sign = font_size * 0.7f;
++  const f32 gap = font_size * 0.4f;
++  const char* const words[] = {"Select", "Back"};
++  ImGui::PushFont(nullptr, font_size);
++  f32 all = 0;
++  for (int i = 0; i < (back ? 2 : 1); ++i) {
++    all += (i ? 3 * gap : 0) + sign + gap + ImGui::CalcTextSize(words[i]).x;
+   }
+-  if (accepted) {
+-    ImGui::CloseCurrentPopup();
+-    Choose(0, GetText());
++  ImVec2 at = ImGui::GetCursorScreenPos();
++  at.x += (width - all) / 2;
++  const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, 0.75f);
++  ImDrawList* list = ImGui::GetWindowDrawList();
++  for (int i = 0; i < (back ? 2 : 1); ++i) {
++    const f32 top = at.y + (font_size - sign) / 2;
++    const f32 line = font_size / 10;
++    if (i == 0) {
++      list->AddLine(ImVec2(at.x, top), ImVec2(at.x + sign, top + sign), color, line);
++      list->AddLine(ImVec2(at.x + sign, top), ImVec2(at.x, top + sign), color, line);
++    } else {
++      list->AddCircle(ImVec2(at.x + sign / 2, top + sign / 2), sign / 2, color, 0, line);
++    }
++    at.x += sign + gap;
++    list->AddText(at, color, words[i]);
++    at.x += ImGui::CalcTextSize(words[i]).x + 3 * gap;
+   }
++  ImGui::Dummy(ImVec2(width, font_size));
++  ImGui::PopFont();
+ }
+ 
+ bool PromptDialog::Draw(ImGuiIO& io) {
+-  (void)io;
+   bool first_draw = false;
+   if (!opened_) {
+     ImGui::OpenPopup(label_.c_str());
+     opened_ = true;
++    opened_at_ = std::chrono::steady_clock::now();
+     first_draw = true;
+   }
+-  if (!ImGui::BeginPopupModal(label_.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+-    Complete({});
+-    closing_ = true;
+-    return false;
+-  }
+-  if (!config_.body.empty()) {
+-    ImGui::TextWrapped("%s", config_.body.c_str());
+-  }
+-  if (first_draw) {
+-    ImGui::SetKeyboardFocusHere();
++  if (take_presses_) {
++    const u16 presses = take_presses_();
++    // What was pressed for the title just as the prompt came up must not answer it.
++    if (std::chrono::steady_clock::now() - opened_at_ >= kPressDelay) {
++      HandlePresses(presses);
++    }
+   }
+-  if (config_.text_input) {
+-    DrawInput();
++
++  // Made for a screen seen from across a room: at 1080 lines the text is 36 pixels high.
++  const f32 size = std::max(io.DisplaySize.y / 30.0f, 14.0f);
++  const f32 padding = size * 1.2f;
++  const f32 window_width = std::min(size * 32.0f, io.DisplaySize.x * 0.9f);
++  const f32 width = window_width - 2 * padding;
++  ImFont* font = FindPromptFont(*io.Fonts);
++  ImGui::PushFont(font, size);
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
++  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(size * 0.8f, size * 0.35f));
++  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(size * 0.8f, size * 0.7f));
++  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x / 2, io.DisplaySize.y / 2), ImGuiCond_Always,
++                          ImVec2(0.5f, 0.5f));
++  // The width is given, because a window that fits its text makes a narrow column of wrapped text.
++  ImGui::SetNextWindowSize(ImVec2(window_width, 0));
++  const bool shown = ImGui::BeginPopupModal(label_.c_str(), nullptr,
++                                            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
++                                                ImGuiWindowFlags_NoMove |
++                                                ImGuiWindowFlags_NoSavedSettings);
++  if (shown) {
++    ImGui::PushFont(nullptr, size * 1.2f);
++    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
++    ImGui::TextUnformatted(config_.title.c_str());
++    ImGui::PopTextWrapPos();
++    ImGui::PopFont();
++    ImGui::Separator();
++    DrawBody(width, io.DisplaySize.y * 0.5f, size);
++    if (first_draw) {
++      ImGui::SetKeyboardFocusHere();
++    }
++    bool entered = false;
++    if (config_.text_input) {
++      ImGui::SetNextItemWidth(width);
++      entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
++                                 ImGuiInputTextFlags_EnterReturnsTrue);
++    }
++    if (entered) {
++      selected_ = 0;
++    }
++    if ((DrawButtons(width) || entered) && !closing_) {
++      if (config_.text_input && selected_ == 1) {
++        Cancel();
++      } else {
++        Choose(selected_, config_.text_input ? GetText() : std::string());
++      }
++    }
++    if (take_presses_) {
++      DrawHint(width, size * 0.75f);
++    }
++    if (closing_) {
++      ImGui::CloseCurrentPopup();
++    }
++    ImGui::EndPopup();
+   } else {
+-    DrawButtons();
++    Cancel();
+   }
+-  ImGui::Spacing();
+-  ImGui::EndPopup();
++  ImGui::PopStyleVar(3);
++  ImGui::PopFont();
+   return !closing_;
+ }
+ 
+--- a/src/ui/prompt.h
++++ b/src/ui/prompt.h
+@@ -10,6 +10,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <concepts>
+ #include <string>
+ #include <type_traits>
+@@ -60,24 +61,40 @@ class PromptDone : public rex::MoveOnly {
+ 
+ class PromptDialog final : public DialogBase {
+  public:
+-  PromptDialog(PromptConfig config, PromptDone done);
++  /**
++   * @param take_presses Returns the pad buttons pressed since the last call. Empty without a pad.
++   */
++  PromptDialog(PromptConfig config, PromptDone done, MoveOnlyFunction<u16()> take_presses = {});
+   ~PromptDialog() override;
+ 
+   void Choose(u32 button, std::string text);
+   std::string GetText() const;
+ 
++  /**
++   * Moves between the buttons with the directional pad and presses one with A. B presses the only
++   * button of a message and cancels a text field. With a choice of buttons B does nothing, because
++   * a title is then not told that nobody chose.
++   */
++  void HandlePresses(u16 presses);
++  u32 GetSelectedButton() const { return selected_; }
++
+   bool Draw(ImGuiIO& io) override;
+ 
+  private:
+   void Complete(PromptResult result);
+-  void DrawButtons();
+-  void DrawInput();
++  void Cancel();
++  void DrawBody(f32 width, f32 most_height, f32 font_size);
++  bool DrawButtons(f32 width);
++  void DrawHint(f32 width, f32 font_size);
+ 
+   PromptConfig config_;
+   PromptDone done_;
+   std::vector<std::string> buttons_;
+   std::vector<char> buffer_;
+   std::string label_;
++  MoveOnlyFunction<u16()> take_presses_;
++  std::chrono::steady_clock::time_point opened_at_;
++  u32 selected_ = 0;
+   bool opened_ = false;
+   bool closing_ = false;
+ };
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -626,7 +626,8 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
+           State& inner = *state_;
+           --inner.prompt_count;
+           inner.SyncOverlayBlock();
+-        })));
++        }),
++        [this]() -> u16 { return state_->input ? state_->input->TakeUIPresses() : u16{0}; }));
+   });
+ }
+ 
+--- a/src/xam/xam_info.cpp
++++ b/src/xam/xam_info.cpp
+@@ -37,10 +37,19 @@
+ #include <windows.h>
+ #endif
+ 
++#include <algorithm>
+ #include <cstring>
+ #include <ctime>
++#include <filesystem>
+ #include <format>
+ #include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++#include <rex/filesystem/file_system.h>
++#include <rex/filesystem/mount.h>
++#include <rex/ui/dialog.h>
++#include <rex/ui/ui_system.h>
+ #include <rex/kernel/thread_state.h>
+ #include <rex/kernel/types/xex.h>
+ #include <rex/kernel/object/event_object.h>
+@@ -424,16 +433,67 @@ u32 XamLoaderGetDvdTrayState_entry(MappedU32 out_state) {
+   return kernel::X_STATUS_SUCCESS;
+ }
+ 
++namespace {
++
++constexpr std::string_view kGamePartition = "\\Device\\Harddisk0\\Partition1";
++
++/**
++ * Puts a disc into the drive: game: and d: lead to its files from now on. The disc the title was
++ * started from is the game source. Disc 2 is the folder disc2 next to that source, and so on. A disc
++ * stays mounted, so files that the title still has open keep working.
++ *
++ * @return False when the files of the disc are not there.
++ */
++bool InsertDisc(u32 disc, u32 started_from) {
++  rex::filesystem::IFileSystem& file_system = CurrentTitle().file_system;
++  std::string device(kGamePartition);
++  if (disc != started_from) {
++    device = std::format("\\Device\\Disc{}", disc);
++    const std::vector<rex::filesystem::MountEntry> mounts = file_system.GetMounts();
++    const auto find = [&](std::string_view path) {
++      return std::ranges::find(mounts, path, &rex::filesystem::MountEntry::path);
++    };
++    if (find(device) == mounts.end()) {
++      const auto game = find(kGamePartition);
++      if (game == mounts.end() || game->source.empty()) {
++        return false;
++      }
++      const std::filesystem::path folder =
++          game->source.parent_path() / std::format("disc{}", disc);
++      std::error_code ec;
++      if (!std::filesystem::is_directory(folder, ec)) {
++        return false;
++      }
++      filesystem::MountEntry entry;
++      entry.path = device;
++      entry.source = folder;
++      if (auto mounted = file_system.Mount(entry); !mounted) {
++        REXXAM_ERROR("disc {} is not mounted, {}", disc, mounted.error().message);
++        return false;
++      }
++    }
++  }
++  for (const std::string_view link : {"game:", "d:"}) {
++    if (auto linked = file_system.Relink(link, device); !linked) {
++      REXXAM_WARN("{}", linked.error().message);
++    }
++  }
++  REXXAM_INFO("disc {} is in the drive", disc);
++  return true;
++}
++
++}  // namespace
++
+ /**
+- * Asks for a disc of a multi disc title. The disc the title runs from is in the drive, so a request
+- * for it sets the completion event and finishes. A request for another disc cannot complete, so the
+- * swap stays in progress with the event clear until XamSwapCancel.
++ * Starts a disc swap. A disc whose files are there is in the drive at once, and the completion event
++ * is set. For any other disc the player is told, and the swap stays in progress with the event clear
++ * until XamSwapCancel.
+  *
+- * @param disc_number The disc the title asks for, from 1.
+- * @param completion_event Guest address of the KEVENT set when the disc is in the drive.
+- * @param error_message Guest address of the message shown with the swap prompt.
+- * @return X_ERROR_INVALID_PARAMETER for a zero disc number, a null pointer or a disc past the disc
+- *         count, X_ERROR_FUNCTION_FAILED while a swap is in progress, X_ERROR_ACCESS_DENIED when
++ * @param disc_number One based number of the wanted disc.
++ * @param completion_event KEVENT the swap sets when it ends.
++ * @param error_message Text for a wrong disc, which is not used.
++ * @return X_ERROR_INVALID_PARAMETER for a null argument or a disc past the disc count,
++ *         X_ERROR_FUNCTION_FAILED when a swap is already in progress, X_ERROR_ACCESS_DENIED when
+  *         the title lacks the multi disc swap privilege, otherwise X_ERROR_SUCCESS.
+  */
+ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message) {
+@@ -459,7 +519,9 @@ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message)
+   if (disc_number > count) {
+     return kernel::X_ERROR_INVALID_PARAMETER;
+   }
+-  if (disc_number == running) {
++  if (disc_number == (state.GetDisc() ? state.GetDisc() : running) ||
++      InsertDisc(disc_number, running)) {
++    state.SetDisc(disc_number);
+     if (auto event = CurrentTitle().objects.Resolve<kernel::IGuestEvent>(completion_event)) {
+       event->Set();
+     }
+@@ -468,6 +530,15 @@ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message)
+   if (!state.BeginDiscSwap(completion_event)) {
+     return kernel::X_ERROR_FUNCTION_FAILED;
+   }
++  REXXAM_ERROR("the title asks for disc {}, which is not there", disc_number);
++  if (rex::ui::IUISystem* ui = state.GetUI(); ui && ui->HasWindow()) {
++    ui->ShowPrompt({.title = std::format("Disc {} is missing", disc_number),
++                    .body = std::format("The game continues on disc {}, and this package was made "
++                                        "without it. Close the game and make the package again "
++                                        "with every disc.",
++                                        disc_number)},
++                   [](rex::ui::PromptResult) {});
++  }
+   return kernel::X_ERROR_SUCCESS;
+ }
+ 
+--- a/src/xam/xam_state.h
++++ b/src/xam/xam_state.h
+@@ -181,6 +181,11 @@ class XAMState : public rex::NonCopyable {
+     return true;
+   }
+ 
++  /** Returns the disc in the drive, 0 until the title changed it. */
++  u32 GetDisc() const { return disc_; }
++
++  void SetDisc(u32 disc) { disc_ = disc; }
++
+   /**
+    * Ends the disc swap in progress.
+    *
+@@ -215,6 +220,7 @@ class XAMState : public rex::NonCopyable {
+   mutable std::mutex disc_swap_mutex_;
+   bool disc_swap_in_progress_ = false;
+   u32 disc_swap_event_ = 0;
++  std::atomic<u32> disc_{0};
+   ScopeGuard pad_watch_;
+ };
+ 
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -230,8 +230,10 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
+     };
+     result = XAMDispatchHeadless(run, overlapped.GetGuestAddress());
+   } else {
+-    ui::PromptConfig config{
+-        .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
++    ui::PromptConfig config{.title = title.empty() ? "Message Box" : title,
++                            .body = text_str,
++                            .buttons = buttons,
++                            .default_button = active_button};
+     auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
+       *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
+       return kernel::X_ERROR_SUCCESS;
+--- a/tests/unit/filesystem/file_system_test.cpp
++++ b/tests/unit/filesystem/file_system_test.cpp
+@@ -103,6 +103,19 @@ REX_TEST_CASE_METHOD(Fixture, "Links substitute by prefix and repeat", "[filesys
+   CHECK(OpenError(*this, "outer:\\a.txt", {}) == FileSystemError::kNoMount);
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "Relink points a link at another target", "[filesystem][links]") {
++  WriteHost(GetTemp() / "one" / "a.txt", "alpha");
++  WriteHost(GetTemp() / "two" / "a.txt", "bravo");
++  MountTemp(kRoot);
++  REQUIRE(GetFileSystem().Link("disc:", "\\Device\\Test\\one"));
++  CHECK(ReadText(*Open("disc:\\a.txt").file) == "alpha");
++  REQUIRE(GetFileSystem().Relink("DISC:", "\\Device\\Test\\two"));
++  CHECK(ReadText(*Open("disc:\\a.txt").file) == "bravo");
++  const auto missing = GetFileSystem().Relink("other:", "\\Device\\Test\\two");
++  REQUIRE_FALSE(missing);
++  CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Links and mounts match whole path components",
+                      "[filesystem][links]") {
+   WriteHost(GetTemp() / "a.txt", "alpha");
+--- a/tests/unit/hid/input_harness.h
++++ b/tests/unit/hid/input_harness.h
+@@ -48,6 +48,7 @@ struct FakeState {
+   std::map<u64, u16> presses;
+   u64 revision = 1;
+   std::vector<rex::hid::PadVibration> vibrations;
++  std::function<void()> while_reading;
+ };
+ 
+ inline std::array<FakeState, 2> g_fake;
+@@ -69,6 +70,9 @@ class FakeDriver final : public rex::hid::IInputDriver {
+   u64 GetDeviceRevision() const override { return g_fake[N].revision; }
+   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
+   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
++    if (auto run = std::exchange(g_fake[N].while_reading, nullptr)) {
++      run();
++    }
+     auto found = g_fake[N].states.find(id.value);
+     if (found == g_fake[N].states.end()) {
+       return rex::Err<rex::hid::PadState>(rex::ErrorCategory::kNotFound, "gone");
+--- a/tests/unit/hid/input_system_test.cpp
++++ b/tests/unit/hid/input_system_test.cpp
+@@ -13,8 +13,12 @@
+ #include "input_harness.h"
+ #include "../ui/ui_harness.h"
+ 
++#include <chrono>
++#include <functional>
++#include <future>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -154,6 +158,36 @@ REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
+   });
+ }
+ 
++REX_TEST_CASE("a prompt gets the presses of every pad during a UI block", "[hid]") {
++  Run("fake_a", [](rex::hid::IInputSystem& input) {
++    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
++    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
++    g_fake[0].states[2] = Buttons(0);
++    REQUIRE(input.GetState(0).has_value());
++    CHECK(input.TakeUIPresses() == 0);  // There is no block.
++
++    input.AcquireUIBlock();
++    CHECK(input.TakeUIPresses() == 0);  // The button was held before the block.
++    g_fake[0].states[1] = Buttons(0);
++    CHECK(input.TakeUIPresses() == 0);
++    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
++    g_fake[0].states[2] = Buttons(rex::hid::kPadB);
++    CHECK(input.TakeUIPresses() == (rex::hid::kPadA | rex::hid::kPadB));
++    CHECK(input.TakeUIPresses() == 0);
++
++    g_fake[0].states[1] = Buttons(0);
++    g_fake[0].states[1].thumb_lx = 32000;
++    CHECK(input.TakeUIPresses() == rex::hid::kPadDPadRight);
++    CHECK(input.TakeUIPresses() == 0);  // One step for each push.
++    g_fake[0].states[1].thumb_lx = 0;
++    CHECK(input.TakeUIPresses() == 0);
++    g_fake[0].states[1].thumb_lx = -32000;
++    CHECK(input.TakeUIPresses() == rex::hid::kPadDPadLeft);
++    CHECK(input.GetState(0)->state.buttons == 0);  // The title sees none of it.
++    input.ReleaseUIBlock();
++  });
++}
++
+ REX_TEST_CASE("any user takes a keystroke from the user that has one", "[hid]") {
+   Run("fake_a", [](rex::hid::IInputSystem& input) {
+     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
+@@ -667,6 +701,48 @@ REX_TEST_CASE("a held pad button is one press", "[hid]") {
+   });
+ }
+ 
++REX_TEST_CASE("a prompt does not wait for a pad read that waits for its thread", "[hid]") {
++  Run("fake_a", [](rex::hid::IInputSystem& input) {
++    g_fake[0].devices = {MakePad(1, 0)};
++    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
++    REQUIRE(input.TakePadPresses(0).has_value());
++
++    // A driver can wait for the UI thread while it reads a pad, and the prompt runs there.
++    const auto on_ui_thread = [&input](const std::function<void()>& work) {
++      std::promise<void> done;
++      std::future<void> finished = done.get_future();
++      std::thread ui;
++      bool in_time = false;
++      g_fake[0].while_reading = [&] {
++        ui = std::thread([&] {
++          work();
++          done.set_value();
++        });
++        in_time = finished.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
++      };
++      const auto reading = input.GetState(0);
++      ui.join();
++      CHECK(in_time);
++      return reading;
++    };
++
++    on_ui_thread([&] { input.AcquireUIBlock(); });
++    CHECK(input.TakeUIPresses() == 0);  // The button was held before the block.
++    CHECK(input.GetState(0)->state.buttons == 0);
++    g_fake[0].states[1] = Buttons(rex::hid::kPadB);
++    on_ui_thread([&] { CHECK(input.TakeUIPresses() == 0); });
++    CHECK(input.TakeUIPresses() == rex::hid::kPadB);  // The press is not lost.
++
++    CHECK(on_ui_thread([&] { input.ReleaseUIBlock(); })->state.buttons == 0);
++    CHECK(input.GetState(0)->state.buttons == 0);  // The button is still held.
++    CHECK(*input.TakePadPresses(0) == 0);
++    g_fake[0].states[1] = Buttons(0);
++    CHECK(input.GetState(0)->state.buttons == 0);
++    g_fake[0].states[1] = Buttons(rex::hid::kPadB);
++    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadB);
++  });
++}
++
+ REX_TEST_CASE("a press seen by a state read is still taken", "[hid]") {
+   Run("fake_a", [](rex::hid::IInputSystem& input) {
+     g_fake[0].devices = {MakePad(1, 0)};
+--- a/tests/unit/ui/prompt_dialog_test.cpp
++++ b/tests/unit/ui/prompt_dialog_test.cpp
+@@ -15,6 +15,8 @@
+ 
+ #include <rex/ui/dialog.h>
+ 
++#include <rex/hid/pad.h>
++
+ #include "ui/prompt.h"
+ 
+ using rex::ui::PromptDialog;
+@@ -75,3 +77,37 @@ REX_TEST_CASE("a prompt destroyed without a button completes cancelled", "[ui][p
+   CHECK(answers.calls == 1);
+   CHECK(answers.last.canceled);
+ }
++
++REX_TEST_CASE("a controller moves between the buttons and presses one", "[ui][prompt]") {
++  Answers answers;
++  PromptDialog dialog({.title = "Pick", .buttons = {"Yes", "No", "Later"}, .default_button = 1},
++                      answers.Done());
++  CHECK(dialog.GetSelectedButton() == 1);
++  dialog.HandlePresses(rex::hid::kPadDPadRight);
++  dialog.HandlePresses(rex::hid::kPadDPadRight);
++  CHECK(dialog.GetSelectedButton() == 2);
++  dialog.HandlePresses(rex::hid::kPadDPadLeft);
++  dialog.HandlePresses(rex::hid::kPadDPadUp);
++  dialog.HandlePresses(rex::hid::kPadDPadUp);
++  CHECK(dialog.GetSelectedButton() == 0);
++  dialog.HandlePresses(rex::hid::kPadB);
++  CHECK(answers.calls == 0);
++  dialog.HandlePresses(rex::hid::kPadA);
++  dialog.HandlePresses(rex::hid::kPadA);
++  CHECK(answers.calls == 1);
++  CHECK_FALSE(answers.last.canceled);
++  CHECK(answers.last.button == 0);
++}
++
++REX_TEST_CASE("B closes a message and cancels a text field", "[ui][prompt]") {
++  Answers message;
++  PromptDialog one({.title = "Note"}, message.Done());
++  one.HandlePresses(rex::hid::kPadB);
++  CHECK(message.calls == 1);
++  CHECK_FALSE(message.last.canceled);
++  Answers text;
++  PromptDialog field({.title = "Name", .text_input = true}, text.Done());
++  field.HandlePresses(rex::hid::kPadB);
++  CHECK(text.calls == 1);
++  CHECK(text.last.canceled);
++}
+--- a/tests/unit/xam/xam_info_test.cpp
++++ b/tests/unit/xam/xam_info_test.cpp
+@@ -45,7 +45,8 @@ bool IsSet(Caller& c, rex::u32 handle) {
+ 
+ /** Loads an executable that is disc `disc` of `count` and has the system flags `flags`. */
+ std::unique_ptr<KernelFixture> NewDiscFixture(
+-    rex::u8 disc, rex::u8 count, rex::u32 flags = rex::kernel::kXEXSystemMultiDiscSwap) {
++    rex::u8 disc, rex::u8 count, rex::u32 flags = rex::kernel::kXEXSystemMultiDiscSwap,
++    bool with_discs = false) {
+   auto fixture = std::make_unique<KernelFixture>([=](const std::filesystem::path& root) {
+     rex::test::XEXSpec spec;
+     spec.load_address = rex::test::kTitleImageBase;
+@@ -72,6 +73,15 @@ std::unique_ptr<KernelFixture> NewDiscFixture(
+                               {},
+                               {}}));
+   REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
++  if (with_discs) {
++    for (const char* name : {"game", "disc2"}) {
++      std::filesystem::create_directories(fixture->GetRoot() / name);
++      std::ofstream(fixture->GetRoot() / name / "which.txt") << name;
++    }
++    REQUIRE(file_system->Unmount("\\Device\\Harddisk0\\Partition1"));
++    REQUIRE(file_system->Mount({.path = "\\Device\\Harddisk0\\Partition1",
++                                .source = fixture->GetRoot() / "game"}));
++  }
+   REQUIRE(StateOf(fixture->GetRuntime()).LoadXEXImage("scratch:\\default.xex"));
+   return fixture;
+ }
+@@ -184,3 +194,33 @@ REX_TEST_CASE("XamSwapDisc denies a title without the multi disc swap privilege"
+     CHECK(SwapCancel(c) == 0);
+   });
+ }
++
++REX_TEST_CASE("XamSwapDisc changes to a disc whose folder is there and back", "[xam]") {
++  auto fixture = NewDiscFixture(1, 3, rex::kernel::kXEXSystemMultiDiscSwap, true);
++  auto* file_system = StateOf(fixture->GetRuntime()).GetFileSystem();
++  const auto size = [&](const char* path) {
++    auto stat = file_system->Stat(path);
++    return stat ? stat->size : 0;
++  };
++  fixture->RunOnGuestThread([&](Caller& c) {
++    CHECK(size("game:\\which.txt") == 4);
++    SwapEvent second(c);
++    CHECK(SwapDisc(c, 2, second) == rex::kernel::X_ERROR_SUCCESS);
++    CHECK(IsSet(c, second.handle));
++    CHECK(size("game:\\which.txt") == 5);
++    CHECK(size("d:\\which.txt") == 5);
++    CHECK(SwapCancel(c) == 0);
++    SwapEvent again(c);
++    CHECK(SwapDisc(c, 2, again) == rex::kernel::X_ERROR_SUCCESS);
++    CHECK(IsSet(c, again.handle));
++    SwapEvent missing(c);
++    CHECK(SwapDisc(c, 3, missing) == rex::kernel::X_ERROR_SUCCESS);
++    CHECK_FALSE(IsSet(c, missing.handle));
++    CHECK(size("game:\\which.txt") == 5);
++    CHECK(SwapCancel(c) == 1);
++    SwapEvent first(c);
++    CHECK(SwapDisc(c, 1, first) == rex::kernel::X_ERROR_SUCCESS);
++    CHECK(IsSet(c, first.handle));
++    CHECK(size("game:\\which.txt") == 4);
++  });
++}

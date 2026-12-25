@@ -13,6 +13,7 @@ import struct
 import sys
 
 KERNEL = {"DbgPrint": 0x3, "HalReturnToFirmware": 0x28, "XexGetProcedureAddress": 0x197, "XexLoadImage": 0x199, "XexUnloadImage": 0x1A1}
+BASE = 0x82000000
 CODE, PDATA, DATA, EXPORTS, VARIABLES, SIZE = 0x1000, 0x3000, 0x4000, 0x5000, 0x10000, 0x20000
 
 
@@ -32,8 +33,8 @@ LEAVE = [d(14, 1, 1, 0x100), d(32, 0, 1, -8), 0x7C0803A6, 0x4E800020]
 CALL_R11 = [0x7D6903A6, 0x4E800421]
 
 
-def build(path, base, functions, imports, strings=(), exports=(), dll=False):
-    """functions: name -> code, the first one is the entry point. A call goes to one of them or to an import."""
+def build(path, base, functions, imports, strings=(), exports=(), dll=False, disc=(0, 0)):
+    """functions: name -> code, the first one is the entry point. A call goes to one of them or to an import. disc: its number and how many there are."""
     words, pdata, symbols = [], [], {}
     for name, code in functions.items():
         symbols[name] = len(words)
@@ -75,7 +76,10 @@ def build(path, base, functions, imports, strings=(), exports=(), dll=False):
     execution = bytearray(0x18)
     struct.pack_into(">II", execution, 0, 0x11223344, 3)
     struct.pack_into(">I", execution, 0xC, 0x4D5307E8)
+    execution[0x12:0x14] = bytes(disc)
     entries = [(0x3FF, struct.pack(">IHH", 8, 0, 0)), (0x10100, base + CODE), (0x40006, bytes(execution))]
+    if disc[1] > 1:
+        entries.append((0x30000, 0x8000))  # the game may ask for another disc
     if imports:
         entries.append((0x103FF, struct.pack(">III", 12 + len(names) + len(tables), len(names), len(imports)) + names + tables))
     header = bytearray(0x18 + 8 * len(entries))
@@ -107,33 +111,33 @@ def dll(path, base, start_number, work, imports):
     build(path, base, {"start": start, "work": main}, imports, exports=["work"], dll=True)
 
 
-folder = pathlib.Path(sys.argv[1])
-folder.mkdir(parents=True, exist_ok=True)
-dll(folder / "adder.dll", 0x88000000, 1000, mr(3, 31) + lwz(4, 0x84, 1) + add(3, 3, 4), {})                     # a + b + 1000
-dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}})   # x + 100 + 1000 + 20000
-dll(folder / "second.dll", 0x8A000000, 30000, mulli(3, 31, 3), {})                                            # 3 x + 30000
+def write_game(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    dll(folder / "adder.dll", 0x88000000, 1000, mr(3, 31) + lwz(4, 0x84, 1) + add(3, 3, 4), {})                     # a + b + 1000
+    dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}})   # x + 100 + 1000 + 20000
+    dll(folder / "second.dll", 0x8A000000, 30000, mulli(3, 31, 3), {})                                            # 3 x + 30000
 
-BASE = 0x82000000
-strings, place = {}, BASE + DATA
-for key, text in {"imported": b"dlls: imported %d\n", "loaded": b"dlls: %s gave %d, load %08x, address %08x\n", "end": b"dlls: end\n",
-                  "first": b"game:\\first.dll", "second": b"game:\\second.dll"}.items():
-    strings[key] = (place, text)
-    place += len(text) + 16 & ~15
+    strings, place = {}, BASE + DATA
+    for key, text in {"imported": b"dlls: imported %d\n", "loaded": b"dlls: %s gave %d, load %08x, address %08x\n", "end": b"dlls: end\n",
+                      "first": b"game:\\first.dll", "second": b"game:\\second.dll"}.items():
+        strings[key] = (place, text)
+        place += len(text) + 16 & ~15
+
+    def text(key, r=3): return la(r, strings[key][0])
+
+    def use(name, number):
+        return (li(11, 0) + stw(11, 0x50, 1) + stw(11, 0x54, 1)
+                + text(name) + li(4, 0) + li(5, 0) + [d(14, 6, 1, 0x50)] + bl("XexLoadImage") + mr(30, 3)
+                + lwz(3, 0x50, 1) + li(4, 1) + [d(14, 5, 1, 0x54)] + bl("XexGetProcedureAddress") + mr(29, 3)
+                + li(3, number) + lwz(11, 0x54, 1) + CALL_R11
+                + mr(5, 3) + mr(6, 30) + mr(7, 29) + text("loaded") + text(name, 4) + bl("DbgPrint")
+                + lwz(3, 0x50, 1) + bl("XexUnloadImage"))
+
+    main = (ENTER + li(3, 40) + li(4, 2) + bl("add") + mr(4, 3) + text("imported") + bl("DbgPrint")
+            + use("first", 5) + use("second", 7) + use("first", 6) + use("second", 8)
+            + text("end") + bl("DbgPrint") + li(3, 1) + bl("HalReturnToFirmware") + LEAVE)
+    build(folder / "default.xex", BASE, {"main": main}, {"xboxkrnl.exe": KERNEL, "adder.dll": {"add": 1}}, strings=strings.values())
 
 
-def text(key, r=3): return la(r, strings[key][0])
-
-
-def use(name, number):
-    return (li(11, 0) + stw(11, 0x50, 1) + stw(11, 0x54, 1)
-            + text(name) + li(4, 0) + li(5, 0) + [d(14, 6, 1, 0x50)] + bl("XexLoadImage") + mr(30, 3)
-            + lwz(3, 0x50, 1) + li(4, 1) + [d(14, 5, 1, 0x54)] + bl("XexGetProcedureAddress") + mr(29, 3)
-            + li(3, number) + lwz(11, 0x54, 1) + CALL_R11
-            + mr(5, 3) + mr(6, 30) + mr(7, 29) + text("loaded") + text(name, 4) + bl("DbgPrint")
-            + lwz(3, 0x50, 1) + bl("XexUnloadImage"))
-
-
-main = (ENTER + li(3, 40) + li(4, 2) + bl("add") + mr(4, 3) + text("imported") + bl("DbgPrint")
-        + use("first", 5) + use("second", 7) + use("first", 6) + use("second", 8)
-        + text("end") + bl("DbgPrint") + li(3, 1) + bl("HalReturnToFirmware") + LEAVE)
-build(folder / "default.xex", BASE, {"main": main}, {"xboxkrnl.exe": KERNEL, "adder.dll": {"add": 1}}, strings=strings.values())
+if __name__ == "__main__":
+    write_game(pathlib.Path(sys.argv[1]))

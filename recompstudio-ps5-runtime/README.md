@@ -38,6 +38,7 @@ If the screen stays black, press the PS button and close the app. The time limit
 | Path | Use |
 |---|---|
 | `rexglue/rexglue-0.15.0.patch` | Changes to ReXGlue's own files (BSD-3-Clause) |
+| `rexglue/rexglue-0.15.0-discs-and-prompts.patch` | Changes discs without a question, and makes the windows of a game readable on a TV and usable with a controller |
 | `rexglue/rexglue-0.15.0-linked-modules.patch` | Links the DLL files of a game into the program and loads those that the main executable needs |
 | `rexglue/src/` | New files for its `src/base` |
 | `rexglue/app/` | The program, its build file and the linker script |

@@ -12,9 +12,9 @@ enum LiveSDK {
     /// Kept between runs, because building the helper takes a while. The key of a build changes with its source and the SDK.
     static let helpers = repository.appending(path: ".build/xexinfo-tests", directoryHint: .isDirectory)
 
-    static func executable(_ mode: String, in sandbox: Sandbox) async throws -> Data {
+    static func executable(_ mode: String, disc: String? = nil, in sandbox: Sandbox) async throws -> Data {
         let file = sandbox.url("make-\(UUID().uuidString).xex")
-        let command = ToolCommand(URL(filePath: "/usr/bin/python3"), ["-I", repository.appending(path: "tools/make_synthetic_xex.py").path, file.path, mode], folder: sandbox.root, environment: ToolFinder().environment)
+        let command = ToolCommand(URL(filePath: "/usr/bin/python3"), ["-I", repository.appending(path: "tools/make_synthetic_xex.py").path, file.path, mode] + (disc.map { [$0] } ?? []), folder: sandbox.root, environment: ToolFinder().environment)
         #expect(try await ProcessRunner.run(command) { _ in }.succeeded)
         return try Data(contentsOf: file)
     }

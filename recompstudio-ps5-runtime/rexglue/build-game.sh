@@ -23,7 +23,10 @@ P=/root/ps5-game; HOOKS=""
 for file in "$PROJECT"/src/*.cpp; do [ -f "$file" ] || continue; case "$(basename "$file")" in *[!A-Za-z0-9_.-]*) echo "Rename $file: only letters, digits, _, . and - can be used"; exit 1;; esac; [ "$(basename "$file")" = main.cpp ] || HOOKS="$HOOKS${HOOKS:+;}$P/project/src/$(basename "$file")"; done
 SET="MAIN=game_main.cpp HOOKS=$HOOKS APP_ID=$APP_ID"
 if [ "$6" = test ]; then
-  cp -Rl "$FILES" "$T/game" 2>/dev/null || { mkdir "$T/game"; (cd "$FILES" && find . -type d -exec mkdir -p "$T/game/{}" \; && find . -type f -exec ln "{}" "$T/game/{}" \;); }
+  share() { cp -Rl "$1" "$T/$2" 2>/dev/null || { mkdir "$T/$2"; (cd "$1" && find . -type d -exec mkdir -p "$T/$2/{}" \; && find . -type f -exec ln "{}" "$T/$2/{}" \;); }; }
+  share "$FILES" game
+  # Other discs lie next to the game's folder, as in the app for the console.
+  for disc in "$(dirname "$FILES")"/disc[1-9]; do [ ! -d "$disc" ] || share "$disc" "$(basename "$disc")"; done
   "$VM/vm.sh" x64 env $SET $TEST_SETTINGS sh $P/rexglue/tests/run.sh /root/sdk $P/project/generated/default "$GAME" "/shared/$N/game" /root/ps5gamelinux
 else
   "$VM/vm.sh" x64 env $SET APP_TITLE="$TITLE" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh /root/sdk $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan

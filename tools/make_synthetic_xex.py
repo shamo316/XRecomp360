@@ -1,6 +1,7 @@
 # Unencrypted, uncompressed XEX2 with hand written PowerPC. Layout follows the SDK's own test builder.
 # Usage: make_synthetic_xex.py <file> <mode>. Modes: good, bad (a call into empty space),
 # moved (the same functions at other addresses, as in another release), dll (a module with one export).
+# An optional third argument such as 2/3 makes it disc 2 of 3.
 import hashlib,struct,sys
 mode=sys.argv[2]
 BASE=0x83000000 if mode in ('dll','dllbad') else 0x82000000; CODE=0x1000; PD=0x2000
@@ -31,6 +32,7 @@ name=b'xboxkrnl.exe\0\0\0\0'
 imp=bytearray(struct.pack('>III',0,len(name),1)+name); st=len(imp); imp+=bytes(0x28)+struct.pack('>I',BASE+CODE+4*thunk)
 struct.pack_into('>I',imp,st,0x2c); struct.pack_into('>HH',imp,st+0x24,0,1); struct.pack_into('>I',imp,0,len(imp))
 ex=bytearray(0x18); struct.pack_into('>I',ex,0,0x11223344); struct.pack_into('>I',ex,4,0x00000003); struct.pack_into('>I',ex,0xC,0x4D5307E6)
+if len(sys.argv)>3: ex[0x12],ex[0x13]=map(int,sys.argv[3].split('/'))
 ents=[(0x3FF,struct.pack('>IHH',8,0,0)),(0x10100,BASE+CODE+4*start),(0x40006,bytes(ex)),(0x103FF,bytes(imp))]
 h=bytearray(0x18+8*len(ents)); h[0:4]=b'XEX2'; struct.pack_into('>I',h,4,8 if mode in ('dll','dllbad') else 1); struct.pack_into('>I',h,0x14,len(ents))
 for i,(k,v) in enumerate(ents):

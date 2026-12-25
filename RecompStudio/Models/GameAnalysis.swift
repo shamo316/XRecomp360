@@ -55,6 +55,9 @@ public struct ExecutableInfo: Codable, Sendable, Equatable {
     public var mediaID: String?
     public var version: String?
     public var baseVersion: String?
+    /// Which disc of the game this is, from 1. A game can leave both at zero.
+    public var disc: Int?
+    public var discCount: Int?
     public var originalName: String?
     public var isTitle: Bool
     public var isDLL: Bool
@@ -66,10 +69,14 @@ public struct ExecutableInfo: Codable, Sendable, Equatable {
     public var sections: [Section]
     public var imports: [Library]
     public var exports: [Export]
+    /// The game's copies of the console's fiber functions, by the names of ReXGlue's replacements.
+    public var fiberFunctions: [String: UInt32]?
     public var warnings: [String]
 
     enum CodingKeys: String, CodingKey {
-        case format, path, sha256, version, sections, imports, exports, warnings
+        case format, path, sha256, version, disc, sections, imports, exports, warnings
+        case discCount = "disc_count"
+        case fiberFunctions = "fiber_functions"
         case sdkVersion = "sdk_version"
         case byteCount = "byte_count"
         case titleID = "title_id"

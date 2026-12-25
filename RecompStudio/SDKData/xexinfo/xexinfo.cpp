@@ -195,6 +195,113 @@ std::vector<Export> Exports(const IXEXImage& xex, const Memory& memory, std::vec
   return exports;
 }
 
+/**
+ * The copies of the console's fiber functions in the game, by the names of ReXGlue's replacements. SwitchToFiber changes the stack and cannot be
+ * recompiled. The functions share a record for each fiber, so either all that the game has are found, or none is used.
+ */
+std::map<std::string, u32> Fibers(const IXEXImage& xex, const Memory& memory, const PEInfo& pe, std::vector<std::string>& warnings) {
+  std::map<std::string, u32> found;
+  const auto word = [&](rex::u64 address) { return memory.Big32(address).value_or(0); };
+  const auto target = [&](u32 address, u32 opcode) {  // of a branch: 0x48000000 for b and 0x48000001 for bl
+    const u32 code = word(address);
+    return (code & 0xFC000003) == opcode ? address + static_cast<u32>(static_cast<rex::i32>(code << 6) >> 6 & ~3) : 0;
+  };
+  std::vector<u32> code;
+  for (const PESection& s : pe.sections) {
+    if ((s.flags & (kPESectionMemoryExecute | kPESectionContainsCode)) == 0) continue;
+    for (u32 at = memory.base + s.address & ~3u; at < memory.base + s.address + s.size; at += 4) code.push_back(at);
+  }
+  // Loads the record of the running fiber, and saves CR, LR, r1 and r14 there.
+  constexpr std::array<u32, 6> kSwitch = {0x808D0100, 0x80A40164, 0x7CC00026, 0x7CE802A6, 0xF8250030, 0xF9C50098};
+  std::vector<u32> bodies;
+  for (const u32 at : code) {
+    size_t same = 0;
+    while (same < kSwitch.size() && word(at + 4 * same) == kSwitch[same]) ++same;
+    if (same == kSwitch.size()) bodies.push_back(at);
+  }
+  if (bodies.empty()) return found;
+  const u32 body = bodies.front();
+
+  std::map<u16, u32> thunks;
+  for (const XEXImportLibrary& library : xex.GetImports()) {
+    if (ModuleFromName(library.name) != ModuleFromName("xboxkrnl.exe")) continue;
+    for (const u32 record : library.records) {
+      if (const u32 value = word(record); value >> 24 == 1) thunks[static_cast<u16>(value)] = record;
+    }
+  }
+  const auto calls = [&](u32 at, const char* name) {
+    const u32 to = target(at, 0x48000001);
+    if (!to) return false;
+    for (const auto& [ordinal, thunk] : thunks) {
+      if (thunk != to) continue;
+      const ExportEntry* entry = FindByOrdinal(*ModuleFromName("xboxkrnl.exe"), ordinal);
+      return entry && std::string_view(entry->name) == name;
+    }
+    return false;
+  };
+  // Every one of the functions starts with mflr r12.
+  const auto start = [&](u32 at) {
+    for (u32 back = 0; back < 0x200; back += 4) {
+      if (word(at - back) == 0x7D8802A6) return at - back;
+      if (back && word(at - back) == 0x4E800020) break;
+    }
+    return u32{0};
+  };
+  std::map<std::string, std::vector<u32>> candidates;
+  const auto add = [&](const char* name, u32 address) {
+    auto& list = candidates[name];
+    if (address && std::ranges::find(list, address) == list.end()) list.push_back(address);
+  };
+  for (const u32 at : code) {
+    if (target(at, 0x48000000) == body && (word(at - 4) == 0x4E800020 || word(at - 4) == 0)) add("SwitchToFiber", at);
+    if (calls(at, "MmCreateKernelStack")) {
+      // CreateFiber stores the place where a new fiber starts, which is just in front of the body.
+      const u32 first = start(at);
+      for (u32 i = first; first && i < first + 0x200; i += 4) {
+        const u32 high = word(i);
+        if ((high & 0xFC1F0000) != 0x3C000000) continue;
+        const u32 reg = high >> 21 & 31;
+        for (u32 j = i + 4; j < i + 0x40; j += 4) {
+          const u32 low = word(j);
+          if (low >> 26 != 14 || (low >> 16 & 31) != reg) continue;
+          const u32 value = (high << 16) + static_cast<u32>(static_cast<rex::i32>(static_cast<rex::i16>(low)));
+          if (value < body && body - value <= 0x40) add("CreateFiber", first);
+        }
+      }
+    }
+    if (calls(at, "MmDeleteKernelStack")) {
+      const u32 first = start(at);
+      for (u32 i = first; first && i < at; i += 4) {
+        if ((word(i) & 0xFC00FFFF) != 0x80000164) continue;
+        add("DeleteFiber", first);
+        for (u32 j = i; j < at; j += 4) {
+          if (const u32 to = target(j, 0x48000001)) { add("ConvertFiberToThread", to); break; }
+        }
+        break;
+      }
+    }
+    // Stores the new record of the thread, whose memory begins at 256(r13).
+    if ((word(at) & 0xFFE0FFFF) == 0x90600164) {
+      const u32 reg = word(at) >> 16 & 31, first = start(at);
+      for (u32 i = first; first && i < at; i += 4) {
+        if (word(i) == (0x800D0100 | reg << 21)) add("ConvertThreadToFiber", first);
+      }
+    }
+  }
+  if (candidates["SwitchToFiber"].empty()) add("SwitchToFiber", body);
+  bool sure = bodies.size() == 1;
+  for (const auto& [name, list] : candidates) sure &= list.size() <= 1;
+  for (const char* name : {"SwitchToFiber", "CreateFiber", "ConvertThreadToFiber"}) sure &= candidates[name].size() == 1;
+  if (!sure) {
+    warnings.push_back(std::format("The game changes between fibers at 0x{:08X}, and not all functions for this were recognized. It stops when it uses them.", body));
+    return found;
+  }
+  for (const auto& [name, list] : candidates) {
+    if (!list.empty()) found[name] = list.front();
+  }
+  return found;
+}
+
 std::string Join(const std::vector<std::string>& items) {
   std::string out = "[";
   for (const auto& item : items) out += (out.size() > 1 ? ",\n" : "") + item;
@@ -251,6 +358,9 @@ std::string Describe(const Source& source, const std::string& path) {
     exports.push_back(std::format(R"({{"ordinal":{},"name":{},"address":{}}})", e.ordinal, e.name.empty() ? "null" : Quoted(e.name), e.address));
   }
 
+  std::string fibers;
+  for (const auto& [name, address] : Fibers(xex, memory, *pe, warnings)) fibers += std::format("{}{}:{}", fibers.empty() ? "" : ",", Quoted(name), address);
+
   std::string identity = R"("title_id":null,"media_id":null,"version":null,"base_version":null)";
   if (const auto* info = xex.GetOptHeader<XEXOptExecutionInfo>(kXEXHeaderExecutionInfo)) {
     identity = std::format(R"("title_id":"{:08X}","media_id":"{:08X}","version":"{}","base_version":"{}","disc":{},"disc_count":{})", static_cast<u32>(info->title_id), static_cast<u32>(info->media_id),
@@ -267,8 +377,9 @@ std::string Describe(const Source& source, const std::string& path) {
 "sections":{},
 "imports":{},
 "exports":{},
+"fiber_functions":{{{}}},
 "warnings":{})", Quoted(path), file.size(), SHA256(file), identity, original ? Quoted(original->name) : "null", (flags & kXEXModuleTitle) != 0, (flags & kXEXModuleDLLModule) != 0, memory.base, xex.GetImageSize(),
-                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), Join(quoted));
+                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), fibers, Join(quoted));
 }
 
 /** Bytes in hex, as a list of strings. The app reads the output by lines, and cuts a line that is too long. */

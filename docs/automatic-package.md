@@ -12,6 +12,7 @@ The button is on the page **Make .pkg**, on which the app opens. The pages under
 | No icon was chosen | Draws the picture for the PS5 library from the game's own picture and the project's name, see below |
 | A game with a profile in the app (`SDKData/profiles`) | Adds its function hints and its fixes, only for exactly the same code and a tested ReXGlue version. Own hooks of the project stay |
 | A game in the list of known problems (`SDKData/known-problems.json`) | Writes the setting that helps to `settings.txt`, or warns about Kinect and an installation on the hard disk. See below |
+| A game changes between fibers, which are several stacks in one thread | Finds the game's own functions for that and tells ReXGlue to use its versions, in `[shim]`. The game's SwitchToFiber cannot be recompiled, and the game would stop there |
 | ReXGlue reports a branch to a place in no function | Adds a function start there and generates again. If there turns out to be no code, it takes the hint back and stops |
 | ReXGlue ends a function too early. It does not report this, and the compiler fails much later | Finds jumps out of a function right after code generation, and lets the function go on to the start of the next one |
 | The build stops without an error in the code | Tries once more. What was compiled is kept |
@@ -72,6 +73,23 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 - ReXGlue puts a table for calls behind each program in the game's memory. When another DLL lies there, the app chooses a free place and writes it to the manifest as `function_table_base`.
 - ReXGlue 0.15.0 does not load the DLL files that the main program names. `rexglue-0.15.0-linked-modules.patch` adds that, and the table of linked DLL files.
 - `rexglue/tests/run-dlls.sh` builds and runs a made-up game with three DLL files on Linux.
+
+## Games on several discs
+
+A game tells which disc a file is, and how many there are. When a disc is missing among the chosen files, the app asks for it. The game can also be made without it, and then says on the console which disc is missing. Discs of one game that are chosen together become one entry in the list.
+
+- The package starts from the disc with the lowest number. That disc is in the folder `game`, and the others are next to it in `disc2` and so on. The order is in `ps5/discs.json` in the project.
+- When the game asks for another disc, the program changes to its folder at once, without a question.
+- The program is made from the first disc. The app warns when another disc has a program of its own with other code.
+- Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.
+- Plan free space for all discs together: about three times their size while the package is made.
+- `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
+
+Tested on a Mac with Splinter Cell: Blacklist: it changes from disc 2 to disc 1 and starts the campaign, and it finds its textures on disc 2. The change to disc 2 in the middle of the game was not reached, and nothing of this was run on a console yet.
+
+## Questions and messages of a game
+
+ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-and-prompts.patch` makes them large enough for a TV and lets the controller use them: the D-pad or left stick chooses, and ✕ confirms. A window that asks for text takes the suggested text or is cancelled, because there is no keyboard on the screen yet.
 
 ## Problems that were found in one game and concern others
 

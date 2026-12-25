@@ -77,14 +77,16 @@ public struct AutomaticPackager: Sendable {
             throw AppError(title: "No game is chosen", explanation: "The project has no game files.", suggestion: "Choose the game on the Dashboard.")
         }
         let isUnpacked = try await recompiler.hasUnpackedGame(project, sdk: sdk)
-        // The unpacked game, and what the packer needs at the same time. The build takes a few gigabytes at most.
-        try Recompiler.requireSpace((isUnpacked ? 3 : 4) * Recompiler.size(source.url) + (4 << 30), at: project.folder)
+        // The unpacked discs, and what the packer needs at the same time. The build takes a few gigabytes at most.
+        let size = try PS5Output(project).parts(source).reduce(0) { $0 + Recompiler.size($1.source.url) }
+        try Recompiler.requireSpace((isUnpacked ? 2 : 3) * size + (4 << 30), at: project.folder)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
         try await analyzer.analyze(project, sdk: sdk)
         project = try await store.load(id)
         guard let module = try await store.releases(for: id).first?.modules.first, let info = module.info else {
             throw AppError(title: "The game could not be read", explanation: "There is no record of its executable.", suggestion: "Choose Analyze on the Game Analyzer page.")
         }
+        for text in Self.discWarnings(try PS5Output(project).parts(source).count > 1 ? PS5Output(project).discs : [GameDisc(url: source.url, info: info)], info) { try await note(.warning, text) }
         let modules = try await addModules(project, sdk: sdk, note: note)
         if usesKnownFixes { try await applyKnownFixes(project, module, info, sdk: sdk, note: note) }
 
@@ -106,6 +108,24 @@ public struct AutomaticPackager: Sendable {
     }
 
     // MARK: The game
+
+    /// What can go wrong with a game of several discs. The code comes from the first of them.
+    static func discWarnings(_ discs: [GameDisc], _ info: ExecutableInfo) -> [String] {
+        guard let main = discs.first, main.count > 1 else { return [] }
+        var warnings: [String] = []
+        let missing = GameDisc.missing(from: discs)
+        if !missing.isEmpty {
+            warnings.append("The game has \(main.count) discs, and this .pkg is made without disc \(list(missing.map(String.init))). The game stops when it asks for a disc that is missing.")
+        }
+        let others = discs.dropFirst().filter { $0.program != main.program }
+        if !others.isEmpty {
+            warnings.append("Disc \(list(others.map { String($0.number) })) holds another program than disc \(main.number). The .pkg runs the program of disc \(main.number) and takes only files from the others.")
+        }
+        if discs.count > 1, !info.imports.contains(where: { $0.functions.contains { $0.name == "XamSwapDisc" } }) {
+            warnings.append("The game has no call that changes the disc, so it may never use the others.")
+        }
+        return warnings
+    }
 
     private typealias Note = (AutomaticNote.Kind, String) async throws -> Void
 

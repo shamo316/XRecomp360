@@ -46,3 +46,57 @@ struct PackageQueueTests {
         #expect(queue.items.map(\.url) == [three])
     }
 }
+
+struct GameDiscTests {
+    private func disc(_ number: Int, of count: Int = 3, game: String? = "555308B6 1.0", _ name: String = "") -> GameDisc {
+        GameDisc(url: URL(filePath: "/games/disc \(number)\(name).iso"), number: number, count: count, game: game, program: "a")
+    }
+
+    @Test func joinsTheDiscsOfAGameInTheirOrder() {
+        var queue = PackageQueue()
+        queue.add([disc(3), GameDisc(url: URL(filePath: "/games/other.iso")), disc(1)])
+        #expect(queue.items.map { $0.discs.map(\.number) } == [[1, 3], [1]])
+        #expect(queue.items[0].url.lastPathComponent == "disc 1.iso" && queue.items[0].missingDiscs == [2])
+        #expect(queue.items[1].missingDiscs.isEmpty)
+        queue.add([disc(2)])
+        #expect(queue.items[0].missingDiscs.isEmpty && queue.items.count == 2)
+    }
+
+    @Test func usesTheSameDiscOnce() {
+        var queue = PackageQueue()
+        queue.add([disc(1), disc(1, " copy")])
+        #expect(queue.items.count == 1 && queue.items[0].discs.count == 1)
+        let again = queue.insert(disc(1, " copy"), into: queue.items[0].id)
+        #expect(!again)
+    }
+
+    @Test func doesNotJoinOtherReleasesOrUnknownGames() {
+        var queue = PackageQueue()
+        queue.add([disc(1), disc(2, game: "555308B6 2.0", " new"), disc(2, of: 2, " short"), disc(2, game: nil, " odd"), disc(3, game: nil)])
+        #expect(queue.items.count == 5)
+        let other = queue.insert(disc(2, game: "555308B6 2.0"), into: queue.items[0].id)
+        #expect(!other)
+    }
+
+    @Test func aRunningGameTakesNoMoreDiscsAndATryAgainKeepsThemAll() {
+        var queue = PackageQueue()
+        queue.add([disc(1), disc(2)])
+        let first = queue.startNext()!
+        queue.add([disc(2)])
+        #expect(queue.items.count == 1, "It runs already")
+        queue.finish(first.id, .cancelled)
+        queue.retry(first.id)
+        #expect(queue.items.map { $0.discs.map(\.number) } == [[1, 2]] && queue.waiting == 1)
+    }
+
+    @Test func readsTheNumbersOfAnExecutable() {
+        var info = ProfileAndHintTests.info()
+        let url = URL(filePath: "/x")
+        info.disc = 2; info.discCount = 2; info.titleID = "555308B6"; info.version = "1.0"
+        #expect(GameDisc(url: url, info: info).number == 2 && GameDisc(url: url, info: info).game == "555308B6 1.0")
+        info.disc = 0
+        #expect(GameDisc(url: url, info: info).count == 1)
+        info.disc = nil; info.discCount = nil
+        #expect(GameDisc(url: url, info: info).count == 1)
+    }
+}

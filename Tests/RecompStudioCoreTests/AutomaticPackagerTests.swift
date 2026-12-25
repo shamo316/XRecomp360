@@ -147,6 +147,34 @@ import Testing
         #expect(try await sandbox.snapshot(sandbox.url("image")) == before, "The original files must stay as they are")
     }
 
+    @Test func putsEveryDiscIntoItsOwnFolder() async throws {
+        let sdk = LiveSDK.sdk, files = FileManager.default
+        var discs: [GameDisc] = []
+        for number in 1...2 {
+            try sandbox.file("discs/\(number).iso", TestImages.disc(["default.xex": try await LiveSDK.executable("good", disc: "\(number)/2", in: sandbox), "part\(number).bin": Data("\(number)".utf8)]))
+            discs.append(try await analyzer.disc(GameSource(kind: .discImage, url: sandbox.url("discs/\(number).iso")), entrypoint: "default.xex", sdk: sdk))
+        }
+        #expect(discs.map(\.number) == [1, 2] && discs.map(\.count) == [2, 2] && discs[0].isOfSameGame(as: discs[1]) && discs[0].program == discs[1].program)
+        var draft = sandbox.draft()
+        draft.gameSource = GameSource(kind: .discImage, url: discs[0].url)
+        draft.entrypointPath = "default.xex"
+        let project = try await store.create(draft), output = PS5Output(project), events = Events(), kit = try kit()
+        func has(_ path: String) -> Bool { files.fileExists(atPath: output.app.appending(path: path).path) }
+
+        try output.setDiscs(discs)
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
+        #expect(has("game/part1.bin") && has("disc2/part2.bin") && !has("game/part2.bin"))
+        #expect(events.notes.map(\.text) == ["The game has no call that changes the disc, so it may never use the others."])
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
+        #expect(try await store.runs(for: project.id, limit: 30).count { $0.kind == .ps5Files } == 2, "Both discs are used again")
+
+        try output.setDiscs([discs[0]])
+        let alone = Events()
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: alone.handler)
+        #expect(has("game/part1.bin") && !has("disc2"))
+        #expect(alone.notes.map(\.text) == ["The game has 2 discs, and this .pkg is made without disc 2. The game stops when it asks for a disc that is missing."])
+    }
+
     @Test func doesNotInventCodeForACallIntoNothing() async throws {
         let project = try await project("bad"), events = Events(), kit = try kit()
         await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "The code calls places that hold no code" }
@@ -208,7 +236,7 @@ import Testing
         await #expect(throws: AppError.self, "Nothing new") { try await packager.learn(from: own, project: project) }
     }
 
-    /// With the real PS5 tools and a game of your own. AUTO_GAME is its image, and AUTO_OUT a new folder, or the one of an earlier run. AUTO_PLAIN=1 leaves out the known fixes, and
+    /// With the real PS5 tools and a game of your own. AUTO_GAME is its image, or one line for each disc, and AUTO_OUT a new folder, or the one of an earlier run. AUTO_PLAIN=1 leaves out the known fixes, and
     /// AUTO_BACKEND is another copy of the PS5 runtime.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AUTO_GAME"] != nil)) func realGame() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -218,12 +246,20 @@ import Testing
         let recompiler = Recompiler(store: store, logger: logger, tools: { ToolFinder() })
         let analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: LiveSDK.helpers, logger: logger, tools: { ToolFinder() }), logger: logger)
         var draft = ProjectDraft(folder: folder.appending(path: "project"))
-        draft.displayName = "Automatic test"
+        var discs: [GameDisc] = []
+        for path in try #require(environment["AUTO_GAME"]).split(separator: "\n") {
+            discs.append(try await analyzer.disc(GameSourceDetector.detect(URL(filePath: String(path))), entrypoint: "default.xex", sdk: LiveSDK.sdk))
+        }
+        discs.sort { $0.number < $1.number }
+        let first = try #require(discs.first)
+        #expect(discs.allSatisfy { $0 == first || $0.isOfSameGame(as: first) })
+        draft.displayName = environment["AUTO_NAME"] ?? "Automatic test"
         draft.rexName = "autotest"
-        draft.gameSource = try GameSourceDetector.detect(URL(filePath: try #require(environment["AUTO_GAME"])))
+        draft.gameSource = try GameSourceDetector.detect(first.url)
         draft.entrypointPath = "default.xex"
         let project: Project, start = Date.now
         if let known = try await store.list().first { project = try await store.load(known.id) } else { project = try await store.create(draft) }
+        try PS5Output(project).setDiscs(discs)
         let packager = AutomaticPackager(store: store, recompiler: recompiler, analyzer: analyzer, usesKnownFixes: environment["AUTO_PLAIN"] == nil)
         let near = try #require(PS5Kit.near(URL(filePath: #filePath)))
         let kit = PS5Kit(backend: environment["AUTO_BACKEND"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? near.backend, toolchain: near.toolchain)

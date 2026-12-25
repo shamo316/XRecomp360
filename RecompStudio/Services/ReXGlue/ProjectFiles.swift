@@ -39,7 +39,7 @@ enum ProjectFiles {
             let tables = release.modules.count > 1 ? FunctionTables.places(for: release.modules) : [:]
             if release.modules.count > 1 || old.contains("function_table_base"), let main = release.modules.first { text = try RexManifestEditor.settingTable(in: text, tables[main.id]) }
             for module in release.modules {
-                let include = hints[module.id]?.isEmpty == false || FileManager.default.fileExists(atPath: project.rexFolder.appending(path: configPath(release, module, several: false)).path)
+                let include = hasContents(module, hints) || FileManager.default.fileExists(atPath: project.rexFolder.appending(path: configPath(release, module, several: false)).path)
                     ? configPath(release, module, several: false) : nil
                 if let guest = module.guestPath, let path = module.filePath, let source = release.source {
                     text = try RexManifestEditor.settingModule(in: text, name: module.name, guestPath: guest, file: gamePaths(source, path).file, include: include, table: tables[module.id])
@@ -53,9 +53,9 @@ enum ProjectFiles {
         for release in releases {
             for module in release.modules {
                 let file = project.rexFolder.appending(path: configPath(release, module, several: several))
-                let wanted = config(hints[module.id] ?? [])
+                let wanted = config(hints[module.id] ?? [], replacing: module.info?.fiberFunctions ?? [:])
                 let present = try? String(contentsOf: file, encoding: .utf8)
-                guard present != wanted, present != nil || several || hints[module.id]?.isEmpty == false else { continue }
+                guard present != wanted, present != nil || several || hasContents(module, hints) else { continue }
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try wanted.write(to: file, atomically: true, encoding: .utf8)
                 changes.append("Wrote \(hints[module.id]?.count ?? 0) function hints to \(configPath(release, module, several: several)).")
@@ -73,8 +73,12 @@ enum ProjectFiles {
         (source.url.path, source.kind == .folder ? source.url.appending(path: path).path : path)
     }
 
-    /// The `[functions]` table that ReXGlue includes.
-    static func config(_ hints: [FunctionHint]) -> String {
+    private static func hasContents(_ module: GameModule, _ hints: [Int64: [FunctionHint]]) -> Bool {
+        hints[module.id]?.isEmpty == false || module.info?.fiberFunctions?.isEmpty == false
+    }
+
+    /// The `[functions]` table that ReXGlue includes, and the functions of the game that ReXGlue has its own versions of.
+    static func config(_ hints: [FunctionHint], replacing own: [String: UInt32] = [:]) -> String {
         var lines = [
             "# Written by XRecomp360 from the hints on the Game Analyzer page. Changes here are overwritten.",
             "# Put your own entries into another file and add it to includes in the manifest.", "", "[functions]",
@@ -86,6 +90,10 @@ enum ProjectFiles {
             let note = (hint.reason + (hint.profile.map { " (profile \($0))" } ?? "")).split(whereSeparator: { $0.isNewline || $0.asciiValue.map { $0 < 0x20 || $0 == 0x7F } == true }).joined(separator: " ").trimmingCharacters(in: .whitespaces)
             if !note.isEmpty { lines.append("# \(note)") }
             lines.append("\(hint.address.hexAddress) = {\(keys.isEmpty ? "" : " " + keys.joined(separator: ", ") + " ")}")
+        }
+        if !own.isEmpty {
+            lines += ["", "# The game changes between fibers. Its own functions for that change the stack, which recompiled code cannot do.", "[shim]"]
+            lines += own.sorted { $0.key < $1.key }.map { "\($0.key) = \($0.value.hexAddress)" }
         }
         return lines.joined(separator: "\n") + "\n"
     }

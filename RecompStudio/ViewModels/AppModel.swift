@@ -11,6 +11,8 @@ final class AppModel {
     var manifestChoices: [URL] = []
     var error: AppError?
     private(set) var isPicking = false
+    /// True from the choice of games until every question about their discs is answered. No game starts meanwhile.
+    private(set) var isAskingForDiscs = false
 
     let settings: SettingsModel
     let projects: ProjectsModel
@@ -48,7 +50,7 @@ final class AppModel {
         queue.isFree = { [weak self] in
             guard let self else { return true }
             // The next game becomes the active project, which an open sheet may still be about.
-            return !self.recompiler.isWorking && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
+            return !self.recompiler.isWorking && !self.isAskingForDiscs && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
         }
         queue.runningChanged = { [weak self] in self?.recompiler.isQueueRunning = $0 }
         queue.report = { [weak self] in self?.report($0, title: "The selection could not be used") }
@@ -232,7 +234,45 @@ final class AppModel {
 
     /// Asks for games and does everything else, one game after another. More games can be added while it works.
     func makePackagesFromGames() {
-        pick { await FilePicker.games() } then: { self.queue.add($0) }
+        pick { await FilePicker.games() } then: { urls in
+            self.isAskingForDiscs = true
+            defer {
+                self.isAskingForDiscs = false
+                self.queue.start()
+            }
+            var discs: [GameDisc] = []
+            for url in urls { discs.append(await self.disc(at: url)) }
+            self.queue.add(discs)
+            for item in self.queue.queue.items where item.state == .waiting && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
+                try await self.askForDiscs(of: item.id)
+            }
+        }
+    }
+
+    /// A game that cannot be read counts as one disc. Making its package then tells what is wrong with it.
+    private func disc(at url: URL) async -> GameDisc {
+        guard let source = try? GameSourceDetector.detect(url), let entrypoint = source.defaultEntrypoint, let sdk = await recompiler.installedSDK() else { return GameDisc(url: url) }
+        return (try? await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)) ?? GameDisc(url: url)
+    }
+
+    /// Asks for each disc that the game says it has and that was not chosen. The person can go on without it.
+    private func askForDiscs(of id: UUID) async throws {
+        var problem: String?
+        while let item = queue.queue.items.first(where: { $0.id == id }), item.state == .waiting, let missing = item.missingDiscs.first {
+            switch DiscQuestion.ask(item, missing: missing, problem: problem) {
+            case .goOn: return
+            case .leaveOut: return queue.remove(id)
+            case .choose:
+                problem = nil
+                guard let url = await FilePicker.gameSource(start: item.url.deletingLastPathComponent()) else { continue }
+                let disc = await disc(at: url)
+                if !queue.insert(disc, into: id) {
+                    problem = disc.isOfSameGame(as: item.discs[0])
+                        ? "“\(url.lastPathComponent)” is disc \(disc.number), which you have already chosen."
+                        : "“\(url.lastPathComponent)” is not a disc of the same version of this game."
+                }
+            }
+        }
     }
 
     /// Stops the present work and starts no other game.
@@ -251,6 +291,7 @@ final class AppModel {
         }
         let project = try await project(for: source, entrypoint: entrypoint)
         queue.rename(item.id, project.displayName)
+        try PS5Output(project).setDiscs(item.discs)
         await analyzer.stop()
         try await activate(project)
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue() else { return .init(state: .cancelled) }

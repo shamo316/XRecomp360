@@ -18,7 +18,38 @@ public struct PS5Output: Sendable, Equatable {
     /// The app as a folder: the program, the console's files about it, and the game.
     public var app: URL { root.appending(path: appID, directoryHint: .isDirectory) }
     public var game: URL { app.appending(path: "game", directoryHint: .isDirectory) }
-    var unfinishedGame: URL { app.appending(path: ".game-unfinished", directoryHint: .isDirectory) }
+
+    /// The discs of the game, when it has several. The Make .pkg page writes them. The first is the game source of the project.
+    var discList: URL { root.appending(path: "discs.json") }
+    public var discs: [GameDisc] { (try? JSONDecoder().decode([GameDisc].self, from: Data(contentsOf: discList))) ?? [] }
+
+    public func setDiscs(_ discs: [GameDisc]) throws {
+        let files = FileManager.default
+        guard discs.count > 1 else {
+            if files.fileExists(atPath: discList.path) { try files.removeItem(at: discList) }
+            return
+        }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(discs).write(to: discList, options: .atomic)
+    }
+
+    /// The PS5 program looks for disc 2 in `disc2`, next to `game`. That holds the disc the game starts from.
+    func folder(_ disc: GameDisc) -> URL { app.appending(path: "disc\(disc.number)", directoryHint: .isDirectory) }
+
+    /// Every source to unpack, and the folder for it.
+    func parts(_ source: GameSource) throws -> [(source: GameSource, folder: URL)] {
+        let main = PathValidator.canonicalPath(source.url), discs = discs
+        // The list belongs to another source when the person chose a new one on the Dashboard.
+        guard let first = discs.first, PathValidator.canonicalPath(first.url) == main else { return [(source, game)] }
+        return try [(source, game)] + discs.dropFirst().map { (try GameSourceDetector.detect($0.url), folder($0)) }
+    }
+
+    /// Folders of discs that are no longer part of the game.
+    func oldDiscs(_ parts: [(source: GameSource, folder: URL)]) -> [URL] {
+        let wanted = Set(parts.map(\.folder.lastPathComponent))
+        return ((try? FileManager.default.contentsOfDirectory(at: app, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.wholeMatch(of: /disc[0-9]+/) != nil && !wanted.contains($0.lastPathComponent) }
+    }
     public var program: URL { app.appending(path: "eboot.bin") }
     public var packages: URL { root.appending(path: "pkg", directoryHint: .isDirectory) }
     /// The icon the person chose, already in the console's size.
@@ -152,7 +183,7 @@ public struct PS5OutputParser: OutputParser {
 extension Recompiler {
     static let linuxDidNotStart = "The Linux build system did not start"
 
-    /// Puts a copy of the game's files into the app folder.
+    /// Puts a copy of the game's files into the app folder. Each disc gets a folder of its own, and one that is already there stays.
     @discardableResult
     public func unpackForPS5(_ project: Project, sdk: SDKInstallation, onEvent: @escaping Handler) async throws -> ToolRun {
         try await exclusive(project) {
@@ -161,46 +192,74 @@ extension Recompiler {
             try await requireOneRelease(project)
             try await requireUnchangedSource(project)
             guard let source = project.gameSource else { throw CancellationError() }
-            let output = PS5Output(project), files = FileManager.default
-            try PathValidator.checkSeparate(output.root, role: "PS5 folder", from: source.url)
+            let output = PS5Output(project), files = FileManager.default, parts = try output.parts(source)
+            for part in parts { try PathValidator.checkSeparate(output.root, role: "PS5 folder", from: part.source.url) }
             try createFolder(output.app)
-            try Self.requireSpace(Self.size(source.url) + (1 << 30), at: output.app)
-            let partial = output.unfinishedGame
-            try? files.removeItem(at: partial)
-            defer { try? files.removeItem(at: partial) }
-            let command = unpackCommand(source, sdk: sdk, output: output)
-            return try await run(.ps5Files, command, project: project, sdk: sdk, parser: PS5OutputParser("Reading \(source.url.lastPathComponent)"), onEvent: onEvent) { _, _, note in
-                guard PS5Output.executable(in: partial) != nil else {
-                    throw AppError(title: "The game has no default.xex", explanation: "There is none at the top of \(source.url.path).", suggestion: "The PS5 program starts default.xex. Choose the folder or image that holds it.")
-                }
-                let update = partial.appending(path: "$SystemUpdate")
-                if files.fileExists(atPath: update.path) {
-                    try files.removeItem(at: update)
-                    note("Left out $SystemUpdate, an update for the Xbox 360 that the game does not use.")
-                }
-                if files.fileExists(atPath: output.game.path) {
-                    _ = try files.replaceItemAt(output.game, withItemAt: partial)
-                } else {
-                    try files.moveItem(at: partial, to: output.game)
-                }
+            for old in output.oldDiscs(parts) { try files.removeItem(at: old) }
+            var missing: [(source: GameSource, folder: URL)] = []
+            for part in parts where try await !hasUnpacked(part, project, sdk: sdk) { missing.append(part) }
+            // Someone who asks for this step alone wants the files again.
+            if missing.isEmpty { missing = parts }
+            try Self.requireSpace(missing.reduce(1 << 30) { $0 + Self.size($1.source.url) }, at: output.app)
+            var last: ToolRun?
+            for part in missing {
+                let run = try await unpack(part, project, sdk: sdk, output: output, onEvent: onEvent)
+                guard run.outcome == .succeeded else { return run }
+                last = run
+            }
+            guard let last else { throw CancellationError() }
+            return last
+        }
+    }
+
+    private func unpack(_ part: (source: GameSource, folder: URL), _ project: Project, sdk: SDKInstallation, output: PS5Output, onEvent: @escaping Handler) async throws -> ToolRun {
+        let files = FileManager.default, partial = Self.unfinished(part.folder)
+        try? files.removeItem(at: partial)
+        defer { try? files.removeItem(at: partial) }
+        let command = unpackCommand(part, sdk: sdk, output: output)
+        return try await run(.ps5Files, command, project: project, sdk: sdk, parser: PS5OutputParser("Reading \(part.source.url.lastPathComponent)"), onEvent: onEvent) { _, _, note in
+            guard PS5Output.executable(in: partial) != nil else {
+                throw AppError(title: "The game has no default.xex", explanation: "There is none at the top of \(part.source.url.path).", suggestion: "The PS5 program starts default.xex. Choose the folder or image that holds it.")
+            }
+            let update = partial.appending(path: "$SystemUpdate")
+            if files.fileExists(atPath: update.path) {
+                try files.removeItem(at: update)
+                note("Left out $SystemUpdate, an update for the Xbox 360 that the game does not use.")
+            }
+            if files.fileExists(atPath: part.folder.path) {
+                _ = try files.replaceItemAt(part.folder, withItemAt: partial)
+            } else {
+                try files.moveItem(at: partial, to: part.folder)
             }
         }
     }
 
-    private func unpackCommand(_ source: GameSource, sdk: SDKInstallation, output: PS5Output) -> ToolCommand {
-        source.kind == .folder
+    private static func unfinished(_ folder: URL) -> URL {
+        folder.deletingLastPathComponent().appending(path: ".\(folder.lastPathComponent)-unfinished", directoryHint: .isDirectory)
+    }
+
+    private func unpackCommand(_ part: (source: GameSource, folder: URL), sdk: SDKInstallation, output: PS5Output) -> ToolCommand {
+        let partial = Self.unfinished(part.folder).path
+        return part.source.kind == .folder
             // -c shares the data with the original where the disk can do that, so the copy takes no room.
-            ? ToolCommand(URL(filePath: "/bin/cp"), ["-cR", source.url.path, output.unfinishedGame.path], folder: output.app, environment: tools().environment)
-            : ToolCommand(sdk.tool, ["vfs", "dump", source.url.path, output.unfinishedGame.path], folder: output.app, environment: tools().environment)
+            ? ToolCommand(URL(filePath: "/bin/cp"), ["-cR", part.source.url.path, partial], folder: output.app, environment: tools().environment)
+            : ToolCommand(sdk.tool, ["vfs", "dump", part.source.url.path, partial], folder: output.app, environment: tools().environment)
     }
 
     /// True when the app folder holds the files of the game that the project uses now. A folder can change inside without a trace, so its copy is always made again.
     func hasUnpackedGame(_ project: Project, sdk: SDKInstallation) async throws -> Bool {
-        let output = PS5Output(project)
-        guard output.hasGame, let source = project.gameSource, source.kind != .folder,
-              let last = try await store.runs(for: project.id, limit: 1_000).first(where: { $0.kind == .ps5Files && $0.outcome == .succeeded }),
-              let changed = try? source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
-        return last.command == unpackCommand(source, sdk: sdk, output: output).display && changed < last.startedAt
+        guard let source = project.gameSource else { return false }
+        let output = PS5Output(project), parts = try output.parts(source)
+        for part in parts where try await !hasUnpacked(part, project, sdk: sdk) { return false }
+        return output.oldDiscs(parts).isEmpty
+    }
+
+    private func hasUnpacked(_ part: (source: GameSource, folder: URL), _ project: Project, sdk: SDKInstallation) async throws -> Bool {
+        let command = unpackCommand(part, sdk: sdk, output: PS5Output(project)).display
+        guard PS5Output.executable(in: part.folder) != nil, part.source.kind != .folder,
+              let last = try await store.runs(for: project.id, limit: 1_000).first(where: { $0.kind == .ps5Files && $0.outcome == .succeeded && $0.command == command }),
+              let changed = try? part.source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+        return changed < last.startedAt
     }
 
     /// Compiles the generated code with the PS5 version of ReXGlue. The Linux build system is started for it and stopped again when it was not running.
@@ -275,8 +334,8 @@ extension Recompiler {
             guard output.hasGame, output.hasProgram else {
                 throw AppError(title: "The app folder is not complete", explanation: "\(output.app.path) needs the game's files and the PS5 program.", suggestion: "Do the first two steps.")
             }
-            // The package, its unpacked copy for the comparison, and the packer's own files exist at the same time.
-            try Self.requireSpace(3 * Self.size(output.app) + (1 << 30), at: output.root)
+            // The packer's own copy exists next to the growing package. It is gone before the package is unpacked for the comparison. Measured with 1 GB.
+            try Self.requireSpace(2 * Self.size(output.app) + (2 << 30), at: output.root)
             var tile: Data?
             if !output.hasIcon {
                 let game = GameSource(kind: .folder, url: output.game)

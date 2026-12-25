@@ -25,12 +25,14 @@
 
 #include <rex/app/title_app.h>
 #include <rex/chrono.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
 #include <rex/memory/virtual_memory.h>
 #include <rex/module.h>
 #include <rex/platform/exception_handler.h>
 #include <rex/platform/thread.h>
 #include <rex/string/text.h>
+#include <rex/xam/content_manager.h>
 
 #include GAME_INIT_HEADER
 
@@ -153,6 +155,7 @@ rex::IModule* Get(rex::CreateInterfaceFn create) {
 }
 
 std::atomic<int> exit_reason = -1;  // set when the program ends
+std::filesystem::path program_folder;  // holds the folder game, and disc2 and so on when the game has more discs
 
 class RecompiledApp : public rex::app::TitleApp {
  public:
@@ -169,9 +172,44 @@ class RecompiledApp : public rex::app::TitleApp {
     }
     modules.push_back(&ConsoleDriverModule());
   }
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    if (auto base = TitleApp::OnTitleLaunch(title); !base) return base;
+    AddContentOfDiscs(title);
+    return rex::Ok();
+  }
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
     exit_reason = static_cast<int>(reason);
     rex::app::RequestShutdown(0);
+  }
+
+ private:
+  static std::filesystem::path Child(const std::filesystem::path& folder, const char* wanted) {
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, error)) {
+      if (strcasecmp(entry.path().filename().c_str(), wanted) == 0) return entry.path();
+    }
+    return {};
+  }
+
+  /// Some discs hold extra content that the game would copy to the hard drive, which can be larger than the console's space for
+  /// saves. It is registered at its place on the disc instead, so that the game finds it installed.
+  void AddContentOfDiscs(rex::kernel::TitleRuntime& title) {
+    std::error_code error;
+    std::vector<std::filesystem::path> discs = {program_folder / "game"};
+    for (int disc = 1; disc <= 9; ++disc) discs.push_back(program_folder / ("disc" + std::to_string(disc)));
+    for (const auto& disc : discs) {
+      const auto shared = Child(Child(disc, "Content"), "0000000000000000");
+      if (shared.empty()) continue;
+      for (const auto& owner : std::filesystem::directory_iterator(shared, error)) {
+        const auto packages = owner.path() / "00000002";  // content for a game, not an update of the console
+        for (const auto& file : std::filesystem::directory_iterator(packages, error)) {
+          if (!file.is_regular_file(error)) continue;
+          const auto added = title.GetContentManager().InstallContent(file.path(), {.require_running_title = false, .extract = false});
+          if (added) Say("Content on the disc is used from there: %s", file.path().filename().c_str());
+          else Say("Content on the disc is left out: %s, %s", file.path().filename().c_str(), added.error().message.c_str());
+        }
+      }
+    }
   }
 };
 
@@ -205,6 +243,7 @@ std::filesystem::path FindProgramFolder(const char* argument) {
 
 /// Runs ReXGlue with the console's drivers until the program ends. more_words are settings such as --runtime.protect_zero=false.
 int RunReXGlue(const std::filesystem::path& folder, const char* log_level, const std::vector<std::string>& more_words = {}) {
+  program_folder = folder;
   setenv("REX_EXECUTABLE", (folder / "eboot.elf").c_str(), 1);
   setenv("HOME", DATA_FOLDER, 1);
   setenv("XDG_RUNTIME_DIR", DATA_FOLDER, 1);

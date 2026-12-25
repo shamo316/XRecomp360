@@ -25,8 +25,12 @@ final class PackageQueueModel {
 
     var isPaused: Bool { !isRunning && queue.waiting > 0 }
 
-    func add(_ urls: [URL]) {
-        queue.add(urls)
+    /// The games start with `start`, so that missing discs can be asked for first.
+    func add(_ discs: [GameDisc]) { queue.add(discs) }
+    func insert(_ disc: GameDisc, into id: UUID) -> Bool { queue.insert(disc, into: id) }
+
+    func retry(_ id: UUID) {
+        queue.retry(id)
         start()
     }
 

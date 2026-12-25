@@ -47,7 +47,7 @@ Played on one PS5 with system 13.60:
 
 The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows are now also repaired for all other games, which was only seen on a Mac so far.
 
-Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. Projects with several releases are refused for now.
+Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. No such game was played on a PS5 yet. Projects with several releases are refused for now.
 
 ## From a game to a Mac program
 

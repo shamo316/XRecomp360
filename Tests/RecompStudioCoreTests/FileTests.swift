@@ -82,6 +82,7 @@ import Testing
     }
 
     @Test(arguments: [
+        ("Tom Clancy's Splinter Cell - Blacklist (USA, Europe) (En,Fr,Es,Nl,Sv,No,Da) (Disc 1) (Campaign Part 1 & Multiplayer)", "Tom Clancy's Splinter Cell - Blacklist"),
         ("Silent Valley - Rainfall (USA, Europe) (En,Fr,De,Es,It,Pt)", "Silent Valley - Rainfall"), ("Star Garden 3 [!] (Disc 1)", "Star Garden 3"), ("Star_Garden_3", "Star Garden 3"),
         ("Garden, The - Part Two (Japan)", "The Garden - Part Two"), ("Rain® Valley™", "Rain Valley"), ("Dr. Rain's Valley", "Dr. Rain's Valley"), ("例のゲーム (Japan)", "例のゲーム"),
         ("Rain, Snow", "Rain, Snow"), ("(USA)", nil), ("", nil),

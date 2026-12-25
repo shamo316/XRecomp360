@@ -21,7 +21,9 @@ cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAK
   -DLD_LLD=ld.lld-20 -DLLVM_NM=llvm-nm-20 -DLLVM_OBJCOPY=llvm-objcopy-20
 ninja -C "$WORK/build" eboot
 rm -rf "$WORK/run" /tmp/recompforge; mkdir -p "$WORK/run"; cp "$WORK/build/eboot.elf" "$WORK/run/"
-if [ "$MAIN" ]; then ln -s "$FILES" "$WORK/run/game"; else mkdir "$WORK/run/game"; cp "$FILES"/* "$WORK/run/game/"; fi
+if [ "$MAIN" ]; then
+  ln -s "$FILES" "$WORK/run/game"; for disc in "$(dirname "$FILES")"/disc[1-9]; do [ ! -d "$disc" ] || ln -s "$disc" "$WORK/run/"; done
+else mkdir "$WORK/run/game"; cp "$FILES"/* "$WORK/run/game/"; fi
 # The software renderer of Mesa draws. There is no screen, so the picture is only checked and not shown.
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 clang-20 -shared -fPIC -O1 "$HERE/tests/retry_new_code.c" -o "$WORK/retry.so"

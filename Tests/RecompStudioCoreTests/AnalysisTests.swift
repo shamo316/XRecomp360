@@ -186,6 +186,8 @@ import Testing
     @Test func hintsBecomeAFunctionsTable() {
         let text = ProjectFiles.config([.init(address: 0x82002000, name: "Later", size: 0x40, reason: "line\n0x1 = {}"), .init(address: 0x82001000)])
         #expect(text.hasSuffix("[functions]\n0x82001000 = {}\n# line 0x1 = {}\n0x82002000 = { name = \"Later\", size = 0x40 }\n"))
+        #expect(ProjectFiles.config([], replacing: ["SwitchToFiber": 0x82003000, "CreateFiber": 0x82002000]).hasSuffix("[shim]\nCreateFiber = 0x82002000\nSwitchToFiber = 0x82003000\n"))
+        #expect(!ProjectFiles.config([]).contains("[shim]"))
     }
 
     @Test func releaseNames() throws {

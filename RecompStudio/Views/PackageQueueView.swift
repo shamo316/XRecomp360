@@ -42,6 +42,9 @@ struct PackageQueueView: View {
             icon(item.state).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name).lineLimit(1).truncationMode(.middle)
+                if item.discs[0].count > 1 {
+                    Text("Disc \(item.discs.map { String($0.number) }.joined(separator: ", ")) of \(item.discs[0].count)").font(.callout).foregroundStyle(.secondary)
+                }
                 Text(text(item.state)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(item.warnings.enumerated()), id: \.offset) { _, warning in
                     Text(warning).font(.callout).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -52,7 +55,7 @@ struct PackageQueueView: View {
             case .running: EmptyView()
             case .waiting: Button("Remove") { queue.remove(item.id) }.accessibilityLabel("Remove \(item.name)")
             case .done(let package): Button("Show in Finder") { model.showInFinder(package) }.accessibilityLabel("Show \(item.name) in Finder")
-            case .failed, .cancelled: Button("Try Again") { queue.add([item.url]) }.accessibilityLabel("Try \(item.name) again")
+            case .failed, .cancelled: Button("Try Again") { queue.retry(item.id) }.accessibilityLabel("Try \(item.name) again")
             }
         }
         .accessibilityElement(children: .contain)
