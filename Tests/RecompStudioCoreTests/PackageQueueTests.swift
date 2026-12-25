@@ -8,10 +8,13 @@ struct PackageQueueTests {
     @Test func takesOneGameAtATimeInOrder() {
         var queue = PackageQueue()
         queue.add([one, two])
+        #expect(queue.startNext() == nil, "Nothing runs before Start")
+        queue.start()
         let first = queue.startNext()
         #expect(first?.url == one)
         #expect(queue.startNext() == nil, "Only one game runs")
         queue.add([three])
+        queue.start()
         queue.finish(first!.id, .failed(AppError(title: "No", explanation: "", suggestion: "")), warnings: ["Look"])
         #expect(queue.items[0].warnings == ["Look"])
         let second = queue.startNext()
@@ -24,18 +27,59 @@ struct PackageQueueTests {
         var queue = PackageQueue()
         queue.add([one, two, one])
         #expect(queue.items.map(\.url) == [one, two])
+        queue.start()
         let first = queue.startNext()!
         queue.add([one])
         #expect(queue.items.count == 2, "It runs already")
         queue.finish(first.id, .cancelled)
         queue.add([one])
         #expect(queue.items.map(\.url) == [two, one], "It gets a new turn at the end")
-        #expect(queue.waiting == 2)
+        #expect(queue.waiting == 1 && queue.chosen == 1, "It needs a new Start")
+    }
+
+    @Test func gamesThatAreAddedLaterNeedTheirOwnStart() {
+        var queue = PackageQueue()
+        queue.add([one])
+        queue.start()
+        let first = queue.startNext()!
+        queue.add([two])
+        queue.finish(first.id, .done(URL(filePath: "/one.pkg")))
+        #expect(queue.startNext() == nil && queue.canStart)
+        queue.start()
+        #expect(queue.startNext()?.url == two)
+    }
+
+    @Test func aCancelHoldsTheWaitingGamesBackAndATryAgainStartsOnlyItsGame() {
+        var queue = PackageQueue()
+        queue.add([one, two])
+        queue.start()
+        let first = queue.startNext()!
+        queue.finish(first.id, .cancelled)
+        queue.holdBack()
+        #expect(queue.waiting == 0 && queue.chosen == 1)
+        queue.retry(first.id)
+        #expect(queue.startNext()?.url == one)
+        #expect(queue.items.map(\.url) == [two, one] && queue.chosen == 1)
+    }
+
+    @Test func keepsTheSwitchesOfAGame() {
+        var queue = PackageQueue()
+        queue.add([one, two])
+        #expect(queue.items[0].switches == .init(holdsAt30: false, showsPS5Buttons: true))
+        let switches = PackageQueue.Switches(holdsAt30: true, showsPS5Buttons: false)
+        queue.set(switches, for: queue.items[0].id)
+        queue.start()
+        let first = queue.startNext()!
+        #expect(first.switches == switches && queue.items[1].switches == .init())
+        queue.finish(first.id, .cancelled)
+        queue.retry(first.id)
+        #expect(queue.items[1].switches == switches)
     }
 
     @Test func removesWaitingAndFinishedGamesButNotTheRunningOne() {
         var queue = PackageQueue()
         queue.add([one, two, three])
+        queue.start()
         let first = queue.startNext()!
         queue.remove(first.id)
         queue.remove(queue.items[1].id)
@@ -81,8 +125,11 @@ struct GameDiscTests {
     @Test func aTryAgainKeepsTheAnswerAboutAMissingDisc() throws {
         var queue = PackageQueue()
         queue.add([disc(1, of: 2)])
-        #expect(!queue.items[0].goesWithoutDiscs)
+        #expect(!queue.items[0].goesWithoutDiscs && !queue.canStart)
+        queue.start()
+        #expect(queue.waiting == 0, "Start does not run a game with an open question about a disc")
         queue.goWithoutDiscs(queue.items[0].id)
+        queue.start()
         let started = queue.startNext(), item = try #require(started)
         #expect(item.goesWithoutDiscs)
         queue.finish(item.id, .cancelled)
@@ -95,9 +142,10 @@ struct GameDiscTests {
 
     @Test func aRunningGameTakesNoMoreDiscsAndATryAgainKeepsThemAll() {
         var queue = PackageQueue()
-        queue.add([disc(1), disc(2)])
+        queue.add([disc(1, of: 2), disc(2, of: 2)])
+        queue.start()
         let first = queue.startNext()!
-        queue.add([disc(2)])
+        queue.add([disc(2, of: 2)])
         #expect(queue.items.count == 1, "It runs already")
         queue.finish(first.id, .cancelled)
         queue.retry(first.id)

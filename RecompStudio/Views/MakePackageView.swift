@@ -31,29 +31,35 @@ struct AutomaticPackageView: View {
     private var recompiler: RecompilerModel { model.recompiler }
     private var state: RecompilerModel.Automatic? { recompiler.automatic.flatMap { $0.projectID == recompiler.project?.id ? $0 : nil } }
 
+    private var hasChosen: Bool { model.queue.queue.chosen > 0 }
+
     private var needsSetup: Bool { recompiler.needsPS5Setup || model.ps5.setup.isRunning }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Make a .pkg from Your Game").font(.largeTitle.weight(.semibold)).accessibilityIdentifier("ps5.auto.title")
-            Text(needsSetup ? "Set up the tools once on this Mac. After that, each game takes one button." : "Choose one or more games. The app does the rest.").font(.title3)
+            Text(needsSetup ? "Set up the tools once on this Mac. After that, choose games and press Start." : "Choose one or more games, look them over, and press Start.").font(.title3)
             Text("The package holds your game. It is for your own console, already opened for homebrew, and not for sharing. Sony has not signed it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if needsSetup { PS5SetupView(setup: model.ps5.setup) }
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Button(recompiler.isBusy ? "Add Games to the Queue…" : "Choose Games and Make .pkg…") { model.makePackagesFromGames() }
-                            .buttonStyle(.borderedProminent).accessibilityIdentifier("ps5.auto.choose")
-                        if let project = recompiler.project, recompiler.hasGame, project.origin == .created {
+                        // Only one button at a time is the next step.
+                        if hasChosen { chooseButton.buttonStyle(.bordered) } else { chooseButton.buttonStyle(.borderedProminent) }
+                        if model.isAskingForDiscs {
+                            ProgressView().controlSize(.small)
+                            Text("Looking at the games…").foregroundStyle(.secondary)
+                        } else if !hasChosen, let project = recompiler.project, recompiler.hasGame, project.origin == .created {
                             Button("Make .pkg from “\(project.displayName)”") { recompiler.makePackage() }.lineLimit(1).truncationMode(.middle).disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.active")
                         }
                     }
                     .disabled(needsSetup)
                     .controlSize(.large)
-                    Text("Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
+                    Text("Nothing is made before you press Start. Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
+                    // Chosen games have their own switches in the list.
+                    if !hasChosen, let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
                         VStack(alignment: .leading, spacing: 2) {
                             Toggle("Hold “\(project.displayName)” at 30 pictures a second", isOn: Binding(get: { recompiler.ps5State.holdsAt30 }, set: { recompiler.setHoldsAt30($0) }))
                                 .disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.hold30")
@@ -67,8 +73,7 @@ struct AutomaticPackageView: View {
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if let state { progress(state) }
-                    if recompiler.ps5State.package != nil, recompiler.ps5 != nil {
+                    if !hasChosen, recompiler.ps5State.package != nil, recompiler.ps5 != nil {
                         HStack {
                             Button("Repair from game.log…") { model.chooseGameLog() }.disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.log")
                             Text("If the game stopped on the PS5, its log can name a function that ReXGlue had missed. The log also shows signs of a game that may run too fast.").font(.callout).foregroundStyle(.secondary)
@@ -77,12 +82,27 @@ struct AutomaticPackageView: View {
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.queue.queue.items.count > 1 || model.queue.isPaused { PackageQueueView(queue: model.queue, canStart: !recompiler.isBusy && !needsSetup) }
+            if model.queue.queue.items.count > 1 || hasChosen {
+                PackageQueueView(queue: model.queue, canStart: !needsSetup && !model.isAskingForDiscs && !recompiler.isCancelling)
+            }
+            if let state {
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let name = recompiler.project?.displayName { Text(name).font(.headline).lineLimit(1).truncationMode(.middle) }
+                        progress(state)
+                    }
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
     }
 
+    private var chooseButton: some View {
+        Button(recompiler.isBusy || hasChosen ? "Add Games…" : "Choose Games…") { model.chooseGames() }
+            .disabled(model.isAskingForDiscs).accessibilityIdentifier("ps5.auto.choose")
+    }
+
     @ViewBuilder private func progress(_ state: RecompilerModel.Automatic) -> some View {
-        Divider()
         ForEach(AutomaticStep.allCases) { step in
             let done = state.package != nil || step.rawValue < state.step.rawValue, current = step == state.step && !done
             HStack {

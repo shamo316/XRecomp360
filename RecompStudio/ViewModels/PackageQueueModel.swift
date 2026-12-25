@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import RecompStudioCore
 
-/// Makes the packages of the chosen games one after another. A game that fails does not stop the ones after it. Cancel stops the game and pauses the rest.
+/// Makes the packages of the games one after another, after Start. A game that fails does not stop the ones after it. Cancel stops the game, and the rest needs a new Start.
 @MainActor @Observable
 final class PackageQueueModel {
     struct Result {
@@ -23,23 +23,31 @@ final class PackageQueueModel {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private(set) var isStopping = false
 
-    var isPaused: Bool { !isRunning && queue.waiting > 0 }
-
-    /// The games start with `start`, so that missing discs can be asked for first.
+    /// Nothing is made before `start`.
     func add(_ discs: [GameDisc]) { queue.add(discs) }
     func insert(_ disc: GameDisc, into id: UUID) -> Bool { queue.insert(disc, into: id) }
     func goWithoutDiscs(_ id: UUID) { queue.goWithoutDiscs(id) }
 
+    func set(_ switches: PackageQueue.Switches, for id: UUID) { queue.set(switches, for: id) }
+    func warn(_ id: UUID, _ warnings: [String]) { queue.warn(id, warnings) }
+
+    /// Only this game starts, the chosen ones still wait for Start.
     func retry(_ id: UUID) {
         queue.retry(id)
-        start()
+        runIfNeeded()
     }
 
     func remove(_ id: UUID) { queue.remove(id) }
     func removeFinished() { queue.removeFinished() }
     func rename(_ id: UUID, _ name: String) { queue.rename(id, name) }
 
+    /// The chosen games get their turn, after the ones that wait already.
     func start() {
+        queue.start()
+        runIfNeeded()
+    }
+
+    private func runIfNeeded() {
         guard !isRunning, queue.waiting > 0 else { return }
         isRunning = true
         isStopping = false
@@ -47,8 +55,6 @@ final class PackageQueueModel {
             let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making PS5 packages")
             defer { ProcessInfo.processInfo.endActivity(awake) }
             await run()
-            isHeld = false
-            isRunning = false
         }
     }
 
@@ -59,6 +65,11 @@ final class PackageQueueModel {
     }
 
     private func run() async {
+        defer {
+            queue.holdBack()
+            isHeld = false
+            isRunning = false
+        }
         while queue.waiting > 0 {
             while !isFree(), !isStopping {
                 isHeld = true

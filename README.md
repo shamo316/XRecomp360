@@ -21,7 +21,7 @@ From version 0.3.0 on, the app looks for a new version when it opens and shows a
 ## Make a .pkg
 
 1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal.
-2. Choose **Choose Games and Make .pkg…** and pick one or more games: disc images, packages or folders. The app does the rest, one game after another, and shows each step.
+2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The app does the rest, one game after another, and shows each step.
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
 4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
 

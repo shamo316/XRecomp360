@@ -55,7 +55,7 @@ final class AppModel {
         updates = UpdateModel(logger: environment.logger)
         updates.isFree = { [weak self] in
             guard let self else { return true }
-            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.waiting == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.waiting == 0 && self.queue.queue.chosen == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
         queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
         queue.isFree = { [weak self] in
@@ -281,32 +281,92 @@ final class AppModel {
 
     // MARK: PS5 package
 
-    /// Asks for games and does everything else, one game after another. More games can be added while it works.
-    func makePackagesFromGames() {
-        pick { await FilePicker.games() } then: { urls in
-            self.isAskingForDiscs = true
-            defer {
-                self.isAskingForDiscs = false
-                self.queue.start()
+    /// Asks for games and puts them into the list with what the app finds out about them. They are made after Start.
+    func chooseGames() {
+        guard !isAskingForDiscs else { return }
+        pick { await FilePicker.games() } then: { await self.add($0) }
+    }
+
+    func add(_ urls: [URL]) async {
+        isAskingForDiscs = true
+        defer { isAskingForDiscs = false }
+        let before = queue.queue.items
+        var discs: [GameDisc] = [], problems: [URL: String] = [:]
+        for url in urls {
+            do { discs.append(try await readDisc(at: url)) } catch {
+                discs.append(GameDisc(url: url))
+                let problem = AppError.wrap(error, title: "The game could not be read", suggestion: "")
+                problems[url] = "\(problem.title). \(problem.explanation)"
             }
-            var discs: [GameDisc] = []
-            for url in urls { discs.append(await self.disc(at: url)) }
-            self.queue.add(discs)
-            for item in self.queue.queue.items where item.state == .waiting && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
-                await self.askForDiscs(of: item.id)
-            }
+        }
+        queue.add(discs)
+        for item in queue.queue.items where item.state == .chosen && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
+            if let problem = problems[item.url] { queue.warn(item.id, [problem]) }
+            await complete(item.id, described: before.first { $0.id == item.id }?.url)
         }
     }
 
-    /// A game that cannot be read counts as one disc. Making its package then tells what is wrong with it.
-    private func disc(at url: URL) async -> GameDisc {
-        guard let source = try? GameSourceDetector.detect(url), let entrypoint = source.defaultEntrypoint, let sdk = await recompiler.installedSDK() else { return GameDisc(url: url) }
-        return (try? await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)) ?? GameDisc(url: url)
+    /// Asks again about a disc that a chosen game was to go without.
+    func addMissingDisc(to id: UUID) {
+        guard canStartCommand, !isAskingForDiscs, let url = queue.queue.items.first(where: { $0.id == id })?.url else { return }
+        isAskingForDiscs = true
+        Task {
+            await complete(id, described: url)
+            isAskingForDiscs = false
+        }
     }
 
-    /// Asks for the missing discs of a game that waits, so that the queue does not have to stop for it later.
+    /// Asks for the missing discs and fills in the name and switches. `described` is the first disc for which that was done before.
+    private func complete(_ id: UUID, described: URL?) async {
+        func first() -> URL? { queue.queue.items.first { $0.id == id }?.url }
+        let url = first()
+        if url != described { await describe(id) }
+        await askForDiscs(of: id)
+        // The game starts from its lowest disc, which can be the one that was added now.
+        if first() != url { await describe(id) }
+    }
+
+    /// The name and the switches of the project that the game has already, or the ones that a new project would get.
+    private func describe(_ id: UUID) async {
+        guard let url = queue.queue.items.first(where: { $0.id == id })?.url, let source = try? GameSourceDetector.detect(url) else { return }
+        if let known = await knownProject(for: source) {
+            queue.rename(id, known.displayName)
+            queue.set(Self.switches(of: known), for: id)
+        } else {
+            queue.rename(id, ProjectNaming.name(of: source, title: await title(of: source)))
+        }
+    }
+
+    private static func switches(of project: Project) -> PackageQueue.Switches {
+        let output = PS5Output(project)
+        return .init(holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons)
+    }
+
+    /// Makes a game of the list again, with the switches that its project has now.
+    func retry(_ id: UUID) {
+        guard let url = queue.queue.items.first(where: { $0.id == id })?.url else { return }
+        Task {
+            if let source = try? GameSourceDetector.detect(url), let known = await knownProject(for: source) { queue.set(Self.switches(of: known), for: id) }
+            queue.retry(id)
+        }
+    }
+
+    private func readDisc(at url: URL) async throws -> GameDisc {
+        let source = try GameSourceDetector.detect(url)
+        guard let entrypoint = source.defaultEntrypoint else { throw Self.noExecutable(url) }
+        guard let sdk = await recompiler.installedSDK() else {
+            throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue is not set up yet, and the app downloads it then.", suggestion: "")
+        }
+        return try await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)
+    }
+
+    private static func noExecutable(_ url: URL) -> AppError {
+        AppError(title: "The folder has no default.xex", explanation: "There is none at the top of \(url.path).", suggestion: "Choose the folder that holds it, or the disc image.")
+    }
+
+    /// Asks for the missing discs of a chosen game, so that the queue does not have to stop for it later.
     private func askForDiscs(of id: UUID) async {
-        guard let item = queue.queue.items.first(where: { $0.id == id }), item.state == .waiting, !item.missingDiscs.isEmpty else { return }
+        guard let item = queue.queue.items.first(where: { $0.id == id }), item.state == .chosen, !item.missingDiscs.isEmpty else { return }
         guard let discs = await completed(item.discs, name: item.name) else { return queue.remove(id) }
         for disc in discs { _ = queue.insert(disc, into: id) }
         if !GameDisc.missing(from: discs).isEmpty { queue.goWithoutDiscs(id) }
@@ -322,7 +382,7 @@ final class AppModel {
             case .choose:
                 problem = nil
                 guard let url = await FilePicker.gameSource(start: discs[0].url.deletingLastPathComponent()) else { continue }
-                let disc = await disc(at: url)
+                let disc = (try? await readDisc(at: url)) ?? GameDisc(url: url)
                 if !disc.isOfSameGame(as: discs[0]) {
                     problem = disc.game == nil ? "“\(url.lastPathComponent)” could not be read as a disc of a game." : "“\(url.lastPathComponent)” is not a disc of the same version of this game."
                 } else if discs.contains(where: { $0.number == disc.number }) {
@@ -346,12 +406,13 @@ final class AppModel {
     private func makePackage(_ item: PackageQueue.Item) async throws -> PackageQueueModel.Result {
         let url = item.url
         let source = try GameSourceDetector.detect(url)
-        guard let entrypoint = source.defaultEntrypoint else {
-            throw AppError(title: "The folder has no default.xex", explanation: "There is none at the top of \(url.path).", suggestion: "Choose the folder that holds it, or the disc image.")
-        }
+        guard let entrypoint = source.defaultEntrypoint else { throw Self.noExecutable(url) }
         let project = try await project(for: source, entrypoint: entrypoint)
         queue.rename(item.id, project.displayName)
-        try PS5Output(project).setDiscs(item.discs)
+        let output = PS5Output(project)
+        try output.setDiscs(item.discs)
+        if output.holdsAt30 != item.switches.holdsAt30 { try output.setHoldsAt30(item.switches.holdsAt30) }
+        if output.showsPS5Buttons != item.switches.showsPS5Buttons { try output.setShowsPS5Buttons(item.switches.showsPS5Buttons) }
         await analyzer.stop()
         try await activate(project)
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }
@@ -360,10 +421,15 @@ final class AppModel {
         return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings)
     }
 
-    private func project(for source: GameSource, entrypoint: String) async throws -> Project {
-        for summary in try await store.list() {
+    private func knownProject(for source: GameSource) async -> Project? {
+        for summary in (try? await store.list()) ?? [] {
             if let known = try? await store.load(summary.id), known.origin == .created, known.gameSource.map({ PathValidator.canonicalPath($0.url) }) == PathValidator.canonicalPath(source.url) { return known }
         }
+        return nil
+    }
+
+    private func project(for source: GameSource, entrypoint: String) async throws -> Project {
+        if let known = await knownProject(for: source) { return known }
         let name = ProjectNaming.name(of: source, title: await title(of: source))
         let suggested = ProjectNaming.suggestedRexName(for: name), rexName = ProjectNaming.isValidRexName(suggested) ? suggested : "game"
         var draft = ProjectDraft(folder: await store.suggestedFolder(for: rexName))

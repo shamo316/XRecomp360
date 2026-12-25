@@ -309,6 +309,13 @@ final class AcceptanceUITests: XCTestCase {
         section("makePackage")
         app.buttons["ps5.auto.choose"].click()
         choose(Self.executables.appending(path: "bad").path)
+        let start = app.buttons["queue.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 60), app.debugDescription)
+        XCTAssertTrue(app.buttons["ps5.auto.choose"].wait(for: \.isEnabled, toEqual: true, timeout: 60))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(start.isEnabled, "The game waits for Start")
+        snap("74-chosen")
+        start.click()
         let reason = app.staticTexts.containing(NSPredicate(format: "value CONTAINS 'The code calls places that hold no code'")).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 120), app.debugDescription)
         snap("75-ps5-automatic-stopped")
@@ -333,8 +340,11 @@ final class AcceptanceUITests: XCTestCase {
         XCTAssertTrue(question.waitForExistence(timeout: 60), app.debugDescription)
         app.buttons["Choose Disc 2…"].click()
         choose(Self.executables.appending(path: "disc2").path)
-        XCTAssertTrue(app.buttons["ps5.auto.active"].wait(for: \.isEnabled, toEqual: false, timeout: 20), "The game starts")
+        let start = app.buttons["queue.start"]
+        XCTAssertTrue(start.wait(for: \.isEnabled, toEqual: true, timeout: 20), app.debugDescription)
         XCTAssertFalse(question.exists)
+        start.click()
+        XCTAssertTrue(app.buttons["ps5.auto.active"].wait(for: \.isEnabled, toEqual: false, timeout: 20), "The game starts")
         snap("77-both-discs")
     }
 

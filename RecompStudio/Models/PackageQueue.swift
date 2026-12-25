@@ -3,9 +3,22 @@ import Foundation
 /// The games that are made into packages one after another. All builds share one Linux system, so there is never more than one at work.
 public struct PackageQueue: Sendable {
     public enum State: Sendable, Equatable {
+        /// Added, and nothing happens with it before the person presses Start.
+        case chosen
         case waiting, running, cancelled
         case done(URL)
         case failed(AppError)
+    }
+
+    /// What the person can decide about a game before its package is made.
+    public struct Switches: Sendable, Equatable {
+        public var holdsAt30: Bool
+        public var showsPS5Buttons: Bool
+
+        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true) {
+            self.holdsAt30 = holdsAt30
+            self.showsPS5Buttons = showsPS5Buttons
+        }
     }
 
     public struct Item: Sendable, Identifiable {
@@ -16,9 +29,11 @@ public struct PackageQueue: Sendable {
         public var missingDiscs: [Int] { GameDisc.missing(from: discs) }
         /// The person said that the package is made without the discs that are missing.
         public internal(set) var goesWithoutDiscs = false
+        public var isReady: Bool { goesWithoutDiscs || missingDiscs.isEmpty }
+        public internal(set) var switches = Switches()
         /// The name of the file until the app has read the game.
         public var name: String
-        public var state = State.waiting
+        public var state = State.chosen
         public var warnings: [String] = []
     }
 
@@ -26,10 +41,12 @@ public struct PackageQueue: Sendable {
 
     public init() {}
 
+    public var chosen: Int { items.count { $0.state == .chosen } }
+    public var canStart: Bool { items.contains { $0.state == .chosen && $0.isReady } }
     public var waiting: Int { items.count { $0.state == .waiting } }
     public var hasFinished: Bool { items.contains { Self.isFinished($0) } }
 
-    /// A game that already waits or runs is not added twice. One that has ended gets a new turn at the end. Discs of one game become one item.
+    /// A new game waits for `start`. One that is there already is not added twice. One that has ended goes to the end. Discs of one game become one item.
     public mutating func add(_ discs: [GameDisc]) {
         for disc in discs {
             let path = PathValidator.canonicalPath(disc.url)
@@ -37,7 +54,7 @@ public struct PackageQueue: Sendable {
                 guard Self.isFinished(items[old]) else { continue }
                 items.remove(at: old)
             }
-            if let game = items.first(where: { $0.state == .waiting && $0.discs[0].isOfSameGame(as: disc) }) {
+            if let game = items.first(where: { ($0.state == .chosen || $0.state == .waiting) && $0.discs[0].isOfSameGame(as: disc) }) {
                 insert(disc, into: game.id)
             } else {
                 items.append(Item(id: UUID(), discs: [disc], name: disc.url.lastPathComponent))
@@ -57,11 +74,27 @@ public struct PackageQueue: Sendable {
 
     public mutating func goWithoutDiscs(_ id: UUID) { change(id) { $0.goesWithoutDiscs = true } }
 
-    /// Gives a game that has ended a new turn at the end, with all its discs.
+    public mutating func set(_ switches: Switches, for id: UUID) { change(id) { $0.switches = switches } }
+    public mutating func warn(_ id: UUID, _ warnings: [String]) { change(id) { $0.warnings = warnings } }
+
+    /// Gives the chosen games their turn. One with a missing disc stays until somebody has said what to do about it.
+    public mutating func start() {
+        for index in items.indices where items[index].state == .chosen && items[index].isReady {
+            items[index].state = .waiting
+            items[index].warnings = []
+        }
+    }
+
+    /// Takes the turn of all games that wait. They need a new `start`.
+    public mutating func holdBack() {
+        for index in items.indices where items[index].state == .waiting { items[index].state = .chosen }
+    }
+
+    /// Gives a game that has ended a new turn at the end, with all its discs. It needs no `start`.
     public mutating func retry(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }), Self.isFinished(items[index]) else { return }
         let old = items.remove(at: index)
-        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, name: old.name))
+        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, switches: old.switches, name: old.name, state: .waiting))
     }
 
     /// Marks the first waiting game as running. There is none while another one runs.
@@ -84,7 +117,12 @@ public struct PackageQueue: Sendable {
     public mutating func remove(_ id: UUID) { items.removeAll { $0.id == id && $0.state != .running } }
     public mutating func removeFinished() { items.removeAll(where: Self.isFinished) }
 
-    private static func isFinished(_ item: Item) -> Bool { item.state != .waiting && item.state != .running }
+    private static func isFinished(_ item: Item) -> Bool {
+        switch item.state {
+        case .chosen, .waiting, .running: false
+        case .cancelled, .done, .failed: true
+        }
+    }
 
     private mutating func change(_ id: UUID, _ edit: (inout Item) -> Void) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }

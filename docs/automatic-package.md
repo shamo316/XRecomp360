@@ -1,6 +1,6 @@
-# From a game to a .pkg with one button
+# From a game to a .pkg
 
-The button is on the page **Make .pkg**, on which the app opens. The pages under **Step by Step** in the sidebar do the same work one step at a time. That group is closed when the app starts, and its arrow opens it.
+The buttons for this are on the page **Make .pkg**, on which the app opens. The pages under **Step by Step** in the sidebar do the same work one step at a time. That group is closed when the app starts, and its arrow opens it.
 
 `Services/ReXGlue/AutomaticPackager.swift` runs the same steps as the pages, one after the other. It never writes code that ReXGlue calls wrong, and it checks that each repair worked.
 
@@ -53,13 +53,20 @@ The app follows no links, and never removes a disc image, a package or a file it
 
 ## Several games
 
-**Choose Games and Make .pkg…** takes one or more games, and more can be added while the app works. It makes one package after another, because all builds share one Linux system.
+**Choose Games…** takes one or more games and puts them into a list. Nothing is made before **Start**. Up to version 0.4.3 the first package was started right away.
 
-- A game that fails stays in the list with the reason, and the next one starts. **Try Again** puts it at the end.
-- **Cancel** stops the present game and pauses the queue. **Continue** goes on with the games that wait.
+- The list shows the name, files and discs of each game, and the switches for PS5 buttons and 30 pictures a second. A game that has a project already comes with the name and switches of that project. The switches are saved in the project when the game's turn comes.
+- When a disc is missing, the app asks for it as soon as the game is added. Start leaves out a game for which that question has no answer. A disc that was left out can still be added in the list.
+- Before ReXGlue is set up, the app cannot read a game. The list says so, and a missing disc is then asked for after Start, before any code is made.
+- Games can be added while the app works. They wait for **Start** too, and are then made after the ones that wait already.
+
+The app makes one package after another, because all builds share one Linux system.
+
+- A game that fails stays in the list with the reason, and the next one starts. **Try Again** puts it at the end and needs no Start.
+- **Cancel** stops the present game. The games that wait stay in the list, where they can be changed again, and go on after a new **Start**.
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
-- An update of the app waits until no game is waiting.
+- An update of the app waits until no game is waiting or in the list for Start.
 - The list is not kept when the app quits. Finished packages and what was compiled are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
