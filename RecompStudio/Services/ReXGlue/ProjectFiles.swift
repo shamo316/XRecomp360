@@ -36,11 +36,13 @@ enum ProjectFiles {
                 return .init(name: release.name, gameRoot: paths.root, entrypoint: paths.file, include: configPath(release, module, several: true))
             })
         } else if let release = releases.first {
+            let tables = release.modules.count > 1 ? FunctionTables.places(for: release.modules) : [:]
+            if release.modules.count > 1 || old.contains("function_table_base"), let main = release.modules.first { text = try RexManifestEditor.settingTable(in: text, tables[main.id]) }
             for module in release.modules {
                 let include = hints[module.id]?.isEmpty == false || FileManager.default.fileExists(atPath: project.rexFolder.appending(path: configPath(release, module, several: false)).path)
                     ? configPath(release, module, several: false) : nil
                 if let guest = module.guestPath, let path = module.filePath, let source = release.source {
-                    text = try RexManifestEditor.settingModule(in: text, name: module.name, guestPath: guest, file: gamePaths(source, path).file, include: include)
+                    text = try RexManifestEditor.settingModule(in: text, name: module.name, guestPath: guest, file: gamePaths(source, path).file, include: include, table: tables[module.id])
                 } else if let include {
                     text = try RexManifestEditor.settingInclude(in: text, include)
                 }

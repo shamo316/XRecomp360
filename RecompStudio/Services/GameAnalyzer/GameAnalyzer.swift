@@ -63,10 +63,42 @@ public actor GameAnalyzer {
         guard info.isDLL else {
             throw AppError(title: "This is not a DLL module", explanation: "\(file.path) is a program of its own.", suggestion: "Create another project for it.")
         }
+        try await add(file, info, to: project)
+    }
+
+    /// The program files of the game besides its main executable.
+    public struct OtherPrograms: Sendable, Equatable {
+        /// Programs of their own, such as one for multiplayer.
+        public var programs: [String] = []
+        public var unreadable: [String] = []
+    }
+
+    /// Adds every DLL of the game, because a game can load one by a name that nothing else shows. It says which other program files there are.
+    public func addAllModules(to project: Project, sdk: SDKInstallation) async throws -> OtherPrograms {
+        try requireOwnFiles(project)
+        var result = OtherPrograms()
+        guard let source = project.gameSource else { return result }
+        // The folder $SystemUpdate belongs to the console, not to the game.
+        for file in try await otherExecutables(project, sdk: sdk).filter({ !$0.path.hasPrefix("$") }).sorted(by: { $0.path < $1.path }) {
+            try Task.checkCancellation()
+            let info: ExecutableInfo
+            do { info = try await reader.read(file.path, in: source, sdk: sdk) } catch is CancellationError { throw CancellationError() } catch {
+                result.unreadable.append(file.path)
+                continue
+            }
+            if info.isDLL { try await add(file, info, to: project) } else { result.programs.append(file.path) }
+        }
+        return result
+    }
+
+    private func add(_ file: ExecutableFile, _ info: ExecutableInfo, to project: Project) async throws {
         let base = ((file.path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
         var name = String(base.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
         if name.first?.isLetter != true { name = "module_" + name }
         if name == "default" { name = "default_dll" }
+        // Two folders of the game can hold files of the same name.
+        let taken = Set(try await store.releases(for: project.id).flatMap(\.modules).map { $0.name.lowercased() })
+        if taken.contains(name) { name = (2...).lazy.map { "\(name)_\($0)" }.first { !taken.contains($0) } ?? name }
         try await store.addModule(name, guestPath: "game:\\" + file.path.replacingOccurrences(of: "/", with: "\\"), filePath: file.path, for: project.id)
         if let module = try await store.releases(for: project.id).first?.modules.first(where: { $0.filePath == file.path }) { try await store.saveInfo(info, module: module.id, for: project.id) }
     }

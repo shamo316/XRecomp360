@@ -97,7 +97,7 @@ import Testing
     }
 
     /// `build` runs before the program is written.
-    private func kit(build: String = "", busy: Bool = false) throws -> PS5Kit {
+    func kit(build: String = "", busy: Bool = false) throws -> PS5Kit {
         try script("tools/start.sh", "echo \"start $1\" >> \"$(dirname \"$0\")/calls\"")
         try script("tools/vm.sh", "f=\"$(dirname \"$0\")/busy\"; [ ! -f \"$f\" ] || { echo 123; rm \"$f\"; }")
         try script("tools/lima/bin/limactl", busy ? "echo Running" : "echo Stopped")

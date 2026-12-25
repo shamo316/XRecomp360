@@ -47,7 +47,7 @@ Played on one PS5 with system 13.60:
 
 The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows are now also repaired for all other games, which was only seen on a Mac so far.
 
-Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`: games that need DLL files, and projects with several releases, are refused for now.
+Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. Projects with several releases are refused for now.
 
 ## From a game to a Mac program
 
@@ -78,7 +78,7 @@ Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompi
 | Section | Phase |
 |---|---|
 | Runtime: starting a built game from the app | Later |
-| PS5 programs from several releases or DLL modules | Later |
+| PS5 programs from several releases | Later |
 
 Runtime is in the sidebar, marked "Later", and has no controls. Details are in [docs/roadmap.md](docs/roadmap.md).
 

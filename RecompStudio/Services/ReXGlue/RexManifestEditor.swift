@@ -96,17 +96,39 @@ public enum RexManifestEditor {
     }
 
     /// Adds a DLL module, or updates the one with the same guest path.
-    static func settingModule(in text: String, name: String, guestPath: String, file: String, include: String?) throws -> String {
+    static func settingModule(in text: String, name: String, guestPath: String, file: String, include: String?, table: UInt32? = nil) throws -> String {
         var parts = try parts(text)
         if let index = parts.firstIndex(where: { $0.header == "[[modules]]" && $0.value("guest_path") == quoted(guestPath) }) {
             if let line = parts[index].lines.firstIndex(where: { $0.hasPrefix("file_path") }) { parts[index].lines[line] = "file_path = \(quoted(file))" }
             if let include { parts[index].lines = try including(include, in: parts[index]) }
+            parts[index].lines = placing(table, in: parts[index])
             return join(parts)
         }
         parts.append(Part(header: "[[modules]]", lines: [
             "", "[[modules]]", "file_path = \(quoted(file))", "guest_path = \(quoted(guestPath))", "out_directory_path = \(quoted("generated/\(name)"))", "includes = [\(include.map(quoted) ?? "")]",
         ]))
+        parts[parts.count - 1].lines = placing(table, in: parts[parts.count - 1])
         return join(parts)
+    }
+
+    /// Sets the place of the function table of the main executable. `nil` leaves it to ReXGlue.
+    static func settingTable(in text: String, _ table: UInt32?) throws -> String {
+        var parts = try parts(text)
+        guard let index = parts.firstIndex(where: { $0.header == "[entrypoint]" }) else { throw unusual("It has no [entrypoint] table.") }
+        let lines = placing(table, in: parts[index])
+        if lines == parts[index].lines { return text }
+        parts[index].lines = lines
+        return join(parts)
+    }
+
+    /// A place that somebody else wrote stays.
+    private static func placing(_ table: UInt32?, in part: Part) -> [String] {
+        let mark = "  # placed by XRecomp360"
+        var lines = part.lines.filter { !($0.hasPrefix("function_table_base") && $0.hasSuffix(mark)) }
+        if let table, part.value("function_table_base").map({ $0.hasSuffix("# placed by XRecomp360") }) ?? true {
+            lines.insert("function_table_base = \(table.hexAddress)\(mark)", at: (lines.lastIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? 0) + 1)
+        }
+        return lines
     }
 
     /// Takes out DLL modules that are not in the project any more.

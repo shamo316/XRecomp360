@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Links ReXGlue 0.15.0 with the PS5 changes and one recompiled executable into one program. ../build.sh calls it.
+# Links ReXGlue 0.15.0 with the PS5 changes, one recompiled executable and its DLL files into one program. ../build.sh calls it.
 # The way the modules are linked was tried on Linux first: tools/static-prototype of PS5 RecompForge.
 cmake_minimum_required(VERSION 3.25)
 project(recompforge_rex LANGUAGES C CXX)
@@ -10,6 +10,9 @@ set(GAME_NAME "" CACHE STRING "ReXGlue project name")
 set(BUILD_ID "" CACHE STRING "Printed by the program")
 set(MAIN main.cpp CACHE STRING "main.cpp for the test, game_main.cpp for a game")
 set(HOOKS "" CACHE STRING "More source files of the game's project")
+set(LD_LLD ld.lld CACHE STRING "ld.lld, llvm-nm and llvm-objcopy join the objects of a DLL")
+set(LLVM_NM llvm-nm CACHE STRING "")
+set(LLVM_OBJCOPY llvm-objcopy CACHE STRING "")
 
 set(REXGLUE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "" FORCE)
@@ -90,6 +93,55 @@ target_compile_definitions(eboot PRIVATE GAME_INIT_HEADER="${GAME_NAME}_init.h" 
                            BUILD_ID="${BUILD_ID}" REXGLUE_BUILD_CONFIG="$<CONFIG>")
 rexglue_apply_target_settings(eboot)
 rexglue_link_host_allocator(eboot)
+
+# Codegen lists the game's DLL files in dll_targets.cmake, as libraries of their own. Here each becomes one object of the program.
+# linked_modules.cpp tells ../rexglue-0.15.0-linked-modules.patch where their code is.
+set(dll_names "")
+if(EXISTS "${GENERATED_DIR}/dll_targets.cmake")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GENERATED_DIR}/dll_targets.cmake")
+  file(READ "${GENERATED_DIR}/dll_targets.cmake" text)
+  string(REGEX MATCHALL "add_library\\([^ ]+ SHARED" dll_names "${text}")
+  list(TRANSFORM dll_names REPLACE "^add_library\\(([^ ]+) SHARED$" "\\1")
+  string(REGEX MATCHALL "\n *include\\([^)]+/sources.cmake\\)" dll_folders "${text}")
+  list(TRANSFORM dll_folders REPLACE "^\n *include\\((.+)/sources.cmake\\)$" "\\1")
+  list(LENGTH dll_names count)
+  list(LENGTH dll_folders folder_count)
+  if(NOT count EQUAL folder_count)
+    message(FATAL_ERROR "${GENERATED_DIR}/dll_targets.cmake is not in the form of ReXGlue 0.15.0")
+  endif()
+endif()
+if(dll_names)
+  set(declarations "")
+  set(entries "")
+  foreach(name folder IN ZIP_LISTS dll_names dll_folders)
+    set(folder "${GENERATED_DIR}/../../${folder}")
+    string(MAKE_C_IDENTIFIER "${name}" id)
+    include("${folder}/sources.cmake")
+    add_library(dll_${id} OBJECT ${GENERATED_SOURCES})
+    target_include_directories(dll_${id} PRIVATE "${REXSDK_DIR}/src" "${folder}")
+    target_compile_definitions(dll_${id} PRIVATE ReXRegisterModule=ReXRegisterModule_${id} ReXGetModuleImage=ReXGetModuleImage_${id})
+    rexglue_apply_target_settings(dll_${id})
+    target_link_libraries(dll_${id} PRIVATE rexbase rexppc rexkernel)
+    add_custom_command(OUTPUT dll_${id}.o
+      COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/hide-names.sh" "${LD_LLD}" "${LLVM_NM}" "${LLVM_OBJCOPY}" "${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o"
+              ReXRegisterModule_${id},ReXGetModuleImage_${id} "$<TARGET_OBJECTS:dll_${id}>"
+      DEPENDS "$<TARGET_OBJECTS:dll_${id}>" hide-names.sh COMMAND_EXPAND_LISTS VERBATIM)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o" PROPERTIES EXTERNAL_OBJECT ON GENERATED ON)
+    target_sources(eboot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o")
+    string(APPEND declarations "extern \"C\" void ReXRegisterModule_${id}(rex::kernel::IFunctionRegistrar*);\nextern \"C\" const rex::ppc::PPCImage* ReXGetModuleImage_${id}();\n")
+    string(APPEND entries "    {\"${name}\", ReXRegisterModule_${id}, ReXGetModuleImage_${id}},\n")
+  endforeach()
+  file(CONFIGURE OUTPUT linked_modules.cpp @ONLY CONTENT [=[
+#include <rex/kernel/linked_module.h>
+@declarations@
+static constexpr rex::kernel::LinkedModule kModules[] = {
+@entries@    {nullptr, nullptr, nullptr},
+};
+[[maybe_unused]] static const bool kSet = (rex::kernel::linked_modules = kModules, true);
+]=])
+  target_sources(eboot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/linked_modules.cpp")
+endif()
+
 # Export tables register themselves from static constructors, so every library is linked whole.
 set(whole rexbase rexppc rexapp ${module_targets})
 set(whole_files "")

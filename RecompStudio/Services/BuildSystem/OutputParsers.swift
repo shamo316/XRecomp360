@@ -27,6 +27,9 @@ public struct ReXGlueOutputParser: OutputParser {
     private var inErrorReport = false
     private var category: String?
     private var previousLine = ""
+    /// The executable that ReXGlue works on. Errors name it only when it is not the main one. That one can be missing here when it is up to date.
+    private var binary: String?
+    private var firstBinary: String?
 
     public init(sdkVersion: String) {
         isKnown = Self.knows(version: sdkVersion)
@@ -43,6 +46,8 @@ public struct ReXGlueOutputParser: OutputParser {
 
         if let match = text.wholeMatch(of: /\ \ phase  (.+): (.+)/) {
             activity = RunActivity("\(match.1): \(match.2)")
+            binary = String(match.1)
+            firstBinary = firstBinary ?? binary
         } else if let match = text.wholeMatch(of: /\ \ start  (.+)/) {
             activity = RunActivity(String(match.1))
         } else if text.hasPrefix("Codegen summary: ") {
@@ -58,7 +63,7 @@ public struct ReXGlueOutputParser: OutputParser {
         } else if inErrorReport, let match = text.wholeMatch(of: /(\w+) \(\d+\):/) {
             category = String(match.1)
         } else if inErrorReport, let match = text.wholeMatch(of: /\ \ (0x[0-9A-F]{8})(?: from (0x[0-9A-F]{8}))?: (.+)/) {
-            diagnostics.append(Diagnostic(.error, String(match.3), address: String(match.1), callSite: match.2.map(String.init), category: category))
+            diagnostics.append(Diagnostic(.error, String(match.3), file: binary == image?.name ?? firstBinary ? nil : binary, address: String(match.1), callSite: match.2.map(String.init), category: category))
         } else if let match = text.wholeMatch(of: /\ \ (Title ID|Media ID|Version): +(\S+)/) {
             readIdentity(String(match.1), String(match.2))
         }

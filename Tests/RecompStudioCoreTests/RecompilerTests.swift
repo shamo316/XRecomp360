@@ -206,14 +206,14 @@ enum TestImages {
     private static func little(_ value: Int, _ size: Int) -> [UInt8] { (0..<size).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
 
     /// The same layout as `tests/gdfx_image.h` in the SDK: one folder, and entries that form a list to the right.
-    static func disc(_ files: KeyValuePairs<String, Data>) -> Data {
+    static func disc(_ files: some Collection<(key: String, value: Data)>) -> Data {
         let sector = 0x800, volume = 32, root = 33
         var image = Data(count: (root + 1) * sector)
         func put(_ bytes: [UInt8], _ offset: Int) { image.replaceSubrange(offset..<offset + bytes.count, with: bytes) }
         put(Array("MICROSOFT*XBOX*MEDIA".utf8), volume * sector)
         put(little(root, 4) + little(sector, 4), volume * sector + 20)
         var entry = 0
-        for (index, (name, content)) in files.enumerated() {
+        for (index, (name, content)) in files.sorted(by: { $0.key.lowercased() < $1.key.lowercased() }).enumerated() {
             let next = (entry + 14 + name.utf8.count + 3) & ~3
             let start = image.count / sector
             put(little(0, 2) + little(index + 1 < files.count ? next / 4 : 0, 2) + little(start, 4) + little(content.count, 4) + [0x80, UInt8(name.utf8.count)] + Array(name.utf8), root * sector + entry)

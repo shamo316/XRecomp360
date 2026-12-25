@@ -153,7 +153,7 @@ extension Recompiler {
         try await exclusive(project) {
             try requireWritable(project)
             try requireGame(project)
-            try await requireOneExecutable(project)
+            try await requireOneRelease(project)
             try await requireUnchangedSource(project)
             guard let source = project.gameSource else { throw CancellationError() }
             let output = PS5Output(project), files = FileManager.default
@@ -203,7 +203,7 @@ extension Recompiler {
     public func buildForPS5(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> ToolRun {
         try await exclusive(project) {
             try requireWritable(project)
-            try await requireOneExecutable(project)
+            try await requireOneRelease(project)
             try kit.require([kit.buildScript, kit.startScript, kit.toolchain.appending(path: "vm.sh")])
             guard sdk.version == "0.15.0" else {
                 throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version), and its code does not fit the PS5 changes.", suggestion: "Use ReXGlue 0.15.0 in this project and generate the code again.")
@@ -292,14 +292,13 @@ extension Recompiler {
         }
     }
 
-    /// The PS5 program holds one executable. A game that loads more of its code from DLL modules would stop there.
-    func requireOneExecutable(_ project: Project) async throws {
+    /// The PS5 program holds one release of a game, with its DLL files. It starts default.xex.
+    func requireOneRelease(_ project: Project) async throws {
         guard project.entrypointPath?.lowercased() == "default.xex" else {
             throw AppError(title: "The PS5 version starts default.xex", explanation: "The executable of this project is \(project.entrypointPath ?? "not chosen").", suggestion: "Choose the folder, package or image with default.xex at its top on the Dashboard.")
         }
-        let releases = try await store.releases(for: project.id)
-        guard releases.count < 2, releases.flatMap(\.modules).allSatisfy({ !$0.isDLL }) else {
-            throw AppError(title: "The PS5 version holds one executable for now", explanation: "This project has several releases or DLL modules, and the PS5 build cannot join them yet.", suggestion: "Make a project with one release and no DLL modules, if the game runs that way.")
+        guard try await store.releases(for: project.id).count < 2 else {
+            throw AppError(title: "The PS5 version holds one release", explanation: "This project has several releases, and the PS5 build cannot join them.", suggestion: "Make a project for one release.")
         }
     }
 

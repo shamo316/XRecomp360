@@ -130,6 +130,7 @@ public struct Diagnostic: Sendable, Equatable {
 
     public var severity: Severity
     public var message: String
+    /// A source file, or for a codegen error the DLL that it is in.
     public var file: String?
     public var line: Int?
     /// The missing address and the address that refers to it, for a codegen error.
@@ -149,9 +150,9 @@ public struct Diagnostic: Sendable, Equatable {
     }
 
     public var location: String? {
-        if let file { return line.map { "\(file):\($0)" } ?? file }
-        if let address { return callSite.map { "\(address), called from \($0)" } ?? address }
-        return nil
+        let place = address.map { address in callSite.map { "\(address), called from \($0)" } ?? address }
+        if let file { return line.map { "\(file):\($0)" } ?? place.map { "\(file), \($0)" } ?? file }
+        return place
     }
 }
 

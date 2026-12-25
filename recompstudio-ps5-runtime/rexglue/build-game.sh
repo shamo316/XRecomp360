@@ -13,8 +13,8 @@ VM=${PS5_CHECK:-../../ThirdParty/ps5-check}; VM=$(cd "$VM" && pwd); N=ps5-game-$
 finish() { code=$?; trap - EXIT; [ $code = 0 ] || "$VM/vm.sh" pkill -f '[/]root/ps5-?game' < /dev/null || true; rm -rf "$T"; exit $code; }
 mkdir "$T"; trap finish EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; mkdir "$T/rexglue" "$T/project" "$T/project/generated"
 cp -R ../selftest ../graphics "$T/"; rm -rf "$T/graphics/out"
-cp -R app src tests tools build.sh rexglue-0.15.0.patch "$T/rexglue/"
-cp -Rp "$PROJECT/generated/default" "$T/project/generated/"; [ ! -d "$PROJECT/src" ] || cp -Rp "$PROJECT/src" "$T/project/"
+cp -R app src tests tools build.sh rexglue-0.15.0*.patch "$T/rexglue/"
+for folder in "$PROJECT"/generated/*/; do [ ! -f "$folder/sources.cmake" ] || cp -Rp "${folder%/}" "$T/project/generated/"; done; [ ! -d "$PROJECT/src" ] || cp -Rp "$PROJECT/src" "$T/project/"
 # All games share the build folder, so that ReXGlue is compiled once. Dates only tell what changed within one project.
 echo "$PROJECT" > "$T/project/path"
 "$VM/vm.sh" x64 sh -c "rm -rf /root/ps5-game; cp -Rp /shared/$N /root/ps5-game; mkdir -p /root/ps5game /root/ps5gamelinux

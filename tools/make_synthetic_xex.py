@@ -3,7 +3,7 @@
 # moved (the same functions at other addresses, as in another release), dll (a module with one export).
 import hashlib,struct,sys
 mode=sys.argv[2]
-BASE=0x83000000 if mode=='dll' else 0x82000000; CODE=0x1000; PD=0x2000
+BASE=0x83000000 if mode in ('dll','dllbad') else 0x82000000; CODE=0x1000; PD=0x2000
 def bl(i,t): return 0x48000001|(((t-i)*4)&0x03fffffc)
 BLR=0x4E800020; NOP=0x60000000; LI=0x38600000
 w=[NOP,NOP,BLR,0] if mode=='moved' else []
@@ -15,7 +15,7 @@ thunk=len(w); w+=[(1<<24)|3,LI,0x7D6903A6,0x4E800420]  # DbgPrint, ordinal 3
 w+=[0]
 f2=len(w); w+=[LI|7,BLR]          # only reachable by pointer
 w[start+1]=bl(start+1,start+5); w[start+2]=bl(start+2,thunk)
-if mode=='bad': w[0]=bl(0,0x180)   # call into empty space
+if mode in ('bad','dllbad'): w[0]=bl(0,0x180)   # call into empty space
 img=bytearray(0x10000)
 def p32(o,v): struct.pack_into('>I',img,o,v&0xffffffff)
 struct.pack_into('<HH',img,0,0x5A4D,0x90); struct.pack_into('<I',img,0x3c,0x80)
@@ -32,14 +32,14 @@ imp=bytearray(struct.pack('>III',0,len(name),1)+name); st=len(imp); imp+=bytes(0
 struct.pack_into('>I',imp,st,0x2c); struct.pack_into('>HH',imp,st+0x24,0,1); struct.pack_into('>I',imp,0,len(imp))
 ex=bytearray(0x18); struct.pack_into('>I',ex,0,0x11223344); struct.pack_into('>I',ex,4,0x00000003); struct.pack_into('>I',ex,0xC,0x4D5307E6)
 ents=[(0x3FF,struct.pack('>IHH',8,0,0)),(0x10100,BASE+CODE+4*start),(0x40006,bytes(ex)),(0x103FF,bytes(imp))]
-h=bytearray(0x18+8*len(ents)); h[0:4]=b'XEX2'; struct.pack_into('>I',h,4,8 if mode=='dll' else 1); struct.pack_into('>I',h,0x14,len(ents))
+h=bytearray(0x18+8*len(ents)); h[0:4]=b'XEX2'; struct.pack_into('>I',h,4,8 if mode in ('dll','dllbad') else 1); struct.pack_into('>I',h,0x14,len(ents))
 for i,(k,v) in enumerate(ents):
     struct.pack_into('>I',h,0x18+8*i,k)
     if isinstance(v,int): struct.pack_into('>I',h,0x1c+8*i,v)
     else: struct.pack_into('>I',h,0x1c+8*i,len(h)); h+=v
 so=len(h); struct.pack_into('>I',h,0x10,so); h+=bytes(0x19c)
 struct.pack_into('>I',h,so+4,0x10000); struct.pack_into('>I',h,so+0x110,BASE); h[so+0x114:so+0x128]=hashlib.sha1(img).digest()  # stands in for the section digest
-if mode=='dll':
+if mode in ('dll','dllbad'):
     # An export table with ordinal 1.
     for i,v in enumerate([0x48000000]+[0]*7+[BASE>>16,1,1,CODE+4*5]): p32(0x3000+4*i,v)
     struct.pack_into('>I',h,so+0x160,BASE+0x3000)

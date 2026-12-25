@@ -38,6 +38,7 @@ If the screen stays black, press the PS button and close the app. The time limit
 | Path | Use |
 |---|---|
 | `rexglue/rexglue-0.15.0.patch` | Changes to ReXGlue's own files (BSD-3-Clause) |
+| `rexglue/rexglue-0.15.0-linked-modules.patch` | Links the DLL files of a game into the program and loads those that the main executable needs |
 | `rexglue/src/` | New files for its `src/base` |
 | `rexglue/app/` | The program, its build file and the linker script |
 | `rexglue/build-on-mac.sh` | Builds the app into `rexglue/out/PPSA99872`. Run `graphics/build-on-mac.sh` first, which makes the driver. With `test` it runs the program on Linux instead |

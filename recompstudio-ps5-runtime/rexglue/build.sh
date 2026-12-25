@@ -13,14 +13,15 @@ mkdir -p "$WORK"
 # The source is copied, so the original stays as it is. Only changed files are replaced, which keeps later builds short.
 rm -rf "$WORK/new"; mkdir "$WORK/new"
 (cd "$SOURCE" && tar cf - --exclude=./out --exclude=./.git .) | tar xf - -C "$WORK/new"
-patch -s -p1 -d "$WORK/new" < "$HERE/rexglue-0.15.0.patch"
+for change in "$HERE"/rexglue-0.15.0*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
 cp "$HERE"/src/* "$WORK/new/src/base/"
 python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
-ID=$(cat "$HERE/rexglue-0.15.0.patch" "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
+ID=$(cat "$HERE"/rexglue-0.15.0*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
 # The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLS/toolchain/prospero.cmake" -DCMAKE_C_FLAGS="-march=znver2" -DCMAKE_CXX_FLAGS="-march=znver2 -fexperimental-library -faligned-new=16" \
-  -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" $CMAKE_EXTRA
+  -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
+  -DLD_LLD="$TOOLS/bin/ld.lld" -DLLVM_NM="$TOOLS/bin/llvm-nm" -DLLVM_OBJCOPY="$TOOLS/bin/llvm-objcopy" $CMAKE_EXTRA
 ninja -C "$WORK/build" $NINJA_EXTRA eboot
 LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash
 mkdir -p "$WORK/symbols"; rm -f "$WORK"/symbols/*.elf

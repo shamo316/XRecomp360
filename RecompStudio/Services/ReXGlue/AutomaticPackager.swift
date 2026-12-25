@@ -68,7 +68,7 @@ public struct AutomaticPackager: Sendable {
         onEvent(.step(.read))
         var project = try await store.load(id)
         try analyzer.requireOwnFiles(project)
-        try await recompiler.requireOneExecutable(project)
+        try await recompiler.requireOneRelease(project)
         try kit.requireAll()
         guard sdk.version == "0.15.0" else {
             throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version).", suggestion: "Set up ReXGlue 0.15.0 on the Recompiler page.")
@@ -85,11 +85,11 @@ public struct AutomaticPackager: Sendable {
         guard let module = try await store.releases(for: id).first?.modules.first, let info = module.info else {
             throw AppError(title: "The game could not be read", explanation: "There is no record of its executable.", suggestion: "Choose Analyze on the Game Analyzer page.")
         }
-        try await lookForModules(project, info, sdk: sdk, note: note)
+        let modules = try await addModules(project, sdk: sdk, note: note)
         if usesKnownFixes { try await applyKnownFixes(project, module, info, sdk: sdk, note: note) }
 
         onEvent(.step(.generate))
-        try await generate(project, module, info, sdk: sdk, onEvent: forward, note: note)
+        try await generate(project, modules, sdk: sdk, onEvent: forward, note: note)
 
         onEvent(.step(.unpack))
         if !isUnpacked { try await finish(recompiler.unpackForPS5(project, sdk: sdk, onEvent: forward), id) }
@@ -109,17 +109,46 @@ public struct AutomaticPackager: Sendable {
 
     private typealias Note = (AutomaticNote.Kind, String) async throws -> Void
 
-    private func lookForModules(_ project: Project, _ info: ExecutableInfo, sdk: SDKInstallation, note: Note) async throws {
-        let needed = info.imports.filter { !$0.isKernel }.map(\.library)
-        guard needed.isEmpty else {
-            throw AppError(title: "This game needs its DLL files", explanation: "Its program uses code from \(Self.list(needed)). The PS5 version can hold default.xex only for now.", suggestion: "There is no way around this yet. Try another game.")
+    /// Adds the DLL files of the game to the project. They are on its disc, so nobody has to look for them. Returns all executables, the main one first.
+    private func addModules(_ project: Project, sdk: SDKInstallation, note: Note) async throws -> [GameModule] {
+        let before = try await store.releases(for: project.id).first?.modules.count ?? 0
+        let others = try await analyzer.addAllModules(to: project, sdk: sdk)
+        let modules = try await store.releases(for: project.id).first?.modules ?? []
+        if modules.count > before { try await note(.fixed, "Added \(Self.count(modules.count - before, "DLL file")) of the game: \(Self.list(modules.dropFirst(before).compactMap(\.filePath))).") }
+        if let twins = Self.sameNames(modules).first {
+            throw AppError(title: "Two DLL files of the game have the same name", explanation: "They are \(Self.list(twins)). ReXGlue 0.15 tells the DLL files of a game apart by their names alone.", suggestion: "Nothing is wrong with your copy, and there is nothing to download. This game does not work with XRecomp360 yet.")
         }
-        let others = try await analyzer.otherExecutables(project, sdk: sdk).map(\.path)
-        if !others.isEmpty {
-            try await note(.warning, "The game has more program files: \(Self.list(others)). The PS5 version holds default.xex only, so the game stops if it starts one of them.")
+        for (index, module) in modules.enumerated() {
+            let missing = Self.missingLibraries(module, among: modules)
+            guard !missing.isEmpty else { continue }
+            if index == 0 {
+                throw AppError(title: "A part of the game is missing", explanation: "The game cannot start without \(Self.list(missing)). It belongs on the game's disc, next to default.xex, and is not in the files you chose.", suggestion: "Your copy of the game is probably not complete. Make the disc image again from your own disc. Do not download single DLL files.")
+            }
+            try await note(.warning, "\(module.filePath ?? module.name) needs \(Self.list(missing)), which is not in the game's files. The game stops if it uses that part.")
         }
-        let missing = info.imports.flatMap(\.functions).filter { !$0.exportedBySDK }.count
-        if missing > 0 { try await note(.warning, "ReXGlue lacks \(missing) of the console functions that this game names. See the Compatibility page.") }
+        if !others.programs.isEmpty {
+            try await note(.warning, "The game has more programs: \(Self.list(others.programs)). The PS5 version holds default.xex and its DLL files, so the game stops if it starts one of them.")
+        }
+        if !others.unreadable.isEmpty { try await note(.warning, "These program files could not be read and are left out: \(Self.list(others.unreadable)).") }
+        let unknown = Set(modules.flatMap { $0.info?.imports.filter(\.isKernel) ?? [] }.flatMap { library in library.functions.filter { !$0.exportedBySDK }.map { "\(library.library) \($0.ordinal)" } }).count
+        if unknown > 0 { try await note(.warning, "ReXGlue lacks \(unknown) of the console functions that this game names. See the Compatibility page.") }
+        return modules
+    }
+
+    /// DLL files whose code would get the same name in the program.
+    static func sameNames(_ modules: [GameModule]) -> [[String]] {
+        let paths = modules.dropFirst().compactMap(\.filePath)
+        let groups = Dictionary(grouping: paths) { path in
+            String((((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
+        }
+        return groups.values.filter { $0.count > 1 }.map { $0.sorted() }.sorted { $0[0] < $1[0] }
+    }
+
+    /// The DLL files that an executable cannot be loaded without and that the game does not have. ReXGlue takes a file with either ending.
+    static func missingLibraries(_ module: GameModule, among modules: [GameModule]) -> [String] {
+        func base(_ path: String) -> String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased() }
+        let present = Set(modules.dropFirst().compactMap(\.filePath).map(base))
+        return (module.info?.imports ?? []).filter { !$0.isKernel && !present.contains(base($0.library)) }.map(\.library)
     }
 
     private func applyKnownFixes(_ project: Project, _ module: GameModule, _ info: ExecutableInfo, sdk: SDKInstallation, note: Note) async throws {
@@ -140,37 +169,61 @@ public struct AutomaticPackager: Sendable {
 
     // MARK: Code
 
-    private func generate(_ project: Project, _ module: GameModule, _ info: ExecutableInfo, sdk: SDKInstallation, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
+    private func generate(_ project: Project, _ modules: [GameModule], sdk: SDKInstallation, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
         var repairs: [String] = []  // told only when they turned out to be right
-        for _ in 0..<Self.mostRounds {
+        func place(_ module: GameModule) -> String { module.isDLL ? " in \(module.filePath ?? module.name)" : "" }
+        // ReXGlue stops at the first executable with a mistake, so each one can need its own rounds.
+        for _ in 0..<Self.mostRounds * max(modules.count, 1) {
             let run = try await recompiler.generate(project, sdk: sdk, onEvent: onEvent)
             if run.outcome == .cancelled { throw CancellationError() }
-            let hints = Dictionary(uniqueKeysWithValues: try await store.hints(module: module.id, for: project.id).map { ($0.address, $0) })
+            var hints: [Int64: [UInt32: FunctionHint]] = [:]
+            for module in modules { hints[module.id] = Dictionary(uniqueKeysWithValues: try await store.hints(module: module.id, for: project.id).map { ($0.address, $0) }) }
             guard run.outcome == .succeeded else {
-                let new = Self.missingStarts(try await store.diagnostics(run: run.id, project: project.id), known: Set(hints.keys), info: info)
-                guard !new.isEmpty else { throw try await failure(run, project.id) }
-                try await store.saveHints(new, module: module.id, for: project.id)
-                repairs.append("ReXGlue had missed \(Self.count(new.count, "function")): \(Self.list(new.map(\.address.hexAddress))).")
+                var isNew = false
+                let problems = try await store.diagnostics(run: run.id, project: project.id)
+                for module in modules {
+                    guard let info = module.info else { continue }
+                    let new = Self.missingStarts(Self.problems(problems, in: module), known: Set(hints[module.id, default: [:]].keys), info: info)
+                    guard !new.isEmpty else { continue }
+                    isNew = true
+                    try await store.saveHints(new, module: module.id, for: project.id)
+                    repairs.append("ReXGlue had missed \(Self.count(new.count, "function"))\(place(module)): \(Self.list(new.map(\.address.hexAddress))).")
+                }
+                guard isNew else { throw try await failure(run, project.id) }
                 continue
             }
-            let check = try await FunctionImporter.check(project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory))
-            let wrong = check.empty.filter { hints[$0]?.reason.hasPrefix(Self.ownReason) == true }.sorted()
-            if !wrong.isEmpty {
-                for address in wrong { try await store.removeHint(address, module: module.id, for: project.id) }
-                // The code was made with the wrong hints, so nobody should build it.
-                try? FileManager.default.removeItem(at: project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory))
-                throw AppError(title: "The code calls places that hold no code", explanation: "There is nothing to translate at \(Self.list(wrong.map(\.hexAddress))).", suggestion: "The executable may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
+            var isRight = true, untranslated = 0
+            for module in modules {
+                let known = hints[module.id, default: [:]], folder = project.rexFolder.appending(path: "generated/\(module.name)", directoryHint: .isDirectory)
+                let check = try await FunctionImporter.check(folder)
+                let wrong = check.empty.filter { known[$0]?.reason.hasPrefix(Self.ownReason) == true }.sorted()
+                if !wrong.isEmpty {
+                    for address in wrong { try await store.removeHint(address, module: module.id, for: project.id) }
+                    // The code was made with the wrong hints, so nobody should build it.
+                    try? FileManager.default.removeItem(at: folder)
+                    throw AppError(title: "The code calls places that hold no code", explanation: "There is nothing to translate at \(Self.list(wrong.map(\.hexAddress)))\(place(module)).", suggestion: "The executable may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
+                }
+                untranslated += check.untranslated
+                if check.broken.isEmpty { continue }
+                isRight = false
+                let longer = try Self.longerFunctions(check, hints: known)
+                try await store.saveHints(longer, module: module.id, for: project.id)
+                repairs.append("ReXGlue had ended \(Self.count(longer.count, "function")) too early\(place(module)): \(Self.list(longer.map(\.address.hexAddress))).")
             }
-            if check.broken.isEmpty {
+            if isRight {
                 for repair in repairs { try await note(.fixed, repair) }
-                if check.untranslated > 0 { try await note(.warning, "ReXGlue could not translate every instruction in \(Self.count(check.untranslated, "function")). The game stops if it reaches one of them.") }
+                if untranslated > 0 { try await note(.warning, "ReXGlue could not translate every instruction in \(Self.count(untranslated, "function")). The game stops if it reaches one of them.") }
                 return
             }
-            let longer = try Self.longerFunctions(check, hints: hints)
-            try await store.saveHints(longer, module: module.id, for: project.id)
-            repairs.append("ReXGlue had ended \(Self.count(longer.count, "function")) too early: \(Self.list(longer.map(\.address.hexAddress))).")
         }
-        throw AppError(title: "The code could not be repaired", explanation: "ReXGlue still reports new problems after \(Self.mostRounds) rounds.", suggestion: "Check that the game file is complete.")
+        throw AppError(title: "The code could not be repaired", explanation: "ReXGlue still reports new problems after \(Self.mostRounds * max(modules.count, 1)) rounds.", suggestion: "Check that the game file is complete.")
+    }
+
+    /// The errors that belong to one executable. ReXGlue names the DLL that an error is in. Two DLL files can have the same address, so that alone would not tell.
+    static func problems(_ all: [Diagnostic], in module: GameModule) -> [Diagnostic] {
+        func name(_ path: String?) -> String? { path.map { ($0 as NSString).lastPathComponent.lowercased() } }
+        guard module.isDLL else { return all.filter { $0.file == nil } }
+        return all.filter { $0.file != nil && name($0.file) == name(module.filePath) }
     }
 
     /// Hints for the places that code branches to although ReXGlue knows no function there.

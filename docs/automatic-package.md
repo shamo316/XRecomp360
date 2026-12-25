@@ -48,6 +48,15 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 A game can reach a function through a pointer only. ReXGlue notices when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
+## Games with DLL files
+
+Some games keep part of their code in DLL files. They are on the game's disc, so there is nothing to find or download. The app adds every DLL of the disc to the project, recompiles it, repairs its code like that of the main program, and links it into the PS5 program, because a PS5 app cannot open libraries that it brings along.
+
+- If the main program needs a DLL that is not in the chosen files, the copy of the game is not complete. The app says so before the long build.
+- ReXGlue puts a table for calls behind each program in the game's memory. When another DLL lies there, the app chooses a free place and writes it to the manifest as `function_table_base`.
+- ReXGlue 0.15.0 does not load the DLL files that the main program names. `rexglue-0.15.0-linked-modules.patch` adds that, and the table of linked DLL files.
+- `rexglue/tests/run-dlls.sh` builds and runs a made-up game with three DLL files on Linux.
+
 ## Problems that were found in one game and concern others
 
 | Problem | Can the app detect it? | What happens |
@@ -63,7 +72,8 @@ A game can reach a function through a pointer only. ReXGlue notices when the gam
 ## What it cannot do
 
 - See how a game plays. Wrong graphics, wrong speed, stutter and most crashes need a person who looks, and a fix written for that game. Such a fix can then go into a profile, and is automatic from then on.
-- Games that need DLL files. It stops before the build when the game cannot start without them, and warns when there are more program files.
+- Games with more than one full program, such as a second one for multiplayer. The package holds `default.xex` and its DLL files, and the app warns.
+- Games with two DLL files of the same name in different folders. It stops before the build.
 - Instructions that ReXGlue cannot translate. It warns.
 
 ## A fix in a profile

@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 VM=${PS5_CHECK:-../../ThirdParty/ps5-check}; N=ps5-rexglue-$$; T=$VM/shared/$N
 mkdir "$T"; trap 'rm -rf "$T"' EXIT; cp -R ../selftest "$T/selftest"; mkdir "$T/rexglue"
 cp -R ../graphics "$T/graphics"; rm -rf "$T/graphics/out"
-cp -R app src tests tools build.sh rexglue-0.15.0.patch "$T/rexglue/"
+cp -R app src tests tools build.sh rexglue-0.15.0*.patch "$T/rexglue/"
 REXGLUE=${REXGLUE:-../../ThirdParty/rexglue-prebuilt-0.15.0/mac-arm64/bin/rexglue}
 mkdir -p "$T/picture/game"; python3 tools/make_test_xex.py "$T/picture/game/default.xex"; python3 tools/make_large_file.py "$T/picture/game/large.bin"
 "$REXGLUE" init --project-name picture --xex-path "$T/picture/game/default.xex" --project-root "$T/picture/project" > "$T/codegen.log" 2>&1 &&
