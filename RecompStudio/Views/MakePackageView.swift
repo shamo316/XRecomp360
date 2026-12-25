@@ -60,6 +60,12 @@ struct AutomaticPackageView: View {
                             Text("Only for a game that runs too fast on the PS5. Then make the .pkg again. A game made for 60 would run slower or less smoothly.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Toggle("Show PS5 buttons in “\(project.displayName)”", isOn: Binding(get: { recompiler.ps5State.showsPS5Buttons }, set: { recompiler.setShowsPS5Buttons($0) }))
+                                .disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.buttons")
+                            Text("Cross, circle, square and triangle in place of A, B, X and Y, where the game keeps them as small pictures. Turn it off and make the .pkg again if a picture looks wrong.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if let state { progress(state) }
                     if recompiler.ps5State.package != nil, recompiler.ps5 != nil {

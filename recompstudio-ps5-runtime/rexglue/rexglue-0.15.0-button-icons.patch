@@ -1,0 +1,1080 @@
+--- a/src/gpu/xenos/CMakeLists.txt
++++ b/src/gpu/xenos/CMakeLists.txt
+@@ -11,6 +11,7 @@ set(REXGPU_XENOS_BASE_SOURCES
+     primitive_processor.cpp
+     pipeline/render_target/cache.cpp
+     shared_memory.cpp
++    pipeline/texture/button_icons.cpp
+     pipeline/texture/cache.cpp
+     host/imgui_overlay.cpp
+     host/surface.cpp
+--- /dev/null
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -0,0 +1,287 @@
++#include "gpu/xenos/pipeline/texture/button_icons.h"
++
++#include <algorithm>
++#include <bit>
++#include <cstdio>
++#include <cstring>
++#include <optional>
++
++#include <rex/logging/log_category.h>
++
++#include "gpu/xenos/physical_memory.h"
++#include "gpu/xenos/pipeline/texture/button_letter.h"
++#include "gpu/xenos/pipeline/texture/button_picture.h"
++
++namespace rex::gpu {
++namespace {
++
++using namespace button_icons;
++using Format = xenos::TextureFormat;
++
++constexpr char kLetters[] = {'A', 'B', 'X', 'Y'};
++/// The buttons of the games that were tried have 0.82 and more. Other letters stay below 0.76.
++constexpr float kLeastScore = 0.79f;
++
++/// How a format is read. The formats that a title may ask for in more bits are stored the same way.
++enum class Coding { kNone, kColour, kColourAndAlpha4, kColourAndAlpha8, kPlain };
++Coding CodingOf(Format format) {
++  switch (format) {
++    case Format::k_DXT1:
++    case Format::k_DXT1_AS_16_16_16_16:
++      return Coding::kColour;
++    case Format::k_DXT2_3:
++    case Format::k_DXT2_3_AS_16_16_16_16:
++      return Coding::kColourAndAlpha4;
++    case Format::k_DXT4_5:
++    case Format::k_DXT4_5_AS_16_16_16_16:
++      return Coding::kColourAndAlpha8;
++    case Format::k_8_8_8_8:
++    case Format::k_8_8_8_8_AS_16_16_16_16:
++      return Coding::kPlain;
++    default:
++      return Coding::kNone;
++  }
++}
++
++void Swap(u8* bytes, size_t size, xenos::Endian endianness) {
++  switch (endianness) {
++    case xenos::Endian::k8in16:
++      for (size_t i = 0; i + 1 < size; i += 2) std::swap(bytes[i], bytes[i + 1]);
++      break;
++    case xenos::Endian::k8in32:
++      for (size_t i = 0; i + 3 < size; i += 4) std::swap(bytes[i], bytes[i + 3]), std::swap(bytes[i + 1], bytes[i + 2]);
++      break;
++    case xenos::Endian::k16in32:
++      for (size_t i = 0; i + 3 < size; i += 4) std::swap(bytes[i], bytes[i + 2]), std::swap(bytes[i + 1], bytes[i + 3]);
++      break;
++    default:
++      break;
++  }
++}
++
++/// One level of a texture in the title's memory.
++struct Level {
++  u32 address, bytes;            // the memory it can lie in
++  u32 width, height;             // in pixels
++  u32 columns, rows;             // in blocks
++  u32 block, pixels;             // bytes of a block, pixels along its side
++  std::vector<u32> offsets;      // of each block
++};
++std::optional<Level> LevelOf(const ButtonIcons::Texture& t, u32 number) {
++  const xenos::GuestTextureLayout& layout = t.layout;
++  const Coding coding = CodingOf(t.format);
++  Level level{};
++  level.width = std::max(t.width >> number, 1u), level.height = std::max(t.height >> number, 1u);
++  level.pixels = coding == Coding::kPlain ? 1 : 4;
++  level.block = coding == Coding::kPlain ? 4 : coding == Coding::kColour ? 8 : 16;
++  level.columns = (level.width + level.pixels - 1) / level.pixels, level.rows = (level.height + level.pixels - 1) / level.pixels;
++  const u32 stored = std::min(number, layout.packed_level);
++  if (stored >= xenos::kTextureMaxMips) return std::nullopt;
++  const auto& place = number ? layout.mips[stored] : layout.base;
++  level.address = number ? t.mip_address + layout.mip_offsets_bytes[stored] : t.base_address;
++  level.bytes = place.level_data_extent_bytes;
++  if (!level.address || !place.row_pitch_bytes || !level.bytes) return std::nullopt;
++  u32 left = 0, top = 0, front = 0;
++  if (number >= layout.packed_level) xenos::GetPackedMipOffset(t.width, t.height, 1, t.format, number, left, top, front);
++  const u32 shift = static_cast<u32>(std::countr_zero(level.block));
++  for (u32 y = 0; y < level.rows; ++y)
++    for (u32 x = 0; x < level.columns; ++x) {
++      const u32 offset = t.tiled ? static_cast<u32>(xenos::GetTiledOffset2D(static_cast<i32>(left + x), static_cast<i32>(top + y), place.row_pitch_bytes >> shift, shift))
++                                 : (top + y) * place.row_pitch_bytes + (left + x) * level.block;
++      if (offset + level.block > level.bytes) return std::nullopt;
++      level.offsets.push_back(offset);
++    }
++  return level;
++}
++
++Rgba Expand(u32 colour) {
++  const u32 r = colour >> 11 & 31, g = colour >> 5 & 63, b = colour & 31;
++  return {static_cast<u8>(r << 3 | r >> 2), static_cast<u8>(g << 2 | g >> 4), static_cast<u8>(b << 3 | b >> 2), 255};
++}
++u64 Little(const u8* bytes, int count) {
++  u64 value = 0;
++  for (int i = count; i--;) value = value << 8 | bytes[i];
++  return value;
++}
++
++void DecodeBlock(Coding coding, const u8* in, Rgba (&out)[16]) {
++  const u8* colours = coding == Coding::kColour ? in : in + 8;
++  const u32 first = static_cast<u32>(Little(colours, 2)), second = static_cast<u32>(Little(colours + 2, 2)), picks = static_cast<u32>(Little(colours + 4, 4));
++  Rgba table[4] = {Expand(first), Expand(second), {}, {}};
++  const auto mix = [&](int a, int b, int all) {
++    const auto part = [&](u8 x, u8 y) { return static_cast<u8>((x * a + y * b) / all); };
++    return Rgba{part(table[0].r, table[1].r), part(table[0].g, table[1].g), part(table[0].b, table[1].b), 255};
++  };
++  if (coding != Coding::kColour || first > second) table[2] = mix(2, 1, 3), table[3] = mix(1, 2, 3);
++  else table[2] = mix(1, 1, 2), table[3] = {0, 0, 0, 0};
++  for (int i = 0; i < 16; ++i) out[i] = table[picks >> (2 * i) & 3];
++  if (coding == Coding::kColourAndAlpha4) {
++    const u64 alpha = Little(in, 8);
++    for (int i = 0; i < 16; ++i) out[i].a = static_cast<u8>((alpha >> (4 * i) & 15) * 17);
++  } else if (coding == Coding::kColourAndAlpha8) {
++    const u32 a = in[0], b = in[1];
++    const u64 alpha = Little(in + 2, 6);
++    for (int i = 0; i < 16; ++i) {
++      const u32 k = alpha >> (3 * i) & 7;
++      out[i].a = static_cast<u8>(k == 0 ? a : k == 1 ? b : a > b ? (a * (8 - k) + b * (k - 1)) / 7 : k == 6 ? 0 : k == 7 ? 255 : (a * (6 - k) + b * (k - 1)) / 5);
++    }
++  }
++}
++
++/// All colours of the new icons are greys, which one block can hold as steps between black and white.
++void EncodeBlock(Coding coding, const float (&grey)[16], const float (&alpha)[16], u8* out) {
++  const auto part = [](float v, float most) { return static_cast<u32>(std::lround(std::clamp(v, 0.f, 1.f) * most)); };
++  u32 picks = 0;
++  if (coding == Coding::kColour) {
++    // The first colour is the smaller one, so that the fourth pick is clear: black, white, grey, clear.
++    for (int i = 0; i < 16; ++i) picks |= (alpha[i] < 0.5f ? 3u : grey[i] < 0.25f ? 0u : grey[i] > 0.75f ? 1u : 2u) << (2 * i);
++    out[0] = out[1] = 0, out[2] = out[3] = 255;
++  } else {
++    constexpr u32 kOrder[] = {1, 3, 2, 0};  // black, a third, two thirds, white
++    for (int i = 0; i < 16; ++i) picks |= kOrder[part(grey[i], 3)] << (2 * i);
++    out[8] = out[9] = 255, out[10] = out[11] = 0;
++    u64 bits = 0;
++    if (coding == Coding::kColourAndAlpha4) {
++      for (int i = 0; i < 16; ++i) bits |= static_cast<u64>(part(alpha[i], 15)) << (4 * i);
++      for (int i = 0; i < 8; ++i) out[i] = static_cast<u8>(bits >> (8 * i));
++    } else {
++      u32 a[16], most = 0, least = 255;
++      for (int i = 0; i < 16; ++i) a[i] = part(alpha[i], 255), most = std::max(most, a[i]), least = std::min(least, a[i]);
++      for (int i = 0; i < 16 && most > least; ++i) {
++        const u32 step = ((most - a[i]) * 7 + (most - least) / 2) / (most - least);  // 0 is most, 7 is least
++        bits |= static_cast<u64>(step == 0 ? 0 : step == 7 ? 1 : step + 1) << (3 * i);
++      }
++      out[0] = static_cast<u8>(most), out[1] = static_cast<u8>(least);
++      for (int i = 0; i < 6; ++i) out[2 + i] = static_cast<u8>(bits >> (8 * i));
++    }
++  }
++  for (int i = 0; i < 4; ++i) out[(coding == Coding::kColour ? 4 : 12) + i] = static_cast<u8>(picks >> (8 * i));
++}
++
++bool Read(IPhysicalMemory& memory, const ButtonIcons::Texture& t, std::vector<Rgba>& pixels) {
++  const auto level = LevelOf(t, 0);
++  if (!level) return false;
++  const u8* from = GetPhysicalForRead(memory, level->address, level->bytes);
++  if (!from) return false;
++  const Coding coding = CodingOf(t.format);
++  pixels.assign(t.width * t.height, {});
++  u8 bytes[16];
++  Rgba block[16];
++  for (u32 i = 0; i < level->offsets.size(); ++i) {
++    std::memcpy(bytes, from + level->offsets[i], level->block);
++    Swap(bytes, level->block, t.endianness);
++    const u32 left = i % level->columns * level->pixels, top = i / level->columns * level->pixels;
++    if (coding == Coding::kPlain) {
++      pixels[top * t.width + left] = {bytes[2], bytes[1], bytes[0], bytes[3]};
++      continue;
++    }
++    DecodeBlock(coding, bytes, block);
++    for (u32 k = 0; k < 16; ++k)
++      if (left + k % 4 < t.width && top + k / 4 < t.height) pixels[(top + k / 4) * t.width + left + k % 4] = block[k];
++  }
++  return true;
++}
++
++u64 Sum(const std::vector<Rgba>& pixels) {  // FNV-1a over whole pixels
++  u64 sum = 0xCBF29CE484222325;
++  for (const Rgba& p : pixels) sum = (sum ^ (p.r | p.g << 8 | p.b << 16 | static_cast<u32>(p.a) << 24)) * 0x100000001B3;
++  return sum;
++}
++
++}  // namespace
++
++bool ButtonIcons::IsCandidate(u32 width, u32 height, xenos::TextureFormat format) {
++  return width >= 16 && height >= 16 && width <= 128 && height <= 128 && width <= height * 2 && height <= width * 2 && CodingOf(format) != Coding::kNone;
++}
++
++u32 ButtonIcons::Kind(const Texture& t) { return t.width | t.height << 8 | static_cast<u32>(CodingOf(t.format)) << 16; }
++
++void ButtonIcons::SetFile(const std::string& path) {
++  file_ = path;
++  FILE* file = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
++  if (!file) return;
++  unsigned kind;
++  while (std::fscanf(file, "%x", &kind) == 1) kinds_.insert(kind);
++  std::fclose(file);
++}
++
++void ButtonIcons::Keep(u32 kind) {
++  kinds_.insert(kind);
++  FILE* file = file_.empty() ? nullptr : std::fopen(file_.c_str(), "a");
++  if (!file) return;
++  std::fprintf(file, "%x\n", kind);
++  std::fclose(file);
++}
++
++ButtonIcons::Ranges ButtonIcons::Look(const Texture& t) {
++  Ranges changed;
++  std::vector<Rgba> pixels;
++  if (!IsCandidate(t.width, t.height, t.format) || !Read(memory_, t, pixels)) return changed;
++  const u64 sum = Sum(pixels);
++  if (drawn_.contains(sum) || others_.contains(sum)) return changed;
++  const Found found = Recognise(pixels, t.width, t.height);
++  if (found.score < kLeastScore) {
++    if (others_.size() < 65536) others_.insert(sum);
++    return changed;
++  }
++  const u32 kind = Kind(t);
++  if (kinds_.contains(kind)) {
++    Replace(t, sum, found.letter, changed);
++    return changed;
++  }
++  auto& letters = waiting_[kind];
++  auto& seen = letters[static_cast<size_t>(std::find(std::begin(kLetters), std::end(kLetters), found.letter) - std::begin(kLetters))];
++  std::erase_if(seen, [&](const Seen& s) { return s.texture.base_address == t.base_address; });
++  if (seen.size() < 64) seen.push_back({t, sum});
++  if (std::any_of(letters.begin(), letters.end(), [](const auto& list) { return list.empty(); })) return changed;
++  REXLOG_INFO("PS5 buttons: found A, B, X and Y as pictures of {}x{}", t.width, t.height);
++  Keep(kind);
++  for (size_t i = 0; i < letters.size(); ++i)
++    for (const Seen& s : letters[i]) Replace(s.texture, s.sum, kLetters[i], changed);
++  waiting_.erase(kind);
++  return changed;
++}
++
++bool ButtonIcons::Replace(const Texture& t, u64 sum, char letter, Ranges& changed) {
++  // The title may have put something else there since.
++  std::vector<Rgba> pixels;
++  if (!Read(memory_, t, pixels) || Sum(pixels) != sum) return false;
++  const Found found = Recognise(pixels, t.width, t.height);
++  if (found.letter != letter) return false;
++  const Coding coding = CodingOf(t.format);
++  for (u32 number = 0; number <= t.layout.max_level; ++number) {
++    if (number && !t.mip_address) break;
++    const auto level = LevelOf(t, number);
++    if (!level) break;
++    u8* to = GetPhysicalForWrite(memory_, level->address, level->bytes);
++    if (!to) break;
++    const float x = static_cast<float>(level->width) / static_cast<float>(t.width), y = static_cast<float>(level->height) / static_cast<float>(t.height);
++    Picture picture{level->width, level->height, std::vector<Pixel>(level->width * level->height)};
++    Draw(picture, letter, {static_cast<float>(found.left) * x, static_cast<float>(found.top) * y, static_cast<float>(found.right) * x, static_cast<float>(found.bottom) * y});
++    for (u32 i = 0; i < level->offsets.size(); ++i) {
++      const u32 left = i % level->columns * level->pixels, top = i / level->columns * level->pixels;
++      float grey[16]{}, alpha[16]{};
++      for (u32 k = 0; k < level->pixels * level->pixels; ++k) {
++        const u32 px = left + k % level->pixels, py = top + k / level->pixels;
++        if (px >= level->width || py >= level->height) continue;
++        const Pixel& p = picture.pixels[py * level->width + px];
++        alpha[k] = p.alpha, grey[k] = p.alpha > 0 ? p.grey / p.alpha : 0;
++      }
++      u8 bytes[16];
++      if (coding == Coding::kPlain) {
++        bytes[0] = bytes[1] = bytes[2] = static_cast<u8>(std::lround(std::clamp(grey[0], 0.f, 1.f) * 255));
++        bytes[3] = static_cast<u8>(std::lround(std::clamp(alpha[0], 0.f, 1.f) * 255));
++      } else {
++        EncodeBlock(coding, grey, alpha, bytes);
++      }
++      Swap(bytes, level->block, t.endianness);
++      std::memcpy(to + level->offsets[i], bytes, level->block);
++    }
++    changed.push_back({level->address, level->bytes});
++  }
++  if (Read(memory_, t, pixels)) drawn_.insert(Sum(pixels));
++  REXLOG_INFO("PS5 buttons: changed {} at {:08X}, {}x{}", letter, t.base_address, t.width, t.height);
++  return true;
++}
++
++}  // namespace rex::gpu
+--- /dev/null
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include <array>
++#include <string>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include <rex/guest.h>
++#include <rex/types.h>
++#include <rex/xenos/format.h>
++#include <rex/xenos/texture.h>
++
++namespace rex::gpu {
++
++/// Shows the buttons of a PS5 controller in place of A, B, X and Y, in any title that keeps each button as a small texture of its own.
++///
++/// Every small texture is looked at once when it is loaded. Nothing is changed until all four letters were seen in textures of one size and
++/// format: one round picture with an A in it can be anything, four of one kind are the buttons. Then their pixels in the title's memory are
++/// drawn anew. The kinds that were found can be kept in a file, so that the next start does not have to see all four again.
++class ButtonIcons {
++ public:
++  struct Texture {
++    u32 base_address = 0;  // physical
++    u32 mip_address = 0;
++    u32 width = 0, height = 0;
++    xenos::TextureFormat format{};
++    xenos::Endian endianness{};
++    xenos::GuestTextureLayout layout{};
++    bool tiled = false;
++  };
++  /// Bytes of the title's memory that were changed. The caller has to have them loaded again.
++  using Ranges = std::vector<PhysicalRange>;
++
++  explicit ButtonIcons(IPhysicalMemory& memory) : memory_(memory) {}
++
++  /// Where the found kinds are kept. Reads them.
++  void SetFile(const std::string& path);
++
++  /// Whether a texture of this size and format is worth a look.
++  static bool IsCandidate(u32 width, u32 height, xenos::TextureFormat format);
++
++  /// Looks at a texture that is about to be loaded, and returns what was changed in memory.
++  Ranges Look(const Texture& texture);
++
++  size_t replaced() const { return drawn_.size(); }
++
++ private:
++  struct Seen {
++    Texture texture;
++    u64 sum = 0;
++  };
++  static u32 Kind(const Texture& texture);
++  void Keep(u32 kind);
++  bool Replace(const Texture& texture, u64 sum, char letter, Ranges& changed);
++
++  IPhysicalMemory& memory_;
++  std::string file_;
++  std::unordered_set<u32> kinds_;  // sizes and formats of which all four were seen
++  std::unordered_map<u32, std::array<std::vector<Seen>, 4>> waiting_;
++  std::unordered_set<u64> drawn_;   // sums of the pictures drawn here: a cross looks like an X
++  std::unordered_set<u64> others_;  // sums of pictures that are no buttons
++};
++
++}  // namespace rex::gpu
+--- /dev/null
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -0,0 +1,189 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <vector>
++
++#include <rex/types.h>
++
++/// Finds out whether a small picture is the A, B, X or Y button of an Xbox controller: a round button with one letter in its middle.
++/// The letters are described as strokes here, so no picture of a game is needed to compare with.
++namespace rex::gpu::button_icons {
++
++struct Rgba {
++  u8 r, g, b, a;
++};
++
++/// The round part of the picture. The new icon is drawn into the same box.
++struct Found {
++  char letter = 0;  // 0 when the picture is no button
++  float score = 0;
++  u32 left = 0, top = 0, right = 0, bottom = 0;
++};
++
++constexpr int kGrid = 16;
++using Grid = std::array<float, kGrid * kGrid>;
++
++struct Stroke {
++  float ax, ay, bx, by;
++};
++
++inline std::vector<Stroke> Strokes(char letter) {
++  std::vector<Stroke> s;
++  const auto bow = [&](float x, float top, float bottom, float reach) {  // the round side of a B
++    const float middle = (top + bottom) / 2, half = (bottom - top) / 2;
++    float px = x, py = top;
++    for (int i = 1; i <= 8; ++i) {
++      const float t = static_cast<float>(i) * 3.14159265f / 8;
++      const float nx = x + reach * std::sin(t), ny = middle - half * std::cos(t);
++      s.push_back({px, py, nx, ny});
++      px = nx, py = ny;
++    }
++  };
++  switch (letter) {
++    case 'A':
++      s = {{0, 1, 0.5f, 0}, {0.5f, 0, 1, 1}, {0.2f, 0.66f, 0.8f, 0.66f}};
++      break;
++    case 'B':
++      s = {{0, 0, 0, 1}, {0, 0, 0.6f, 0}, {0, 0.47f, 0.65f, 0.47f}, {0, 1, 0.65f, 1}};
++      bow(0.6f, 0, 0.47f, 0.33f), bow(0.65f, 0.47f, 1, 0.35f);
++      break;
++    case 'X':
++      s = {{0, 0, 1, 1}, {1, 0, 0, 1}};
++      break;
++    case 'Y':
++      s = {{0, 0, 0.5f, 0.52f}, {1, 0, 0.5f, 0.52f}, {0.5f, 0.52f, 0.5f, 1}};
++      break;
++  }
++  return s;
++}
++
++/// Makes the mean 0 and the length 1, so that two grids can be compared by their product.
++inline void Normalise(Grid& grid) {
++  float mean = 0, length = 0;
++  for (float v : grid) mean += v / static_cast<float>(grid.size());
++  for (float& v : grid) v -= mean, length += v * v;
++  length = std::sqrt(length);
++  if (length > 0)
++    for (float& v : grid) v /= length;
++}
++
++/// A letter that fills the grid, with lines of the given thickness (a part of the letter's height). Its lines end round, or flat as in print.
++inline Grid Letter(char letter, float thickness, bool flat) {
++  constexpr int kFine = 4;
++  const float half = thickness / 2, inner = 1 - thickness;
++  const auto strokes = Strokes(letter);
++  Grid grid{};
++  for (int i = 0; i < kGrid * kFine * kGrid * kFine; ++i) {
++    const float gx = (static_cast<float>(i % (kGrid * kFine)) + 0.5f) / (kGrid * kFine), gy = (static_cast<float>(i / (kGrid * kFine)) + 0.5f) / (kGrid * kFine);
++    // The middle of the lines runs half a line inside the letter's box.
++    const float x = (gx - half) / inner, y = (gy - half) / inner;
++    for (const Stroke& s : strokes) {
++      const float dx = s.bx - s.ax, dy = s.by - s.ay;
++      bool on;
++      if (flat && std::abs(dy) > 0.4f) {  // a steep line reaches the edge and is cut level there
++        const float top = std::min(s.ay, s.by), bottom = std::max(s.ay, s.by);
++        const float t = std::clamp((gy - s.ay) / dy, 0.f, 1.f);
++        on = gy >= (top > 0 ? top : 0) && gy <= bottom && std::abs(x - s.ax - t * dx) * inner <= half;
++      } else {
++        const float t = std::clamp(((x - s.ax) * dx + (y - s.ay) * dy) / (dx * dx + dy * dy), 0.f, 1.f);
++        on = std::hypot(x - s.ax - t * dx, y - s.ay - t * dy) * inner <= half;
++      }
++      if (!on) continue;
++      grid[static_cast<size_t>(i / (kGrid * kFine) / kFine * kGrid + i % (kGrid * kFine) / kFine)] += 1.f / (kFine * kFine);
++      break;
++    }
++  }
++  Normalise(grid);
++  return grid;
++}
++
++inline Found Recognise(const std::vector<Rgba>& pixels, u32 width, u32 height) {
++  Found found;
++  // 1. A round thing with nothing around it.
++  u32 most = 0;
++  for (const Rgba& p : pixels) most = std::max<u32>(most, p.a);
++  if (most < 64) return found;
++  u32 left = width, top = height, right = 0, bottom = 0, count = 0;
++  const auto solid = [&](u32 x, u32 y) { return pixels[y * width + x].a * 2u > most; };
++  for (u32 y = 0; y < height; ++y)
++    for (u32 x = 0; x < width; ++x)
++      if (solid(x, y)) left = std::min(left, x), top = std::min(top, y), right = std::max(right, x + 1), bottom = std::max(bottom, y + 1), ++count;
++  if (right < left + 12 || bottom < top + 12) return found;
++  const float w = static_cast<float>(right - left), h = static_cast<float>(bottom - top);
++  if (w / h > 1.2f || h / w > 1.2f) return found;
++  u32 wrong = 0;
++  std::vector<u32> inside;
++  for (u32 y = top; y < bottom; ++y)
++    for (u32 x = left; x < right; ++x) {
++      const float r = std::hypot((static_cast<float>(x - left) + 0.5f) / w * 2 - 1, (static_cast<float>(y - top) + 0.5f) / h * 2 - 1);
++      if (r < 0.9f ? !solid(x, y) : r > 1.1f && solid(x, y)) ++wrong;
++      if (r < 0.78f) inside.push_back(y * width + x);
++    }
++  if (static_cast<float>(wrong) > 0.03f * w * h) return found;
++
++  // 2. A sign in its middle that differs from the ground: in colour, by being brighter, or by being darker. Shine on the button disturbs the
++  // first one, and a coloured letter the others, so each is tried. The last way counts only
++  // what is almost as bright as the brightest part, for buttons with a bright shine.
++  struct Sample {
++    char letter;
++    Grid grid;
++  };
++  static const std::vector<Sample> samples = [] {
++    std::vector<Sample> all;
++    for (char letter : {'A', 'B', 'X', 'Y'})
++      for (float thickness : {0.14f, 0.19f, 0.24f, 0.29f, 0.34f})
++        for (bool flat : {false, true}) all.push_back({letter, Letter(letter, thickness, flat)});
++    return all;
++  }();
++  const auto ground = [&](auto value) {
++    std::vector<int> values(inside.size());
++    std::transform(inside.begin(), inside.end(), values.begin(), [&](u32 i) { return value(pixels[i]); });
++    const auto middle = values.begin() + static_cast<ptrdiff_t>(values.size() / 2);
++    std::nth_element(values.begin(), middle, values.end());
++    return *middle;
++  };
++  const auto light = [](const Rgba& p) { return static_cast<int>(std::min({p.r, p.g, p.b})); };
++  const auto dark = [](const Rgba& p) { return static_cast<int>(std::max({p.r, p.g, p.b})); };
++  const int red = ground([](const Rgba& p) { return static_cast<int>(p.r); }), green = ground([](const Rgba& p) { return static_cast<int>(p.g); });
++  const int blue = ground([](const Rgba& p) { return static_cast<int>(p.b); }), lightest = ground(light), darkest = ground(dark);
++  std::vector<float> differs(pixels.size()), sorted(inside.size());
++  int brightest = 0;
++  for (u32 i : inside) brightest = std::max(brightest, light(pixels[i]));
++  for (int way = 0; way < 4; ++way) {
++    for (size_t n = 0; n < inside.size(); ++n) {
++      const Rgba& p = pixels[inside[n]];
++      const int d = way == 0 ? (std::abs(p.r - red) + std::abs(p.g - green) + std::abs(p.b - blue)) / 3 : way == 1 ? light(p) - lightest : way == 2 ? darkest - dark(p) : light(p) - lightest - (brightest - lightest) * 3 / 5;
++      sorted[n] = differs[inside[n]] = static_cast<float>(std::max(d, 0));
++    }
++    const auto strong = sorted.begin() + static_cast<ptrdiff_t>(sorted.size() * 9 / 10);
++    std::nth_element(sorted.begin(), strong, sorted.end());
++    const float full = *strong;
++    if (full < 30) continue;
++    u32 l = width, t = height, r = 0, b = 0;
++    for (u32 i : inside)
++      if (differs[i] > full / 2) l = std::min(l, i % width), t = std::min(t, i / width), r = std::max(r, i % width + 1), b = std::max(b, i / width + 1);
++    const float lw = static_cast<float>(r - l), lh = static_cast<float>(b - t);
++    if (lh < 0.35f * h || lh > 0.8f * h || lw < 0.5f * lh || lw > 1.35f * lh) continue;
++    if (std::abs(static_cast<float>(l + r) - static_cast<float>(left + right)) > 0.24f * w || std::abs(static_cast<float>(t + b) - static_cast<float>(top + bottom)) > 0.24f * h) continue;
++
++    // 3. Which letter fits.
++    Grid grid{};
++    constexpr int kFine = 4;
++    for (int i = 0; i < kGrid * kFine * kGrid * kFine; ++i) {
++      const u32 x = l + static_cast<u32>((static_cast<float>(i % (kGrid * kFine)) + 0.5f) / (kGrid * kFine) * lw);
++      const u32 y = t + static_cast<u32>((static_cast<float>(i / (kGrid * kFine)) + 0.5f) / (kGrid * kFine) * lh);
++      grid[static_cast<size_t>(i / (kGrid * kFine) / kFine * kGrid + i % (kGrid * kFine) / kFine)] += std::min(differs[y * width + x] / full, 1.f) / (kFine * kFine);
++    }
++    Normalise(grid);
++    for (const Sample& sample : samples) {
++      float score = 0;
++      for (size_t i = 0; i < grid.size(); ++i) score += grid[i] * sample.grid[i];
++      if (score > found.score) found = {sample.letter, score, left, top, right, bottom};
++    }
++  }
++  return found;
++}
++
++}  // namespace rex::gpu::button_icons
+--- /dev/null
++++ b/src/gpu/xenos/pipeline/texture/button_picture.h
+@@ -0,0 +1,184 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include <rex/types.h>
++
++/// Draws the cross, circle, square and triangle of a PS5 controller.
++/// Icons: based on "PS5 Button Icons and Controls" by Zacksly (https://zacksly.itch.io), CC BY 3.0 (http://creativecommons.org/licenses/by/3.0/).
++/// Changed: turned into shapes, with a dark background.
++namespace rex::gpu::button_icons {
++
++/// The icon that takes the place of a button: a DefineShape3 tag of a Flash file without its id, in hex.
++inline const char* Shape(char letter) {
++  switch (letter) {
++    case 'A':  // cross
++      return
++             "55d28bdd28c00100000000be00101548b8019bf5dec53e6b24f89039a27f6cac66b1b1fd89980e293ec664eb177fd99d"
++             "c0d393e64f4f0376400100ffffffff0010154820019bf5bedd266b74a91039a47f6deda6b7b7fd91980e4926de649b66"
++             "ffd99bc0d252a64949036e0531f004c04c0808131f9fb001ccc1fa7f833206001504dfd438181360e0d07ecd4007827f"
++             "360207f2f82939def6c7b8ed8f8fd33b3b5c5c76c7b8e9659dae31fb5c5c74b33ed8f8fdae31fa679c00";
++    case 'B':  // circle
++      return
++             "55d28bdd08b80100000000be00101548b8019bf5dac53e6b24f89039a27f6cac66b1b1fd8a980e253ec664eb177fd99d"
++             "c0d393e64f4f0377400100ffffffff0010154820019bf5badd266b74a91039a47f6deda6b7b7fd92980e4526de649b66"
++             "ffd99bc0d252a64949036f0531f004c04be808131f9fb001ccc1fa7f83320600150cdfd418181360e0d07ecd4007827f"
++             "360207f300294a0027f9a1af20d9ef3f3f9dea706de50ff39d0e0d06a1c1447804c14ccce15333fb054d4ded3333ed34"
++             "c857b33800";
++    case 'X':  // square
++      return
++             "55d28bdd08b80100000000be00101548b8019bf5dac53e6b24f89039a27f6cac66b1b1fd8a980e253ec664eb177fd99d"
++             "c0d393e64f4f0377400100ffffffff0010154820019bf5badd266b74a91039a47f6deda6b7b7fd92980e4526de649b66"
++             "ffd99bc0d252a64949036f0531f004c04be808131f9fb001ccc1fa7f83320600150cdfd418181360e0d07ecd4007827f"
++             "360207f3002944a1f82eee1bc78112e143c14004dec4d6eb277199bb37d89a00";
++    default:  // triangle
++      return
++             "55d28bdd08b80100000000be00101548b8019bf5dac53e6b24f89039a27f6cac66b1b1fd8a980e253ec664eb177fd99d"
++             "c0d393e64f4f0377400100ffffffff0010154820019bf5badd266b74a91039a47f6deda6b7b7fd92980e4526de649b66"
++             "ffd99bc0d252a64949036f0531f004c04be808131f9fb001ccc1fa7f83320600150cdfd418181360e0d07ecd4007827f"
++             "360207f3002907dd37a19bfa506f82b6d284bbd0d21d27cfa4f64144ca5ee33b7e66a9bf32ac00";
++  }
++}
++
++/// Reads a shape bit by bit.
++struct Bits {
++  const char* hex;
++  u32 at = 0;  // in bits
++  u32 Get(u32 n) {
++    u32 v = 0;
++    for (; n--; ++at) {
++      const char c = hex[at / 4];
++      v = v << 1 | (((c <= '9' ? c - '0' : c - 'a' + 10) >> (3 - at % 4)) & 1);
++    }
++    return v;
++  }
++  i32 Signed(u32 n) {
++    const u32 v = Get(n);
++    return static_cast<i32>(v) - (n && v >> (n - 1) ? 1 << n : 0);
++  }
++  u32 Byte() {
++    at = (at + 7) / 8 * 8;
++    return Get(8);
++  }
++};
++struct Point {
++  float x, y;
++};
++struct Line {
++  Point a, b;
++};
++/// One filled area. Every shape here has one colour in each layer.
++struct Layer {
++  float grey, alpha;
++  std::vector<Line> lines;
++};
++
++inline std::vector<Layer> Layers(const char* hex) {
++  Bits in{hex};
++  std::vector<Layer> layers;
++  u32 n = in.Get(5);
++  in.at += 4 * n;
++  u32 fill_bits = 0, line_bits = 0;
++  // A new list of colours starts a new layer.
++  const auto styles = [&] {
++    Layer layer{};
++    for (u32 i = 0, count = in.Byte(); i < count; ++i) {
++      in.Byte();  // plain colour
++      layer.grey = static_cast<float>(in.Byte()) / 255, in.Byte(), in.Byte();
++      layer.alpha = static_cast<float>(in.Byte()) / 255;
++    }
++    in.Byte();  // no lines
++    layers.push_back(std::move(layer));
++    in.at = (in.at + 7) / 8 * 8;
++    fill_bits = in.Get(4), line_bits = in.Get(4);
++  };
++  styles();
++  float x = 0, y = 0;
++  const auto to = [&](Point p) {
++    layers.back().lines.push_back({{x, y}, p});
++    x = p.x, y = p.y;
++  };
++  for (;;) {
++    if (!in.Get(1)) {
++      const u32 flags = in.Get(5);
++      if (!flags) return layers;
++      if (flags & 1) n = in.Get(5), x = static_cast<float>(in.Signed(n)), y = static_cast<float>(in.Signed(n));
++      if (flags & 2) in.Get(fill_bits);
++      if (flags & 4) in.Get(fill_bits);
++      if (flags & 8) in.Get(line_bits);
++      if (flags & 16) styles();
++    } else if (in.Get(1)) {
++      n = in.Get(4) + 2;
++      Point p{x, y};
++      if (in.Get(1)) p.x += static_cast<float>(in.Signed(n)), p.y += static_cast<float>(in.Signed(n));
++      else if (in.Get(1)) p.y += static_cast<float>(in.Signed(n));
++      else p.x += static_cast<float>(in.Signed(n));
++      to(p);
++    } else {
++      n = in.Get(4) + 2;
++      const Point a{x, y};
++      Point c = a;
++      c.x += static_cast<float>(in.Signed(n)), c.y += static_cast<float>(in.Signed(n));
++      Point b = c;
++      b.x += static_cast<float>(in.Signed(n)), b.y += static_cast<float>(in.Signed(n));
++      constexpr int kSteps = 6;
++      for (int i = 1; i <= kSteps; ++i) {
++        const float t = static_cast<float>(i) / kSteps, s = 1 - t;
++        to({s * s * a.x + 2 * s * t * c.x + t * t * b.x, s * s * a.y + 2 * s * t * c.y + t * t * b.y});
++      }
++    }
++  }
++}
++
++struct Box {
++  float left, top, right, bottom;
++};
++struct Pixel {
++  float grey, alpha;  // the grey is multiplied by alpha
++};
++struct Picture {
++  u32 width, height;
++  std::vector<Pixel> pixels;
++};
++
++/// Draws the icon into the box, without changing its proportions.
++inline void Draw(Picture& picture, char letter, Box to) {
++  const auto layers = Layers(Shape(letter));
++  Box all{1e9f, 1e9f, -1e9f, -1e9f};
++  for (const Layer& layer : layers)
++    for (const Line& l : layer.lines) all = {std::min(all.left, l.b.x), std::min(all.top, l.b.y), std::max(all.right, l.b.x), std::max(all.bottom, l.b.y)};
++  const float scale = std::min((to.right - to.left) / (all.right - all.left), (to.bottom - to.top) / (all.bottom - all.top));
++  const float dx = (to.left + to.right - scale * (all.left + all.right)) / 2, dy = (to.top + to.bottom - scale * (all.top + all.bottom)) / 2;
++  constexpr int kRows = 8;  // in a pixel. Across, the covered part is exact
++  std::vector<float> crossings, cover(picture.width);
++  const float first = std::max(0.f, to.left), last = std::min(static_cast<float>(picture.width), to.right);
++  for (const Layer& layer : layers) {
++    for (u32 y = 0; y < picture.height; ++y) {
++      std::fill(cover.begin(), cover.end(), 0.f);
++      for (int row = 0; row < kRows; ++row) {
++        const float at = static_cast<float>(y) + (static_cast<float>(row) + 0.5f) / kRows;
++        if (at < to.top || at > to.bottom) continue;
++        crossings.clear();
++        for (const Line& l : layer.lines) {
++          const float ya = l.a.y * scale + dy, yb = l.b.y * scale + dy;
++          if ((ya > at) != (yb > at)) crossings.push_back((l.a.x + (l.b.x - l.a.x) * (at - ya) / (yb - ya)) * scale + dx);
++        }
++        std::sort(crossings.begin(), crossings.end());
++        for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
++          const float a = std::max(crossings[i], first), b = std::min(crossings[i + 1], last);
++          for (float x = std::floor(a); x < b; ++x) cover[static_cast<size_t>(x)] += (std::min(b, x + 1) - std::max(a, x)) / kRows;
++        }
++      }
++      for (u32 x = 0; x < picture.width; ++x) {
++        if (cover[x] <= 0) continue;
++        Pixel& p = picture.pixels[y * picture.width + x];
++        const float a = std::min(cover[x], 1.f) * layer.alpha, c = layer.grey * a, rest = 1 - a;
++        p = {p.grey * rest + c, p.alpha * rest + a};
++      }
++    }
++  }
++}
++
++}  // namespace rex::gpu::button_icons
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -47,6 +47,10 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
+       shared_memory_(shared_memory),
+       draw_resolution_scale_x_(draw_resolution_scale_x),
+       draw_resolution_scale_y_(draw_resolution_scale_y) {
++  if (settings.ps5_button_icons.Get()) {
++    button_icons_ = std::make_unique<ButtonIcons>(shared_memory.GetTitleMemory());
++    button_icons_->SetFile(settings.ps5_button_icons_file.Get());
++  }
+   REX_ASSERT(draw_resolution_scale_x >= 1);
+   REX_ASSERT(draw_resolution_scale_x <= kMaxDrawResolutionScaleAlongAxis);
+   REX_ASSERT(draw_resolution_scale_y >= 1);
+@@ -210,6 +214,26 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+   pending_range_count_out = 0;
+ 
+   TextureKey texture_key = texture.GetKey();
++  if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
++      texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
++      texture_key.GetDepthOrArraySize() == 1 &&
++      ButtonIcons::IsCandidate(texture_key.GetWidth(), texture_key.GetHeight(),
++                               texture_key.format)) {
++    const ButtonIcons::Ranges changed = button_icons_->Look(
++        {static_cast<u32>(texture_key.base_page) << 12,
++         static_cast<u32>(texture_key.mip_page) << 12, texture_key.GetWidth(),
++         texture_key.GetHeight(), texture_key.format, texture_key.endianness,
++         texture_key.GetGuestLayout(), texture_key.tiled != 0});
++    if (!changed.empty()) {
++      // Also textures that were loaded before are loaded again when they are used the next time.
++      auto watch_lock = GetSharedMemory().AcquireLock();
++      for (const PhysicalRange& range : changed) {
++        GetSharedMemory().OnPhysicalWrite(range, true);
++      }
++      mips_outdated = mips_outdated || texture.IsMipsOutdated(watch_lock);
++      pending_load_out.load_mips = mips_outdated;
++    }
++  }
+   if (base_outdated) {
+     PendingSharedMemoryRange pending_range;
+     pending_range.start = texture_key.base_page << 12;
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -25,6 +25,7 @@
+ #include <rex/xenos/texture.h>
+ #include <rex/xenos/register.h>
+ #include "gpu/xenos/shared_memory.h"
++#include "gpu/xenos/pipeline/texture/button_icons.h"
+ #include "gpu/xenos/xenos_settings.h"
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+@@ -507,6 +508,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+   const xenos::RegisterFile& register_file_;
+   const XenosSettings& settings_;
+   SharedMemory& shared_memory_;
++  /** Looks for the title's button icons in textures, null when that is off. */
++  std::unique_ptr<ButtonIcons> button_icons_;
+   u32 draw_resolution_scale_x_;
+   u32 draw_resolution_scale_y_;
+ 
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -96,6 +96,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   bool RequestRanges(const std::pair<u32, u32>* ranges, size_t count);
+   bool RequestRange(u32 start, u32 length);
+ 
++  /** The title's memory, of which this is the GPU's copy. */
++  IPhysicalMemory& GetTitleMemory() const { return physical_memory_; }
++
+   /**
+    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
+    * exact_range or exact write invalidation is set, the range widens to the nearest GPU written
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -108,6 +108,12 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, direct_host_resolve, true,
+               "Resolve from host render targets to shared memory when possible");
+   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
++  REX_SETTING(bool, ps5_button_icons, false,
++              "Show the buttons of a PS5 controller in place of A, B, X and Y, in titles that keep "
++              "each button as a small texture",
++              kRequiresRestart);
++  REX_SETTING(std::string, ps5_button_icons_file, "",
++              "File that remembers which textures of the title were buttons", kRequiresRestart);
+ 
+  protected:
+   XenosSettings() : SettingOwner("gpu.xenos") {}
+--- a/tests/unit/CMakeLists.txt
++++ b/tests/unit/CMakeLists.txt
+@@ -31,6 +31,7 @@ add_executable(
+   gpu/packet_header_test.cpp
+   gpu/texture_info_test.cpp
+   gpu/texture_layout_test.cpp
++  gpu/button_icons_test.cpp
+   gpu/texture_cache_test.cpp
+   gpu/primitive_processor_simd_test.cpp
+   gpu/xenos_provider_test.cpp
+--- /dev/null
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -0,0 +1,234 @@
++/**
++ * @file        tests/unit/gpu/button_icons_test.cpp
++ * @brief       PS5 buttons in place of A, B, X and Y, with buttons drawn here.
++ */
++
++#include "rex_test.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++#include <rex/xenos/texture.h>
++
++#include "fake_title_context.h"
++#include "gpu/xenos/physical_memory.h"
++#include "gpu/xenos/pipeline/texture/button_icons.h"
++#include "gpu/xenos/pipeline/texture/button_letter.h"
++#include "test_memory.h"
++
++namespace {
++
++using rex::u32;
++using rex::u8;
++using rex::gpu::ButtonIcons;
++using namespace rex::gpu::button_icons;
++using Format = rex::xenos::TextureFormat;
++using rex::xenos::Endian;
++
++struct Fixture {
++  Fixture() { rex::test::ReleaseTestMemory(); }
++  ~Fixture() { rex::test::ReleaseTestMemory(); }
++};
++
++/** A round button with a white letter. */
++std::vector<Rgba> Button(char letter, u32 size) {
++  constexpr Rgba kGrounds[] = {{40, 140, 60, 255}, {180, 30, 40, 255}, {30, 90, 190, 255}, {200, 170, 30, 255}};
++  const Rgba ground = kGrounds[letter == 'A' ? 0 : letter == 'B' ? 1 : letter == 'X' ? 2 : 3];
++  std::vector<Rgba> pixels(size * size, Rgba{0, 0, 0, 0});
++  for (u32 y = 0; y < size; ++y) {
++    for (u32 x = 0; x < size; ++x) {
++      const float half = static_cast<float>(size) / 2;
++      const float px = (static_cast<float>(x) + 0.5f - half) / half, py = (static_cast<float>(y) + 0.5f - half) / half;
++      if (std::hypot(px, py) > 0.95f) continue;
++      Rgba colour = ground;
++      const float lx = px / 0.9f + 0.5f, ly = py / 0.9f + 0.5f;
++      for (const Stroke& s : Strokes(letter)) {
++        const float dx = s.bx - s.ax, dy = s.by - s.ay;
++        const float t = std::clamp(((lx - s.ax) * dx + (ly - s.ay) * dy) / (dx * dx + dy * dy), 0.f, 1.f);
++        if (std::hypot(lx - s.ax - t * dx, ly - s.ay - t * dy) < 0.1f) colour = {255, 255, 255, 255};
++      }
++      pixels[y * size + x] = colour;
++    }
++  }
++  return pixels;
++}
++
++ButtonIcons::Texture Describe(u32 address, u32 size, Format format, bool tiled, u32 levels = 0) {
++  ButtonIcons::Texture t{address, levels ? address + 0x8000 : 0, size, size, format, format == Format::k_8_8_8_8 ? Endian::k8in32 : Endian::k8in16, {}, tiled};
++  t.layout = rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, (size + 31) / 32, size, size, 1, tiled, format, true, true, levels);
++  return t;
++}
++
++/** Where a block of the base level lies. */
++u32 Offset(const ButtonIcons::Texture& t, u32 x, u32 y, u32 block_log2) {
++  u32 left = 0, top = 0, front = 0;
++  if (t.layout.packed_level == 0) rex::xenos::GetPackedMipOffset(t.width, t.height, 1, t.format, 0, left, top, front);
++  if (!t.tiled) return (top + y) * t.layout.base.row_pitch_bytes + ((left + x) << block_log2);
++  return static_cast<u32>(rex::xenos::GetTiledOffset2D(static_cast<rex::i32>(left + x), static_cast<rex::i32>(top + y), t.layout.base.row_pitch_bytes >> block_log2, block_log2));
++}
++
++void Put(rex::IPhysicalMemory& memory, const ButtonIcons::Texture& t, const std::vector<Rgba>& pixels) {
++  u8* to = rex::gpu::GetPhysicalForWrite(memory, t.base_address, t.layout.base.level_data_extent_bytes);
++  REQUIRE(to);
++  if (t.format == Format::k_8_8_8_8) {
++    for (u32 i = 0; i < pixels.size(); ++i) {
++      const u8 bytes[] = {pixels[i].a, pixels[i].r, pixels[i].g, pixels[i].b};
++      std::memcpy(to + Offset(t, i % t.width, i / t.width, 2), bytes, 4);
++    }
++    return;
++  }
++  for (u32 i = 0; i < pixels.size() / 16; ++i) {
++    const u32 bx = i % (t.width / 4), by = i / (t.width / 4);
++    u8 out[16] = {255, 0};
++    rex::u64 alpha = 0;
++    u32 picks = 0;
++    Rgba ground{};
++    for (u32 k = 0; k < 16; ++k) {
++      const Rgba& p = pixels[(by * 4 + k / 4) * t.width + bx * 4 + k % 4];
++      if (p.r != 255) {
++        picks |= 1u << (2 * k);
++        if (p.a) ground = p;
++      }
++      if (!p.a) alpha |= rex::u64{1} << (3 * k);
++    }
++    const u32 colour = static_cast<u32>(ground.r >> 3) << 11 | static_cast<u32>(ground.g >> 2) << 5 | static_cast<u32>(ground.b >> 3);
++    for (int k = 0; k < 6; ++k) out[2 + k] = static_cast<u8>(alpha >> (8 * k));
++    out[8] = out[9] = 255, out[10] = static_cast<u8>(colour), out[11] = static_cast<u8>(colour >> 8);
++    for (int k = 0; k < 4; ++k) out[12 + k] = static_cast<u8>(picks >> (8 * k));
++    for (int k = 0; k < 16; k += 2) std::swap(out[k], out[k + 1]);
++    std::memcpy(to + Offset(t, bx, by, 4), out, 16);
++  }
++}
++
++std::vector<u8> Bytes(rex::IPhysicalMemory& memory, u32 address, u32 length) {
++  const u8* from = rex::gpu::GetPhysicalForRead(memory, address, length);
++  REQUIRE(from);
++  return {from, from + length};
++}
++
++constexpr u32 kBase = 0x01000000, kStride = 0x10000;
++
++}  // namespace
++
++REX_TEST_CASE_METHOD(Fixture, "Buttons change only when all four letters were seen", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  for (const bool tiled : {true, false}) {
++    for (const Format format : {Format::k_DXT4_5, Format::k_8_8_8_8}) {
++      for (const u32 size : {32u, 64u, 128u}) {
++        INFO("tiled " << tiled << ", format " << static_cast<int>(format) << ", size " << size);
++        ButtonIcons icons(title);
++        const char letters[] = {'A', 'B', 'X', 'Y'};
++        std::vector<ButtonIcons::Texture> textures;
++        std::vector<std::vector<u8>> before;
++        for (u32 i = 0; i < 4; ++i) {
++          textures.push_back(Describe(kBase + i * 2 * kStride, size, format, tiled));
++          Put(title, textures[i], Button(letters[i], size));
++          before.push_back(Bytes(title, textures[i].base_address, textures[i].layout.base.level_data_extent_bytes));
++        }
++        for (u32 i = 0; i < 3; ++i) CHECK(icons.Look(textures[i]).empty());
++        CHECK(icons.replaced() == 0);
++        CHECK(Bytes(title, textures[0].base_address, static_cast<u32>(before[0].size())) == before[0]);
++        CHECK(icons.Look(textures[3]).size() == 4);
++        CHECK(icons.replaced() == 4);
++        std::vector<std::vector<u8>> after;
++        for (u32 i = 0; i < 4; ++i) {
++          after.push_back(Bytes(title, textures[i].base_address, static_cast<u32>(before[i].size())));
++          CHECK(after[i] != before[i]);
++        }
++        // The new cross looks like an X, and stays all the same.
++        for (u32 i = 0; i < 4; ++i) CHECK(icons.Look(textures[i]).empty());
++        for (u32 i = 0; i < 4; ++i) CHECK(Bytes(title, textures[i].base_address, static_cast<u32>(before[i].size())) == after[i]);
++        // One more of this kind changes at once.
++        Put(title, textures[1], Button('A', size));
++        CHECK(icons.Look(textures[1]).size() == 1);
++        CHECK(Bytes(title, textures[1].base_address, static_cast<u32>(before[1].size())) == after[0]);
++      }
++    }
++  }
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Buttons of different sizes are not one set", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  for (u32 i = 0; i < 4; ++i) {
++    const auto t = Describe(kBase + i * kStride, i == 3 ? 32 : 64, Format::k_DXT4_5, true);
++    Put(title, t, Button(letters[i], t.width));
++    CHECK(icons.Look(t).empty());
++  }
++}
++
++REX_TEST_CASE_METHOD(Fixture, "A button whose memory was used again is left alone", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  std::vector<ButtonIcons::Texture> textures;
++  for (u32 i = 0; i < 4; ++i) {
++    textures.push_back(Describe(kBase + i * kStride, 64, Format::k_DXT4_5, true));
++    Put(title, textures[i], Button(letters[i], 64));
++    if (i < 3) CHECK(icons.Look(textures[i]).empty());
++  }
++  u8* first = rex::gpu::GetPhysicalForWrite(title, kBase, 4096);
++  std::memset(first, 0x5A, 4096);
++  CHECK(icons.Look(textures[3]).size() == 3);
++  CHECK(Bytes(title, kBase, 4096) == std::vector<u8>(4096, 0x5A));
++}
++
++REX_TEST_CASE_METHOD(Fixture, "The small levels of a button change too, and nothing around them", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  constexpr u32 kRoom = 2 * kStride;  // the small levels end at 0x10000
++  ButtonIcons icons(title);
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  std::vector<ButtonIcons::Texture> textures;
++  for (u32 i = 0; i < 4; ++i) {
++    textures.push_back(Describe(kBase + i * kRoom, 64, Format::k_DXT4_5, true, 6));
++    std::memset(rex::gpu::GetPhysicalForWrite(title, kBase + i * kRoom, kRoom), 0xEE, kRoom);
++    Put(title, textures[i], Button(letters[i], 64));
++  }
++  for (u32 i = 0; i < 3; ++i) icons.Look(textures[i]);
++  const auto changed = icons.Look(textures[3]);
++  CHECK(changed.size() == 4 * 7);
++  const u32 mips = textures[0].mip_address;
++  const auto small = Bytes(title, mips, textures[0].layout.mips_total_extent_bytes);
++  CHECK(std::count(small.begin(), small.end(), u8{0xEE}) < static_cast<std::ptrdiff_t>(small.size()));
++  const u32 end = mips + textures[0].layout.mips_total_extent_bytes;
++  INFO("the small levels end at " << end - kBase);
++  REQUIRE(end < kBase + kRoom);
++  const auto rest = Bytes(title, end, kBase + kRoom - end);
++  CHECK(std::count(rest.begin(), rest.end(), u8{0xEE}) == static_cast<std::ptrdiff_t>(rest.size()));
++  const u32 base_end = kBase + textures[0].layout.base.level_data_extent_bytes;
++  const auto between = Bytes(title, base_end, mips - base_end);
++  CHECK(std::count(between.begin(), between.end(), u8{0xEE}) == static_cast<std::ptrdiff_t>(between.size()));
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Found kinds of buttons are remembered in a file", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  const auto path = std::filesystem::temp_directory_path() / "rex-button-icons-test.txt";
++  std::filesystem::remove(path);
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  {
++    ButtonIcons icons(title);
++    icons.SetFile(path.string());
++    for (u32 i = 0; i < 4; ++i) {
++      const auto t = Describe(kBase + i * kStride, 64, Format::k_DXT4_5, true);
++      Put(title, t, Button(letters[i], 64));
++      icons.Look(t);
++    }
++    CHECK(icons.replaced() == 4);
++  }
++  ButtonIcons icons(title);
++  icons.SetFile(path.string());
++  const auto t = Describe(kBase, 64, Format::k_DXT4_5, true);
++  Put(title, t, Button('B', 64));
++  CHECK(icons.Look(t).size() == 1);
++  std::filesystem::remove(path);
++}

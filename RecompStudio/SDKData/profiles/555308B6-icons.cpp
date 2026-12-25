@@ -14,6 +14,8 @@
 
 namespace ps5_icons {
 
+bool on = true;
+
 struct Icon {
   const char* name;
   const char* shape;  // a DefineShape3 tag without its id, in hex
@@ -350,6 +352,9 @@ rex::u32 Word(const rex::u8* p) {  // of the game, which is big-endian
 }
 }  // namespace ps5_icons
 
+/// The program turns the icons off here when the person does not want them.
+extern "C" bool* ps5_button_icons = &ps5_icons::on;
+
 // Reads from a picture's file. r3 is the file, with the address of its path at 12. r4 is where the data goes, and r5 its size.
 REX_EXTERN(__imp__sub_833347F0);
 REX_HOOK_RAW(sub_833347F0) {
@@ -357,7 +362,7 @@ REX_HOOK_RAW(sub_833347F0) {
   const rex::u32 file = ctx.r3.u32, to = ctx.r4.u32, size = ctx.r5.u32;
   const rex::u32 path = Word(base + file + 12);
   // The pixels go to the buffer on the stack of the function that asks for them.
-  if (path && (size <= 120 || to == ctx.r1.u32 + 148)) {
+  if (on && path && (size <= 120 || to == ctx.r1.u32 + 148)) {
     const char* text = reinterpret_cast<const char*>(base + path);
     const auto read = [&](rex::u32 bytes) {
       ctx.r3.u64 = file, ctx.r4.u64 = to, ctx.r5.u64 = bytes;

@@ -90,6 +90,13 @@ import Testing
             try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
             #expect(output.holdsAt30 == on && FileManager.default.fileExists(atPath: settings.path) == on)
         }
+        #expect(output.showsPS5Buttons, "PS5 buttons are on unless somebody turns them off")
+        for on in [false, true] {
+            try output.setShowsPS5Buttons(on)
+            try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+            #expect(output.showsPS5Buttons == on && !output.holdsAt30)
+            #expect(try String(contentsOf: settings, encoding: .utf8).contains("gpu.xenos.ps5_button_icons=\(on)\n"))
+        }
     }
 
     @Test func theLastStepUnpacksTheGameAgainAndCleansUp() async throws {

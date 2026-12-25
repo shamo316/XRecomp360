@@ -59,6 +59,9 @@ public struct PS5Output: Sendable, Equatable {
     var settings: URL { root.appending(path: "settings.txt") }
     /// For a game whose speed follows its pictures: it gets at most 30 of them a second.
     public var holdsAt30: Bool { settingValues["hold_at_30"] == "1" }
+    /// The program shows PS5 buttons in place of A, B, X and Y unless this is off.
+    public var showsPS5Buttons: Bool { settingValues[Self.buttonsKey] != "false" }
+    static let buttonsKey = "gpu.xenos.ps5_button_icons"
     /// The lines of `settings.txt`: the limit, and settings of ReXGlue.
     var settingValues: [String: String] {
         let lines = ((try? String(contentsOf: settings, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
@@ -419,6 +422,7 @@ extension Recompiler {
 
 extension PS5Output {
     public func setHoldsAt30(_ on: Bool) throws { try set("hold_at_30", on ? "1" : "0") }
+    public func setShowsPS5Buttons(_ on: Bool) throws { try set(Self.buttonsKey, on ? "true" : "false") }
 
     func set(_ key: String, _ value: String) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

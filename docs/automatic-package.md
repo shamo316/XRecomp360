@@ -185,13 +185,32 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 ### PS5 button icons
 
+Two games have icons made for them by hand, see below. For every other game the program looks for them by itself while the game runs (`rexglue-0.15.0-button-icons.patch`):
+
+- It looks at every small picture (16 to 128 pixels wide) that the game hands to the graphics chip, and compares round ones with the letters A, B, X and Y. It holds the letters as lines, not as pictures from a game.
+- It changes nothing until it has seen all four letters in pictures of the same size and kind. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.
+- The size and kind are kept in `ps5-buttons.txt` in the game's data folder, so that the next start changes them at once. `game.log` has a line for each changed picture.
+- Not found: buttons in one large picture together with others, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
+
+Looked at on a Mac on 25 December 2026. It was not run on a console yet.
+
+| Game | Result of the search |
+|---|---|
+| Splinter Cell: Blacklist, without its own icons | All signs with A, B, X and Y that were seen had the new icons: pause menu, messages, skipping a film. The buttons on the picture of the controller, LB, RB and the others stayed |
+| N3: Ninety-Nine Nights, menus | Nothing changed, the Xbox buttons stayed |
+| Batman: Arkham Asylum, without its own icons, first menus | Nothing changed, the Xbox buttons stayed |
+| Rainbow Six: Vegas, menus | Nothing changed, the Xbox buttons stayed |
+
+In 2,586 pictures (small pictures of Blacklist and drawn letters and digits), each of the 62 buttons was recognised as the right letter.
+
+**The switch.** "Show PS5 buttons in …" on the Make .pkg page is on for every game. Turned off, it writes `gpu.xenos.ps5_button_icons=false` to `settings.txt`, and the next `.pkg` shows the Xbox buttons. It also turns off the icons made by hand for Batman and Blacklist. For those two the search is never used. A program that was built before this was added has to be built again.
+
 Batman: Arkham Asylum draws its button icons as shapes in Flash movies. `5343080B-icons.cpp` replaces those shapes in memory when the game opens a movie, so the game's files stay as they are. The page with the controls shows a PS5 controller. The sign for skipping a film is a small texture and is replaced when the game unpacks it. To find it, the file holds a fingerprint of 16 bytes of that texture, and nothing else from the game.
 
 Splinter Cell: Blacklist keeps its icons as small pictures with names. `555308B6-icons.cpp` knows them by name and draws the new icon over the pixels when the game reads one, in the place and size of the old one. The pictures of the controller in the pause menu and the manual are drawn anew too. The lines around the one in the pause menu were made for the Xbox controller, so some do not lead to the right place. The icon next to each text is right.
 
 - "Back" is shown as the touch pad, because that is the button that takes its place on the PS5.
 - Words such as "Xbox LIVE" and "Press Start" stay, and so does everything in recorded films. In Blacklist the names of the buttons in words stay too, and the small buttons in two screenshots of the manual.
-- Another game keeps its icons somewhere else and needs its own fix.
 - The icons are based on [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly, licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed: turned into shapes, with a dark background, and some were put together from two.
 
 Batman was looked at on a Mac (save list, main menu, options, page with the controls and the sign for skipping), and played on a PS5 with the new icons on 25 December 2026. Blacklist was looked at on a Mac: pause menu with the controls, the signs at the bottom, a message, and two signs during play. **Not looked at: the manual. It was not run on a console with them yet.**

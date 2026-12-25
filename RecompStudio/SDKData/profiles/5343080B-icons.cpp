@@ -16,6 +16,8 @@
 
 namespace ps5_icons {
 
+bool on = true;
+
 using Bytes = std::vector<rex::u8>;
 struct Icon {
   const char* name;   // of the game's icon, without mXbox_ or mPS3_
@@ -249,13 +251,16 @@ rex::u32 Word(const rex::u8* p) {  // of the game, which is big-endian
 }
 }  // namespace ps5_icons
 
+/// The program turns the icons off here when the person does not want them.
+extern "C" bool* ps5_button_icons = &ps5_icons::on;
+
 // Reads the head of a movie. r4 is the movie's file. One that lies in memory has its address at 16 and its size at 20.
 REX_EXTERN(__imp__sub_82B215A0);
 REX_HOOK_RAW(sub_82B215A0) {
   using namespace ps5_icons;
   constexpr rex::u32 kMemoryFile = 0x82197E60;
   rex::u8* file = base + ctx.r4.u32;
-  if (Word(file) == kMemoryFile && Word(file + 20) > 21) {
+  if (on && Word(file) == kMemoryFile && Word(file + 20) > 21) {
     rex::u8* data = base + Word(file + 16);
     const rex::u32 size = Little(data + 4, 4);
     if (!std::memcmp(data, "GFX", 3) && size > 21 && size <= Word(file + 20)) {
@@ -277,7 +282,7 @@ REX_HOOK_RAW(sub_82D31738) {
   static std::atomic<bool> found = false;
   const rex::u32 to = ctx.r4.u32, size_at = ctx.r5.u32;
   __imp__sub_82D31738(ctx, base);
-  if (found.load(std::memory_order_relaxed)) return;
+  if (!on || found.load(std::memory_order_relaxed)) return;
   rex::u8* data = base + to;
   const rex::u32 size = Word(base + size_at);
   const std::string_view text(reinterpret_cast<const char*>(data), size), sign(reinterpret_cast<const char*>(kSkipSign), sizeof kSkipSign);

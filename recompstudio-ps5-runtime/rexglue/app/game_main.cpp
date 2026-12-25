@@ -9,9 +9,15 @@
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shell.h"
 
+#include <algorithm>
+
 #ifdef __PROSPERO__
 extern "C" int wsi_videoout_set_flip_rate(int rate);
 #endif
+/// The switch of button icons made for this game by hand. Such a fix defines it, and it stays null in every other game.
+extern "C" {
+[[gnu::weak]] bool* ps5_button_icons = nullptr;
+}
 
 namespace {
 
@@ -75,7 +81,8 @@ void SayPictures() {
 /// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
-  std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto"};  // gives back what the game reads, and nothing else
+  std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
+                                    "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
   if (!file) return words;
   char text[200];
@@ -101,6 +108,18 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   return words;
 }
 
+/// A game with button icons made for it by hand does not need the search for them in its textures. One setting turns off both.
+void ChooseButtonIcons(std::vector<std::string>& words) {
+  const std::string name = "--gpu.xenos.ps5_button_icons=";
+  const bool on = std::find(words.begin(), words.end(), name + "true") != words.end();
+  if (ps5_button_icons) {
+    *ps5_button_icons = on;
+    std::erase_if(words, [&](const std::string& word) { return word.starts_with(name); });
+    words.push_back(name + "false");
+  }
+  Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures");
+}
+
 void RunGame(const char* argument) {
   const std::filesystem::path folder = FindProgramFolder(argument);
   if (folder.empty()) {
@@ -124,7 +143,8 @@ void RunGame(const char* argument) {
       SayMemory();
     }
   });
-  const std::vector<std::string> settings = ReadSettings(folder);
+  std::vector<std::string> settings = ReadSettings(folder);
+  ChooseButtonIcons(settings);
   LetScreenSetPace();
   int code = -1;
   {

@@ -27,6 +27,8 @@ From version 0.3.0 on, the app looks for a new version when it opens and shows a
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
 
+Games that keep A, B, X and Y as small pictures of their own show cross, circle, square and triangle instead. Many games keep them another way and look as before. **Show PS5 buttons in …** on the Make .pkg page turns this off.
+
 If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
 The package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
