@@ -1,0 +1,35 @@
+# Updates
+
+From version 0.3.0 on, the app can update itself. [Sparkle](https://sparkle-project.org) looks for a new version, checks it, replaces the app and opens it again. The app shows its own banner instead of Sparkle's windows.
+
+## What the app does
+
+- It reads `appcast.xml` of the latest GitHub release of this repository when it opens (`SUFeedURL` in `RecompStudio/Info.plist`), and once a day while it is open. That works only while the repository is public. When the list cannot be read, the app says nothing, unless the check was asked for.
+- **Update and Restart** downloads the disk image, checks it and restarts. When a tool runs or a window waits for input, the restart waits until that is done.
+- Projects, settings and the PS5 tools are outside the app and stay as they are.
+- An app that runs from the disk image cannot replace itself. It asks to be moved to Applications.
+
+## The signature
+
+The app has no Apple signature. So the list and each disk image are signed with a key of this project (Ed25519). `SUPublicEDKey` in `RecompStudio/Info.plist` is the public half. The app refuses a list or disk image that was changed or signed with another key.
+
+The private half is only in the Keychain of the release Mac, under the account `XRecomp360`. It never belongs in the repository, the app or a log. **Without it, no copy of the app that is out there can be updated any more**, so it needs a backup.
+
+Sparkle is signed by other people than the app. macOS then refuses to load it, so the app has the entitlement `com.apple.security.cs.disable-library-validation`. It can go once the app has an Apple signature.
+
+## Making a release
+
+1. Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. Sparkle compares the second one.
+2. Write what is new to `releases/V<version>-notes.md`. The banner shows it under What's New.
+3. Run `tools/release.sh`. The first time, macOS asks whether `generate_appcast` may use the key.
+4. Make the GitHub release with the tag `V<version>`, and add both the disk image and `appcast.xml`. A latest release without `appcast.xml` stops all updates until it is added.
+
+## Tested
+
+On 2026-12-24 on macOS 27.3, with two made-up versions, a test key and a server on the same Mac:
+
+- 0.3.0 found 0.3.1, installed it and opened it again.
+- A changed disk image, a changed list, a list signed with another key and a missing list were refused, and 0.3.0 stayed.
+- With an open file panel, the restart waited until it was closed.
+
+Not tested: a second Mac, a copy that came from the internet, a download from GitHub, and a full disk.

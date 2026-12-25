@@ -16,6 +16,8 @@ You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not w
 
 It was built and tested only on macOS 27.3, and not tried on a second Mac yet.
 
+From version 0.3.0 on, the app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates** has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
+
 ## Make a .pkg
 
 1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal.
@@ -24,6 +26,8 @@ It was built and tested only on macOS 27.3, and not tried on a second Mac yet.
 4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
+
+If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed.
 
 The package and the unpacked files are in `rexglue/ps5` in the project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -41,7 +45,7 @@ Played on one PS5 with system 13.60:
 | Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter |
 | N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | Game speed |
 
-The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet.
+The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows are now also repaired for all other games, which was only seen on a Mac so far.
 
 Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`: games that need DLL files, and projects with several releases, are refused for now.
 
@@ -115,7 +119,7 @@ To make the disk image for a release from the committed code:
 tools/release.sh
 ```
 
-It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V<version>.dmg`. It publishes nothing. The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
+It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V<version>.dmg` and `releases/appcast.xml`. It publishes nothing. A GitHub release with the tag `V<version>` needs both files, because the app finds updates through `appcast.xml` of the latest release. [How updates work](docs/updates.md). The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
 
 ## Tests
 

@@ -30,6 +30,9 @@ struct RecompStudioApp: App {
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(!model.canStartCommand)
             }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updates.check() }.disabled(!model.updates.canCheck)
+            }
             CommandGroup(before: .sidebar) {
                 ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
                     Button(section.title) { model.section = section }

@@ -11,7 +11,7 @@ let package = Package(
         .target(
             name: "RecompStudioCore",
             path: "RecompStudio",
-            exclude: ["App", "Resources", "ViewModels", "Views"],
+            exclude: ["App", "Info.plist", "Resources", "ViewModels", "Views", "XRecomp360.entitlements"],
             sources: ["Models", "Services"],
             resources: [.copy("SDKData")],
             linkerSettings: [.linkedLibrary("sqlite3")]

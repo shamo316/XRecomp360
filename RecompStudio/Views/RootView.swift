@@ -12,6 +12,7 @@ struct RootView: View {
             SidebarView()
         } detail: {
             content
+                .safeAreaInset(edge: .top, spacing: 0) { UpdateBanner(updates: model.updates) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle(model.section.title)
                 .navigationSubtitle(model.dashboard.project?.displayName ?? "No active project")

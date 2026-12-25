@@ -17,6 +17,7 @@ final class AppModel {
     let recompiler: RecompilerModel
     let analyzer: AnalyzerModel
     let ps5: PS5Model
+    let updates: UpdateModel
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
@@ -35,6 +36,11 @@ final class AppModel {
         recompiler = RecompilerModel(environment: environment, setup: setup)
         analyzer = AnalyzerModel(environment: environment)
         ps5 = PS5Model(environment: environment, setup: setup)
+        updates = UpdateModel(logger: environment.logger)
+        updates.isFree = { [weak self] in
+            guard let self else { return true }
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+        }
         setup.changed = { [weak self] in
             self?.ps5.reload()
             self?.ps5.checkTools()
@@ -65,6 +71,7 @@ final class AppModel {
         logs.start()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
         logger.info("App", "XRecomp360 \(version) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
+        updates.start()
         await attempt("The project list could not be loaded") {
             try await projects.reload()
             if let id = try await store.activeProjectID() {

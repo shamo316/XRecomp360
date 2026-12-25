@@ -1,5 +1,8 @@
 #!/bin/sh
-# Makes releases/XRecomp360-V<version>.dmg from the committed code. It publishes nothing. usage: tools/release.sh [commit]
+# Makes releases/XRecomp360-V<version>.dmg and releases/appcast.xml from the committed code. It publishes nothing. usage: tools/release.sh [commit]
+# appcast.xml is the signed list that the app reads to find updates. Each GitHub release needs both files, and the tag V<version>.
+# What is new comes from releases/V<version>-notes.md, which has to be there before. The signing key is in the Keychain of the release Mac,
+# made with Sparkle's generate_keys --account XRecomp360. macOS asks once whether generate_appcast may use it.
 # The build runs in a neutral folder and leaves out debug information. It stops when the app holds a path or name of this Mac or its user.
 # REXGLUE_SDK is the unpacked ReXGlue package, by default ThirdParty/rexglue-prebuilt-0.15.0. It is needed for the helper xexinfo.
 set -e
@@ -26,6 +29,10 @@ APP=$WORK/data/Build/Products/Release/XRecomp360.app
 strip "$APP/Contents/MacOS/XRecomp360"
 codesign --force --sign - --options runtime --preserve-metadata=identifier,entitlements "$APP"
 VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist")
+FEED=$(/usr/bin/plutil -extract SUFeedURL raw -o - "$APP/Contents/Info.plist")
+SPARKLE=$WORK/data/SourcePackages/artifacts/sparkle/Sparkle/bin; NOTES=$ROOT/releases/V$VERSION-notes.md
+[ -s "$NOTES" ] || { echo "$NOTES is missing. The app shows it as What's New."; exit 1; }
+[ "$("$SPARKLE/generate_keys" --account XRecomp360 -p)" = "$(/usr/bin/plutil -extract SUPublicEDKey raw -o - "$APP/Contents/Info.plist")" ] || { echo "The signing key for updates is not in this Keychain, or it is not the one of the app"; exit 1; }
 
 echo "Looking for private words"
 { id -un; id -F; id -F | tr ' ' '\n'; scutil --get ComputerName; scutil --get LocalHostName; git config --get-all user.name; git config --get-all user.email; echo /Users/; echo "$ROOT"; } |
@@ -49,4 +56,11 @@ hdiutil attach -quiet -readonly -nobrowse -mountpoint "$WORK/disk" "$WORK/app.dm
 codesign --verify --deep --strict "$WORK/disk/XRecomp360.app"; [ "$(readlink "$WORK/disk/Applications")" = /Applications ]
 echo "In the disk image: $(ls -A "$WORK/disk" | tr '\n' ' ')"
 hdiutil detach -quiet "$WORK/disk"
+
+echo "Signing the update. macOS may ask whether generate_appcast may use the key"
+mkdir "$WORK/feed"; cp "$WORK/app.dmg" "$WORK/feed/XRecomp360-V$VERSION.dmg"; cp "$NOTES" "$WORK/feed/XRecomp360-V$VERSION.md"
+"$SPARKLE/generate_appcast" --account XRecomp360 --embed-release-notes --maximum-deltas 0 --download-url-prefix "${FEED%/latest/download/appcast.xml}/download/V$VERSION/" "$WORK/feed"
+grep -q "sparkle:edSignature=" "$WORK/feed/appcast.xml" && grep -q "sparkle-signatures:" "$WORK/feed/appcast.xml" || { echo "The update is not signed"; exit 1; }
+if grep -aiF -f "$WORK/words" "$WORK/feed/appcast.xml"; then echo "The list of updates holds private words, so there is no release"; exit 1; fi
+mv "$WORK/feed/appcast.xml" "$ROOT/releases/appcast.xml"; echo "Ready: $ROOT/releases/appcast.xml"
 mv "$WORK/app.dmg" "$DMG"; echo "Ready: $DMG, from $(echo "$COMMIT" | cut -c1-8)"; shasum -a 256 "$DMG" | cut -d' ' -f1

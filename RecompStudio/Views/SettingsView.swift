@@ -14,6 +14,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            UpdateSettings(updates: model.updates)
             Section {
                 if settings.chosenProjectsFolder == nil {
                     PathField(title: "Default folder", url: settings.projectsFolder, choose: { settings.chooseProjectsFolder() })
