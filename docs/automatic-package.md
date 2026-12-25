@@ -227,7 +227,7 @@ Splinter Cell: Blacklist keeps its icons as small pictures with names. `555308B6
 - Words such as "Xbox LIVE" and "Press Start" stay, and so does everything in recorded films. In Blacklist the names of the buttons in words stay too, and the small buttons in two screenshots of the manual.
 - The icons are based on [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly, licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed: turned into shapes, with a dark background, and some were put together from two.
 
-Batman was looked at on a Mac (save list, main menu, options, page with the controls and the sign for skipping), and played on a PS5 with the new icons on 25 December 2026. Blacklist was looked at on a Mac: pause menu with the controls, the signs at the bottom, a message, and two signs during play. **Not looked at: the manual. It was not run on a console with them yet.**
+Batman was looked at on a Mac (save list, main menu, options, page with the controls and the sign for skipping), and played on a PS5 with the new icons on 25 December 2026. Blacklist was looked at on a Mac: pause menu with the controls, the signs at the bottom, a message, and two signs during play. It was played on a PS5 with the new icons in version 0.4.3, on 25 December 2026. **Not looked at: the manual.**
 
 ## Tested on 24 December 2026
 
