@@ -27,7 +27,7 @@ From version 0.3.0 on, the app looks for a new version when it opens and shows a
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
 
-If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed.
+If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
 The package and the unpacked files are in `rexglue/ps5` in the project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -45,9 +45,9 @@ Played on one PS5 with system 13.60:
 | Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter |
 | N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | Game speed |
 
-The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows are now also repaired for all other games, which was only seen on a Mac so far.
+The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows, and old data that replaces a new picture, are now repaired for every game. Both were only seen on a Mac so far.
 
-Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. No such game was played on a PS5 yet. Projects with several releases are refused for now.
+Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. For about 100 games it knows a reported problem, and sets what helps or warns. No game with DLL files or several discs was played on a PS5 yet. Projects with several releases are refused for now.
 
 ## From a game to a Mac program
 
