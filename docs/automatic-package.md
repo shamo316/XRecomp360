@@ -151,6 +151,17 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 `hooks` in a profile names a `.cpp` file next to it, the functions it hooks, and the ReXGlue versions it was tested with. The app adds the file to `src/<project>_hooks.cpp`. Only files that come with the app are used, never code from a profile that somebody sent. A file holds addresses and code of our own, and nothing from the game.
 
+### PS5 button icons
+
+Batman: Arkham Asylum draws its button icons as shapes in Flash movies. `5343080B-icons.cpp` replaces those shapes in memory when the game opens a movie, so the game's files stay as they are. The page with the controls shows a PS5 controller. The sign for skipping a film is a small texture and is replaced when the game unpacks it. To find it, the file holds a fingerprint of 16 bytes of that texture, and nothing else from the game.
+
+- "Back" is shown as the touch pad, because that is the button that takes its place on the PS5.
+- Words such as "Xbox LIVE" and "Press Start" stay, and so does everything in recorded films.
+- Another game keeps its icons somewhere else and needs its own fix.
+- The icons are based on [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly, licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed: turned into shapes, with a dark background, and some were put together from two.
+
+Looked at on a Mac: save list, main menu, options, page with the controls and the sign for skipping. **Not looked at: the pause menu, the map, the upgrades and the signs in a fight. It was not run on a console yet.**
+
 ## Tested on 24 December 2026
 
 Two real games, each from the disc image to a checked `.pkg`, with nothing chosen by hand. Both images have the same SHA-256 before and after. **These packages were not run on a console.**

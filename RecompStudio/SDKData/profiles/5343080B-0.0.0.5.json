@@ -35,6 +35,19 @@
         "0.15.0"
       ],
       "source": "xrecomp360"
+    },
+    {
+      "title": "PS5 button icons",
+      "file": "5343080B-icons.cpp",
+      "functions": [
+        "sub_82B215A0",
+        "sub_82D31738"
+      ],
+      "reason": "The game shows the buttons of an Xbox controller",
+      "tested_with_sdk": [
+        "0.15.0"
+      ],
+      "source": "zacksly"
     }
   ],
   "known_problems": [
@@ -50,6 +63,13 @@
       "title": "XRecomp360, own test on ReXGlue 0.15.0. The place of the strips switch was known from a community patch",
       "author": "XRecomp360",
       "licence": "Not chosen yet"
+    },
+    {
+      "id": "zacksly",
+      "title": "PS5 Button Icons and Controls. Changed: turned into shapes for the game's menus, with a dark background",
+      "author": "Zacksly",
+      "licence": "CC BY 3.0",
+      "link": "https://zacksly.itch.io"
     }
   ]
 }
