@@ -92,6 +92,21 @@ import Testing
         }
     }
 
+    @Test func theLastStepUnpacksTheGameAgainAndCleansUp() async throws {
+        let project = try await readyProject(), kit = try kit(), output = PS5Output(project)
+        await #expect(throws: AppError.self, "There is no program yet") { try await recompiler.finishPackage(project, sdk: sdk, kit: kit) { _ in } }
+        try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        for _ in 1...2 {
+            #expect(!output.hasGame)
+            #expect(try await recompiler.finishPackage(project, sdk: sdk, kit: kit) { _ in }.isCleanSuccess)
+            #expect(!output.hasGame && output.hasProgram && output.package != nil)
+        }
+        #expect(try await store.runs(for: project.id, limit: 9).map(\.kind) == [.ps5Package, .ps5Files, .ps5Package, .ps5Files, .ps5Build, .codegen])
+        try script("backend/make-pkg.sh", "echo 'The disk is full'; exit 1")
+        #expect(try await recompiler.finishPackage(project, sdk: sdk, kit: kit) { _ in }.outcome == .failed)
+        #expect(output.hasGame, "A failure removes nothing")
+    }
+
     @Test func namesPackagesAfterTheGame() throws {
         #expect(PS5Output.fileName("Tom Clancy's Splinter Cell: Blacklist") == "Tom Clancy's Splinter Cell - Blacklist")
         #expect(PS5Output.fileName("Tom Clancy's Splinter Cell - Blacklist") == "Tom Clancy's Splinter Cell - Blacklist")

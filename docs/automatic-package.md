@@ -17,7 +17,8 @@ The button is on the page **Make .pkg**, on which the app opens. The pages under
 | ReXGlue ends a function too early. It does not report this, and the compiler fails much later | Finds jumps out of a function right after code generation, and lets the function go on to the start of the next one |
 | The build stops without an error in the code | Tries once more. What was compiled is kept |
 | Another build uses the Linux system | Waits for it, and leaves the system on for it afterwards |
-| The game was unpacked before | Uses the files again, unless the image changed. A game folder is always copied again |
+| The `.pkg` is made and has passed its check | Removes the unpacked game, see below |
+| The game is still unpacked, for example after a failed build | Uses the files again, unless the image changed. A game folder is always copied again |
 
 The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-setup.md).
 
@@ -26,6 +27,29 @@ The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-
 A package is called `[Game name]-[X360]-[PPSA id].pkg`, such as `[Example Game - Part Two]-[X360]-[PPSA90123].pkg`, with the PS5 name of the project. Characters that a FAT or exFAT drive refuses are replaced or left out, square brackets in the name become round ones, and a very long name is cut. Only the file has this name. The content ID inside, by which the console knows the game and its saves, does not change.
 
 A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
+
+## What stays on the Mac
+
+The unpacked game is about as large as the package, and larger than everything else in a project. The package holds the same files, so the app removes them from `rexglue/ps5` when the package is made and has passed its check. The next package unpacks the game again, which took 17 to 47 seconds in the tests. **Make .pkg** on the PS5 Builder page does that by itself too.
+
+| Part of a project | Measured size | After the package |
+|---|---|---|
+| Unpacked game, all discs | 7.3 to 14.5 GB | Removed |
+| Folders of an earlier app id, and what an interrupted step left | Up to the size of the game | Removed |
+| The `.pkg` | 7.2 GB in one project | Stays |
+| Generated code | 270 to 460 MB | Stays. Without it the next build compiles the whole game: 7 to 26 minutes in the tests, against 2 when little changed |
+| PS5 program | 126 to 189 MB | Stays, so that a new name, icon or setting needs no build |
+| Settings, logs, history | Under 1 MB | Stay |
+
+The compiled code and the program with its symbols, which a crash is looked up in, are in the Linux system and not in the project.
+
+The unpacked game stays when:
+
+- the package failed, was cancelled, or was made before the files were unpacked again,
+- the disc image or game folder is missing or was changed,
+- a file in it was changed or added after the app unpacked it. The app says which one. Moving a project to another disk or Mac changes all files in this sense.
+
+The app follows no links, and never removes a disc image, a package or a file it did not make. **Free Up Space** on the Projects page does the same for all projects in the list, such as those of earlier versions. It shows the sizes and asks first.
 
 ## Several games
 
@@ -88,7 +112,7 @@ A game tells which disc a file is, and how many there are. When a disc is missin
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.
 - Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.
-- Plan free space for all discs together: about three times their size while the package is made.
+- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
 Tested with Splinter Cell: Blacklist:

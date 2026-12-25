@@ -17,7 +17,7 @@ public enum AutomaticStep: Int, CaseIterable, Sendable, Identifiable {
 }
 
 public struct AutomaticNote: Sendable, Equatable {
-    public enum Kind: Sendable { case fixed, warning }
+    public enum Kind: Sendable { case fixed, info, warning }
 
     public var kind: Kind
     public var text: String
@@ -62,7 +62,7 @@ public struct AutomaticPackager: Sendable {
         let forward: Recompiler.Handler = { onEvent(.run($0)) }
         func note(_ kind: AutomaticNote.Kind, _ text: String) async throws {
             onEvent(.note(AutomaticNote(kind, text)))
-            try await store.addEvent(text, level: kind == .fixed ? .info : .warning, for: id)
+            try await store.addEvent(text, level: kind == .warning ? .warning : .info, for: id)
         }
 
         onEvent(.step(.read))
@@ -104,6 +104,7 @@ public struct AutomaticPackager: Sendable {
         guard let package = PS5Output(project).package else {
             throw AppError(title: "No package was made", explanation: "There is none in \(PS5Output(project).packages.path).", suggestion: "Try again.")
         }
+        if let left = await recompiler.tidy(project) { onEvent(.note(left)) }
         return package
     }
 

@@ -57,9 +57,11 @@ final class RecompilerModel {
     private(set) var startedAt: Date?
     private(set) var isCancelling = false
     /// Also true between two games of the queue, so that nothing else starts there.
-    var isBusy: Bool { startedAt != nil || isQueueRunning }
+    var isBusy: Bool { startedAt != nil || isQueueRunning || isCleaning }
     var isWorking: Bool { startedAt != nil }
     var isQueueRunning = false
+    /// True while leftover files of projects are removed.
+    var isCleaning = false
 
     @ObservationIgnored var report: (any Error, String) -> Void = { _, _ in }
     /// Runs before a tool changes the files of the project.
@@ -220,7 +222,7 @@ final class RecompilerModel {
 
     func packageForPS5() {
         guard let kit = ps5Kit else { return }
-        step { try await self.recompiler.packageForPS5($0, sdk: $1, kit: kit, onEvent: $2) }
+        step { try await self.recompiler.finishPackage($0, sdk: $1, kit: kit, onEvent: $2) }
     }
 
     /// Runs every step from the game of the active project to a `.pkg`. `log` is the game's log from the console, to repair what stopped it there first.

@@ -121,7 +121,7 @@ import Testing
             A="$1/ps5/$3"; mkdir -p "$A/sce_sys"; echo program > "$A/eboot.bin"
             printf '{"titleId": "%s", "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "x"}}}' "$3" > "$A/sce_sys/param.json"
             """)
-        try script("backend/make-pkg.sh", "mkdir -p \"$2\"; echo pkg > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
+        try script("backend/make-pkg.sh", "mkdir -p \"$2\"; (cd \"$1\" && find game disc* -type f 2>/dev/null | sort) > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
         return PS5Kit(backend: sandbox.url("backend"), toolchain: sandbox.url("tools"))
     }
 
@@ -140,10 +140,12 @@ import Testing
         let before = try await sandbox.snapshot(sandbox.url("image"))
         let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
         #expect(FileManager.default.fileExists(atPath: package.path))
-        #expect(events.steps == AutomaticStep.allCases && events.notes.isEmpty, "\(events.notes)")
+        #expect(events.steps == AutomaticStep.allCases && events.notes.map(\.kind) == [.info], "\(events.notes)")
+        #expect(!PS5Output(project).hasGame && PS5Output(project).hasProgram, "The .pkg holds the game now")
         #expect(try await store.runs(for: project.id, limit: 9).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files, .codegen, .createProject])
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
-        #expect(try await store.runs(for: project.id, limit: 20).count { $0.kind == .ps5Files } == 1, "The unpacked game is used again")
+        #expect(try await store.runs(for: project.id, limit: 20).count { $0.kind == .ps5Files } == 2, "The game is unpacked again")
+        #expect(FileManager.default.fileExists(atPath: package.path) && !PS5Output(project).hasGame)
         #expect(try await sandbox.snapshot(sandbox.url("image")) == before, "The original files must stay as they are")
     }
 
@@ -160,19 +162,21 @@ import Testing
         draft.entrypointPath = "default.xex"
         let project = try await store.create(draft), output = PS5Output(project), events = Events(), kit = try kit()
         func has(_ path: String) -> Bool { files.fileExists(atPath: output.app.appending(path: path).path) }
+        // The stand-in for the packer writes the names of the game's files into the package.
+        func packed() -> [String] { ((try? String(contentsOf: output.package ?? output.packages, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
 
         try output.setDiscs(discs)
         try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
-        #expect(has("game/part1.bin") && has("disc2/part2.bin") && !has("game/part2.bin"))
-        #expect(events.notes.map(\.text) == ["The game has no call that changes the disc, so it may never use the others."])
+        #expect(packed() == ["disc2/default.xex", "disc2/part2.bin", "game/default.xex", "game/part1.bin"] && !has("game") && !has("disc2"))
+        #expect(events.notes.filter { $0.kind == .warning }.map(\.text) == ["The game has no call that changes the disc, so it may never use the others."])
         try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
-        #expect(try await store.runs(for: project.id, limit: 30).count { $0.kind == .ps5Files } == 2, "Both discs are used again")
+        #expect(try await store.runs(for: project.id, limit: 30).count { $0.kind == .ps5Files } == 4, "Both discs are unpacked again")
 
         try output.setDiscs([discs[0]])
         let alone = Events()
         try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: alone.handler)
-        #expect(has("game/part1.bin") && !has("disc2"))
-        #expect(alone.notes.map(\.text) == ["The game has 2 discs, and this .pkg is made without disc 2. The game stops when it asks for a disc that is missing."])
+        #expect(packed() == ["game/default.xex", "game/part1.bin"])
+        #expect(alone.notes.filter { $0.kind == .warning }.map(\.text) == ["The game has 2 discs, and this .pkg is made without disc 2. The game stops when it asks for a disc that is missing."])
     }
 
     @Test func doesNotInventCodeForACallIntoNothing() async throws {
@@ -187,7 +191,7 @@ import Testing
     @Test func triesABuildAgainOnlyWithoutAnErrorInTheCode() async throws {
         let project = try await project("good"), events = Events()
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(build: "[ $(wc -l < \"$H/builds\") -gt 1 ] || { echo Killed; exit 1; }"), onEvent: events.handler)
-        #expect(builds == 2 && events.notes.map(\.kind) == [.warning])
+        #expect(builds == 2 && events.notes.map(\.kind) == [.warning, .info])
         try FileManager.default.removeItem(at: sandbox.url("backend"))
         let broken = try kit(build: "echo 'a.cpp:3:1: error: no'; exit 1")
         await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: broken, onEvent: events.handler) } throws: { ($0 as? AppError)?.explanation == "a.cpp:3: no" }

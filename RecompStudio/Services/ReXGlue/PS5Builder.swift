@@ -269,7 +269,7 @@ extension Recompiler {
         }
     }
 
-    private static func unfinished(_ folder: URL) -> URL {
+    static func unfinished(_ folder: URL) -> URL {
         folder.deletingLastPathComponent().appending(path: ".\(folder.lastPathComponent)-unfinished", directoryHint: .isDirectory)
     }
 

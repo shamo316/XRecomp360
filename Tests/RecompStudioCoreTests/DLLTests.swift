@@ -83,12 +83,12 @@ import Testing
         let project = try await project(try await game()), events = AutomaticPackagerTests.Events(), kit = try way.kit()
         let package = try await way.packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
         #expect(FileManager.default.fileExists(atPath: package.path))
-        #expect(events.notes == [AutomaticNote(.fixed, "Added 3 DLL files of the game: adder.dll, first.dll, second.dll.")])
+        #expect(events.notes.filter { $0.kind != .info } == [AutomaticNote(.fixed, "Added 3 DLL files of the game: adder.dll, first.dll, second.dll.")])
         for name in ["default", "adder", "first", "second"] { #expect(FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/\(name)/sources.cmake").path)) }
         let manifest = try String(contentsOf: #require(try Recompiler.manifest(of: project)), encoding: .utf8)
         #expect(manifest.components(separatedBy: "function_table_base").count == 2, "first.dll and second.dll have the same address")
         try await way.packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
-        #expect(events.notes.count == 1, "They are added once")
+        #expect(events.notes.count { $0.kind != .info } == 1, "They are added once")
     }
 
     @Test func stopsBeforeTheBuildWithoutADLLThatTheGameNeeds() async throws {
@@ -115,6 +115,6 @@ import Testing
         let program = try await LiveSDK.executable("good", in: way.sandbox), events = AutomaticPackagerTests.Events()
         let project = try await project(["default.xex": program, "multi.xex": try await LiveSDK.executable("moved", in: way.sandbox)]), kit = try way.kit()
         try await way.packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
-        #expect(events.notes.map(\.kind) == [.warning] && events.notes[0].text.contains("multi.xex"))
+        #expect(events.notes.map(\.kind) == [.warning, .info] && events.notes[0].text.contains("multi.xex"))
     }
 }

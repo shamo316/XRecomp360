@@ -29,7 +29,7 @@ The project gets its name from the file, without additions such as "(USA, Europe
 
 If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
-The package and the unpacked files are in `rexglue/ps5` in the project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
+The package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
 
 More about this:
 
@@ -60,7 +60,7 @@ Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompi
 
 ## What works
 
-- **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. Each project keeps its own data.
+- **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. **Free Up Space** removes unpacked games that a finished `.pkg` holds. Each project keeps its own data.
 - **Game files:** a folder with an executable, a package (STFS or SVOD) or a disc image (GDFX). The app recognises them by their first bytes.
 - **Import:** reads an existing ReXGlue project and does not change it.
 - **Checks:** the size, date and SHA-256 of the executable, and a warning when it changes or goes missing. Packages and disc images are compared by size and date only.

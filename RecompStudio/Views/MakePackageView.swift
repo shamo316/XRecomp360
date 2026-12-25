@@ -89,8 +89,8 @@ struct AutomaticPackageView: View {
         }
         if state.isRunning { ActivityLine(recompiler: recompiler) }
         ForEach(Array(state.notes.enumerated()), id: \.offset) { _, note in
-            Label(note.text, systemImage: note.kind == .fixed ? "wrench.and.screwdriver" : "exclamationmark.triangle")
-                .foregroundStyle(note.kind == .fixed ? Color.primary : .orange)
+            Label(note.text, systemImage: note.kind == .fixed ? "wrench.and.screwdriver" : note.kind == .info ? "info.circle" : "exclamationmark.triangle")
+                .foregroundStyle(note.kind == .warning ? .orange : Color.primary)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         if let error = state.error {

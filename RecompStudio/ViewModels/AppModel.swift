@@ -27,12 +27,23 @@ final class AppModel {
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
     @ObservationIgnored private let gameAnalyzer: GameAnalyzer
+    @ObservationIgnored private let tools: Recompiler
     @ObservationIgnored private var started = false
+    /// What can be removed from the projects in the list, while the person is asked about it.
+    var cleanup: Cleanup?
+
+    struct Cleanup {
+        var projects: [(id: UUID, name: String, bytes: Int64)] = []
+        /// Projects with unpacked game files that stay, and why.
+        var kept: [(name: String, reason: String)] = []
+        var bytes: Int64 { projects.reduce(0) { $0 + $1.bytes } }
+    }
 
     init(environment: AppEnvironment) {
         store = environment.store
         logger = environment.logger
         gameAnalyzer = environment.analyzer
+        tools = environment.recompiler
         settings = environment.settings
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
@@ -50,7 +61,7 @@ final class AppModel {
         queue.isFree = { [weak self] in
             guard let self else { return true }
             // The next game becomes the active project, which an open sheet may still be about.
-            return !self.recompiler.isWorking && !self.isAskingForDiscs && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
+            return !self.recompiler.isWorking && !self.recompiler.isCleaning && !self.isAskingForDiscs && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
         }
         queue.runningChanged = { [weak self] in self?.recompiler.isQueueRunning = $0 }
         queue.report = { [weak self] in self?.report($0, title: "The selection could not be used") }
@@ -210,6 +221,36 @@ final class AppModel {
             }
             self.projects.selection = nil
             try await self.projects.reload()
+        }
+    }
+
+    /// Looks through all projects for unpacked games that a finished package holds, and asks before anything is removed.
+    func findLeftovers() {
+        guard canStartCommand, !blockedByRun() else { return }
+        recompiler.isCleaning = true
+        run("The projects could not be looked through") {
+            defer { self.recompiler.isCleaning = false }
+            var found = Cleanup()
+            for summary in try await self.store.list() {
+                guard let project = try? await self.store.load(summary.id), let left = try? await self.tools.leftovers(of: project) else { continue }
+                if left.bytes > 0 { found.projects.append((project.id, project.displayName, left.bytes)) }
+                if let reason = left.kept { found.kept.append((project.displayName, reason)) }
+            }
+            self.cleanup = found
+        }
+    }
+
+    func removeLeftovers(_ cleanup: Cleanup) {
+        guard !blockedByRun() else { return }
+        recompiler.isCleaning = true
+        run("The leftover files could not be removed") {
+            defer { self.recompiler.isCleaning = false }
+            var problem: (any Error)?
+            for item in cleanup.projects {
+                do { try await self.tools.removeLeftovers(of: try await self.store.load(item.id)) } catch { problem = error }
+            }
+            await self.recompiler.refresh()
+            if let problem { throw problem }
         }
     }
 

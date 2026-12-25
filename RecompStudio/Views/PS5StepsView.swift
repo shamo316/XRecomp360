@@ -51,14 +51,14 @@ struct PS5StepsView: View {
             }
             .textFieldStyle(.roundedBorder)
             .disabled(recompiler.isBusy)
-            step("1. Game files", state.hasGame ? output.game.path : "Copies the files out of your disc image, package or folder, which stays as it is", .ps5Files, done: state.hasGame) {
+            step("1. Game files", state.hasGame ? output.game.path : state.package != nil ? "Removed after the .pkg was made. Step 3 unpacks them again" : "Copies the files out of your disc image, package or folder, which stays as it is", .ps5Files, done: state.hasGame) {
                 Button(state.hasGame ? "Unpack Again" : "Unpack") { recompiler.unpackForPS5() }.accessibilityIdentifier("ps5.unpack").disabled(!canRun)
             }
             step("2. PS5 program", "Compiles the generated code for the PS5. The first build of a game can take long", .ps5Build, done: state.hasProgram) {
                 Button("Build") { recompiler.buildForPS5() }.accessibilityIdentifier("ps5.build").disabled(!canRun || recompiler.ps5Kit == nil || !recompiler.hasGeneratedCode)
             }
             step("3. Package", state.package?.lastPathComponent ?? "Packs the game and checks the result", .ps5Package, done: state.package != nil) {
-                Button("Make .pkg") { recompiler.packageForPS5() }.accessibilityIdentifier("ps5.package").disabled(!canRun || recompiler.ps5Kit == nil || !state.hasGame || !state.hasProgram)
+                Button("Make .pkg") { recompiler.packageForPS5() }.accessibilityIdentifier("ps5.package").disabled(!canRun || recompiler.ps5Kit == nil || !state.hasProgram)
                 if let package = state.package { Button("Show in Finder") { model.showInFinder(package) } }
             }
             if recompiler.isBusy, recompiler.automatic?.isRunning != true {
