@@ -7,11 +7,14 @@ public actor Recompiler {
     let store: any ProjectStoring
     private let logger: AppLogger
     let tools: @Sendable () -> ToolFinder
+    /// Reads the game's own pictures for the PS5 library. Without it the picture is only the name.
+    let reader: ExecutableReader?
     private var busy: Set<UUID> = []
 
-    public init(store: any ProjectStoring, logger: AppLogger, tools: @escaping @Sendable () -> ToolFinder) {
+    public init(store: any ProjectStoring, logger: AppLogger, reader: ExecutableReader? = nil, tools: @escaping @Sendable () -> ToolFinder) {
         self.store = store
         self.logger = logger
+        self.reader = reader
         self.tools = tools
     }
 

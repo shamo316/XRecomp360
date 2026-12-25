@@ -18,17 +18,24 @@ final class ProjectEditorModel: Identifiable {
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private var original: Project?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The title in the game itself, which can differ from the name of the file.
+    private(set) var gameTitle: String?
+    @ObservationIgnored private let readTitle: (GameSource) async -> String?
+    @ObservationIgnored private var titleTask: Task<Void, Never>?
+    @ObservationIgnored private var nameEdited = false
     @ObservationIgnored private var rexNameEdited = false
     @ObservationIgnored private var folderChosen = false
     @ObservationIgnored private var folderTask: Task<Void, Never>?
 
-    init(creatingIn store: any ProjectStoring) {
+    /// A new project starts with its game, which gives it a name.
+    init(creatingFrom source: GameSource, in store: any ProjectStoring, readTitle: @escaping (GameSource) async -> String?) {
         mode = .create
         issues = []
         manifest = nil
         self.store = store
+        self.readTitle = readTitle
         draft = ProjectDraft(folder: URL(filePath: "/"))
-        updateFolder()
+        use(source)
     }
 
     init(importing proposal: ImportProposal, store: any ProjectStoring) {
@@ -36,6 +43,7 @@ final class ProjectEditorModel: Identifiable {
         issues = proposal.issues
         manifest = proposal.manifest
         self.store = store
+        readTitle = { _ in nil }
         draft = proposal.draft
         rexNameEdited = true
         folderChosen = true
@@ -46,6 +54,7 @@ final class ProjectEditorModel: Identifiable {
         issues = []
         manifest = nil
         self.store = store
+        readTitle = { _ in nil }
         original = project
         rexNameEdited = true
         folderChosen = true
@@ -82,13 +91,37 @@ final class ProjectEditorModel: Identifiable {
     var displayName: String {
         get { draft.displayName }
         set {
-            draft.displayName = newValue
-            if !rexNameEdited {
-                draft.rexName = ProjectNaming.suggestedRexName(for: newValue)
-                updateFolder()
-            }
+            guard newValue != draft.displayName else { return }
+            nameEdited = true
+            setName(newValue)
         }
     }
+
+    private func setName(_ name: String) {
+        draft.displayName = name
+        guard !rexNameEdited else { return }
+        draft.rexName = ProjectNaming.suggestedRexName(for: name)
+        updateFolder()
+    }
+
+    /// Takes the name from the game, unless the person has written one.
+    private func use(_ source: GameSource) {
+        draft.gameSource = source
+        draft.entrypointPath = source.defaultEntrypoint
+        guard mode == .create else { return }
+        gameTitle = nil
+        if !nameEdited { setName(ProjectNaming.name(of: source)) }
+        titleTask?.cancel()
+        titleTask = Task {
+            let title = await readTitle(source)
+            guard !Task.isCancelled, !isSaving, draft.gameSource == source else { return }
+            gameTitle = title
+            if !nameEdited { setName(ProjectNaming.name(of: source, title: title)) }
+        }
+    }
+
+    /// The title in the game, when it is another one than the project's name.
+    var otherTitle: String? { gameTitle.flatMap { $0 == draft.displayName ? nil : $0 } }
 
     var rexName: String {
         get { draft.rexName }
@@ -113,7 +146,7 @@ final class ProjectEditorModel: Identifiable {
 
     var canSave: Bool {
         !isSaving && !draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && ProjectNaming.isValidRexName(draft.rexName) && draft.folder.path != "/"
+            && ProjectNaming.isValidRexName(draft.rexName) && (mode != .create || draft.gameSource != nil) && draft.folder.path != "/"
     }
 
     var outputFolder: URL { draft.outputFolder ?? ProjectDraft.defaultOutputFolder(for: draft.folder, origin: draft.origin) }
@@ -153,9 +186,7 @@ final class ProjectEditorModel: Identifiable {
         Task {
             guard let url = await FilePicker.gameSource(start: draft.gameSource?.url.deletingLastPathComponent()) else { return }
             attempt {
-                let source = try GameSourceDetector.detect(url)
-                draft.gameSource = source
-                draft.entrypointPath = source.defaultEntrypoint
+                use(try GameSourceDetector.detect(url))
             }
         }
     }

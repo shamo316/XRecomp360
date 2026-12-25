@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import UniformTypeIdentifiers
 
 /// Where the PS5 version of a project is kept, and what of it is there.
 public struct PS5Output: Sendable, Equatable {
@@ -268,7 +267,16 @@ extension Recompiler {
             }
             // The package, its unpacked copy for the comparison, and the packer's own files exist at the same time.
             try Self.requireSpace(3 * Self.size(output.app) + (1 << 30), at: output.root)
-            try output.finishApp()
+            var tile: Data?
+            if !output.hasIcon {
+                let game = GameSource(kind: .folder, url: output.game)
+                var card: GameCard?
+                if let reader, let program = PS5Output.executable(in: output.game) { card = try? await reader.card(program.lastPathComponent, in: game, sdk: sdk) }
+                try Task.checkCancellation()
+                tile = GameTile.draw(output.title, card)
+                onEvent(.line(OutputLine(.app, "The picture in the PS5 library is \(card?.picture != nil || card?.icon != nil ? "the game's own, with its name" : "the name of the game").")))
+            }
+            try output.finishApp(tile: tile)
             let command = ToolCommand(kit.packageScript, [output.app.path, output.packages.path], folder: output.root, environment: kit.environment(tools()))
             // A program from forced code stays marked.
             let isForced = try await store.runs(for: project.id, limit: 1_000).first { $0.kind == .ps5Build && $0.outcome == .succeeded }?.isForced ?? false
@@ -306,8 +314,8 @@ extension Recompiler {
 }
 
 extension PS5Output {
-    /// Writes the present title and icon into the app folder, so that changing them needs no new build.
-    func finishApp() throws {
+    /// Writes the present title and icon into the app folder, so that changing them needs no new build. `tile` is used when the person chose no icon.
+    func finishApp(tile: Data? = nil) throws {
         let file = app.appending(path: "sce_sys/param.json")
         do {
             guard var param = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], var names = param["localizedParameters"] as? [String: Any],
@@ -318,7 +326,7 @@ extension PS5Output {
             names[language] = name
             param["localizedParameters"] = names
             try JSONSerialization.data(withJSONObject: param, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(to: file, options: .atomic)
-            if hasIcon { try Data(contentsOf: icon).write(to: app.appending(path: "sce_sys/icon0.png"), options: .atomic) }
+            if let picture = hasIcon ? try Data(contentsOf: icon) : tile { try picture.write(to: app.appending(path: "sce_sys/icon0.png"), options: .atomic) }
         } catch {
             throw AppError.wrap(error, title: "The title and icon could not be written", suggestion: "Build the PS5 program again.")
         }
@@ -326,21 +334,13 @@ extension PS5Output {
 
     /// Keeps a picture as the icon: 512 by 512 pixels, cut to a square from its middle. The picture itself is only read.
     public func setIcon(from picture: URL) throws {
-        let side = 512
-        guard let source = CGImageSourceCreateWithURL(picture as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+        guard let source = CGImageSourceCreateWithURL(picture as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let context = GameTile.canvas() else {
             throw AppError(title: "The picture could not be read", explanation: "\(picture.lastPathComponent) is not a picture that macOS knows.", suggestion: "Choose a PNG or JPEG file.")
         }
-        let scale = CGFloat(side) / CGFloat(min(image.width, image.height))
-        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: (CGFloat(side) - size.width) / 2, y: (CGFloat(side) - size.height) / 2, width: size.width, height: size.height))
-        let data = NSMutableData()
-        guard let result = context.makeImage(), let writer = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(writer, result, nil)
-        guard CGImageDestinationFinalize(writer) else { return }
+        GameTile.fill(context, CGRect(x: 0, y: 0, width: GameTile.side, height: GameTile.side), with: image)
+        guard let data = GameTile.png(context) else { return }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try (data as Data).write(to: icon, options: .atomic)
+        try data.write(to: icon, options: .atomic)
     }
 
     public func removeIcon() throws { if hasIcon { try FileManager.default.removeItem(at: icon) } }

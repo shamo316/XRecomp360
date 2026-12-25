@@ -2,6 +2,7 @@
 //
 //   xexinfo list <folder or image>            the executables in a game source
 //   xexinfo read <folder or image> <path>     one executable: identity, sections, imports and exports
+//   xexinfo card <folder or image> <path>     the name and pictures that the console showed for the game
 //
 // Everything is read by the ReXGlue SDK's own loader and nothing is written. A file that the SDK cannot open is an
 // error. The JSON goes to standard output and messages go to standard error.
@@ -23,6 +24,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -269,6 +271,56 @@ std::string Describe(const Source& source, const std::string& path) {
                      xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), Join(quoted));
 }
 
+/** Bytes in hex, as a list of strings. The app reads the output by lines, and cuts a line that is too long. */
+std::string Lines(std::span<const u8> bytes) {
+  std::vector<std::string> lines;
+  for (size_t done = 0; done < bytes.size(); done += 4096) lines.push_back(Quoted(Hex(bytes.subspan(done, std::min<size_t>(4096, bytes.size() - done)))));
+  return Join(lines);
+}
+
+/** The larger picture of a game that came out after the console's menus had changed. It is in a container of its own, which can only be opened in an unpacked game. */
+std::string Picture(const Source& source) {
+  const fs::path file = source.root / "nxeart";
+  if (source.image || !fs::is_regular_file(file)) return "null";
+  try {
+    return Lines(Source(file).Read("nxeslot.jpg", 16 << 20));
+  } catch (const std::exception&) {
+    return "null";
+  }
+}
+
+/** A game keeps its name and small picture in a resource that is named after its title ID. Not every executable has one. */
+std::string Card(const Source& source, const std::string& path) {
+  const std::vector<u8> file = source.Read(path);
+  auto parsed = REX_FILES()->ParseXEX(file);
+  if (!parsed) Fail(parsed.error().GetDescription());
+  const IXEXImage& xex = **parsed;
+  const std::string picture = R"("picture":)" + Picture(source), none = R"("title":null,"icon":null,)" + picture;
+  const auto* info = xex.GetOptHeader<XEXOptExecutionInfo>(kXEXHeaderExecutionInfo);
+  const auto* resources = xex.GetOptHeader<XEXOptResourceInfo>(kXEXHeaderResourceInfo);
+  if (!info || !resources) return none;
+  Memory memory;
+  memory.base = xex.GetOptHeaderValue(kXEXHeaderImageBaseAddress).value_or(xex.GetSecurity().load_address);
+  memory.bytes.resize(std::max(xex.GetImageSize(), xex.GetSecurity().image_size));
+  if (auto decoded = (*parsed)->Decode(file, memory.bytes); !decoded) Fail(decoded.error().GetDescription());
+
+  const std::string wanted = std::format("{:08X}", static_cast<u32>(info->title_id));
+  const u32 bytes = resources->size, count = bytes < 4 ? 0 : (bytes - 4) / sizeof(XEXResource);
+  for (u32 i = 0; i < count; ++i) {
+    const XEXResource& resource = resources->resources[i];
+    if (std::string_view(resource.name, 8) != wanted) continue;
+    const u8* data = memory.At(static_cast<u32>(resource.address), static_cast<u32>(resource.size));
+    const auto card = data ? REX_FILES()->OpenXDBF(data, static_cast<u32>(resource.size)) : nullptr;
+    if (!card || !card->IsValid()) return none;
+    const std::string title = card->GetTitle();
+    const auto icon = card->GetIcon();
+    // The text is UTF-8 and goes out in hex like the picture, so nothing in it can break the JSON.
+    const auto text = std::span(reinterpret_cast<const u8*>(title.data()), title.size());
+    return std::format(R"("title":{},"icon":{},{})", title.empty() ? "null" : Quoted(Hex(text)), icon ? Lines(std::span(icon.buffer, icon.size)) : "null", picture);
+  }
+  return none;
+}
+
 std::string Run(const std::vector<std::string>& args) {
   if (args.size() == 2 && args[0] == "list") {
     std::vector<std::string> rows;
@@ -276,7 +328,8 @@ std::string Run(const std::vector<std::string>& args) {
     return R"("executables":)" + Join(rows);
   }
   if (args.size() == 3 && args[0] == "read") return Describe(Source(args[1]), args[2]);
-  Fail("usage: xexinfo list <folder or image> | xexinfo read <folder or image> <path>");
+  if (args.size() == 3 && args[0] == "card") return Card(Source(args[1]), args[2]);
+  Fail("usage: xexinfo list <folder or image> | xexinfo read <folder or image> <path> | xexinfo card <folder or image> <path>");
 }
 
 }  // namespace

@@ -9,9 +9,14 @@ struct ProjectEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                names
-                if !editor.issues.isEmpty { importIssues }
-                originalFiles
+                if editor.mode == .create {
+                    originalFiles
+                    names
+                } else {
+                    names
+                    if !editor.issues.isEmpty { importIssues }
+                    originalFiles
+                }
                 writtenFolders
             }
             .formStyle(.grouped)
@@ -50,9 +55,16 @@ struct ProjectEditorView: View {
     }
 
     private var names: some View {
-        Section(editor.title) {
+        Section(editor.mode == .create ? "Name" : editor.title) {
             TextField("Name", text: $editor.displayName, prompt: Text("Title of the game"))
                 .accessibilityIdentifier("editor.name")
+            if let title = editor.otherTitle {
+                HStack {
+                    Text("Title in the game: \(title)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Spacer()
+                    Button("Use This Title") { editor.displayName = title }.controlSize(.small).accessibilityIdentifier("editor.useTitle")
+                }
+            }
             TextField("ReXGlue name", text: $editor.rexName, prompt: Text("mygame"))
                 .accessibilityIdentifier("editor.rexName")
             if let problem = editor.rexNameProblem {
@@ -72,10 +84,16 @@ struct ProjectEditorView: View {
         }
     }
 
+    /// A new project always has a game.
+    private var clearGame: (@MainActor () -> Void)? {
+        if editor.mode == .create { return nil }
+        return { editor.clearGameSource() }
+    }
+
     private var originalFiles: some View {
         Section {
             PathField(title: "Game", url: editor.draft.gameSource?.url, placeholder: "Folder, package or disc image",
-                      clear: { editor.clearGameSource() }, choose: { editor.chooseGameSource() })
+                      clear: clearGame, choose: { editor.chooseGameSource() })
             if let source = editor.draft.gameSource {
                 LabeledContent("Kind", value: source.kind.label)
             }
@@ -87,9 +105,9 @@ struct ProjectEditorView: View {
                           clear: { editor.clearExecutable() }, choose: { editor.chooseExecutable() })
             }
         } header: {
-            Text("Original game files")
+            Text(editor.mode == .create ? "New Project" : "Original game files")
         } footer: {
-            Text("Optional for now. XRecomp360 only reads these files.").foregroundStyle(.secondary)
+            Text(editor.mode == .create ? "XRecomp360 only reads these files." : "Optional for now. XRecomp360 only reads these files.").foregroundStyle(.secondary)
         }
     }
 

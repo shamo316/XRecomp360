@@ -45,6 +45,36 @@ public enum ProjectNaming {
         return first.isLetter ? kept : "game_" + trimmed
     }
 
+    /// The name of a game without what collections add to file names, such as "Example Game - Part Two (USA, Europe) (En,Fr,De) [!]".
+    /// `nil` when nothing is left that could be a name.
+    public static func tidied(_ name: String) -> String? {
+        var text = name.replacing(/[®™©]/, with: "")
+        text = text.replacing(/\s*(\([^()]*\)|\[[^\[\]]*\])/, with: " ")
+        if !text.trimmingCharacters(in: .whitespaces).contains(" ") { text = text.replacing(/[_.]+/, with: " ") }
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " -_"))
+        // "Example, The - Part Two" is sorted by its second word in some collections.
+        if let match = text.wholeMatch(of: /([^,]+), (The|A|An)( - .+)?/) { text = "\(match.2) \(match.1)\(match.3 ?? "")" }
+        return text.contains { $0.isLetter || $0.isNumber } ? text : nil
+    }
+
+    /// The tidied name of a disc image, package or folder.
+    public static func name(of source: GameSource) -> String {
+        var name = source.url.lastPathComponent
+        for ending in [".iso", ".xiso", ".xex"] where source.kind != .folder && name.lowercased().hasSuffix(ending) { name = String(name.dropLast(ending.count)) }
+        return tidied(name) ?? name
+    }
+
+    /// The name for a new project. A file name is usually the full name, and the title in the game is often shortened,
+    /// so that title is only used when the file has a name such as "disc1" or the number of a package.
+    public static func name(of source: GameSource, title: String?) -> String {
+        let name = name(of: source)
+        guard let title else { return name }
+        let general: Set = ["game", "games", "disc", "disk", "dvd", "image", "iso", "xiso", "xbox", "default", "files", "data", "extracted", "new", "folder", "untitled"]
+        let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map { $0.trimmingCharacters(in: .decimalDigits) }
+        let isNumber = name.wholeMatch(of: /[0-9A-Fa-f]{8,}/) != nil
+        return isNumber || !words.contains { $0.count > 2 && !general.contains($0) } ? title : name
+    }
+
     public static func isValidRexName(_ name: String) -> Bool {
         name.wholeMatch(of: /[A-Za-z][A-Za-z0-9_]*/) != nil
     }

@@ -140,6 +140,12 @@ final class RecompilerModel {
         }
     }
 
+    /// The newest SDK, whatever the active project uses.
+    func installedSDK() async -> SDKInstallation? {
+        guard case .ready(let sdk) = try? await manager.resolve(version: nil, commit: nil) else { return nil }
+        return sdk
+    }
+
     func refreshTools() async {
         guard !isCheckingTools else { return }
         isCheckingTools = true

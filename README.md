@@ -46,7 +46,7 @@ This is an experiment. Two games were played on one PS5 (system 13.60) this way.
 
 What it does by itself, what it cannot do, and how to repair a game that stopped on the console: [docs/automatic-package.md](docs/automatic-package.md).
 
-What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen under Build Tools and PS5 Backend. The name, app id and icon can be changed under **Step by Step**, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
+What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen under Build Tools and PS5 Backend. The picture in the PS5 library shows the game and its name. The name, app id and icon can be changed under **Step by Step**, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
 
 The package and the unpacked files are in `ps5` in the ReXGlue project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on your own console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -54,7 +54,7 @@ It works with games that start from one `default.xex`. Projects with several rel
 
 ## What works
 
-- **Projects:** create, edit, search, make active, remove from the list, and open again from its folder. Each project keeps its own data.
+- **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. Each project keeps its own data.
 - **Game files:** a folder with an executable, a package (STFS or SVOD) or a disc image (GDFX). The app recognises them by their first bytes.
 - **Import:** reads an existing ReXGlue project and does not change it.
 - **Checks:** the size, date and SHA-256 of the executable, and a warning when it changes or goes missing. Packages and disc images are compared by size and date only.

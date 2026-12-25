@@ -6,7 +6,8 @@
 
 | Situation | What the app does |
 |---|---|
-| New game | Makes the project, names it after the file, picks an app id, reads the executable |
+| New game | Makes the project, names it after the file without additions such as "(USA, Europe) (En,Fr)", picks an app id, reads the executable |
+| No icon was chosen | Draws the picture for the PS5 library from the game's own picture and the project's name, see below |
 | A game with a profile in the app (`SDKData/profiles`) | Adds its function hints and its fixes, only for exactly the same code and a tested ReXGlue version. Own hooks of the project stay |
 | ReXGlue reports a branch to a place in no function | Adds a function start there and generates again. If there turns out to be no code, it takes the hint back and stops |
 | ReXGlue ends a function too early. It does not report this, and the compiler fails much later | Finds jumps out of a function right after code generation, and lets the function go on to the start of the next one |
@@ -15,6 +16,18 @@
 | The game was unpacked before | Uses the files again, unless the image changed. A game folder is always copied again |
 
 The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-setup.md).
+
+## The game in the PS5 library
+
+The name under the picture is the project's name, or the one under **Step by Step**. The picture is made each time a package is made:
+
+- Games from about 2009 on carry a file `nxeart` with a picture of 420 by 320 pixels. It fills the tile, with the name below.
+- Other games have a picture of 64 by 64 pixels in the executable. It is shown larger in the middle, above the name.
+- If neither can be read, the tile holds the name alone.
+
+An icon chosen under **Step by Step** is used as it is. The pictures come from the game file of the person who makes the package. They stay in that project, and none of them is in this repository or the app.
+
+A file name such as `game.iso` or the number of a package says nothing, so the project then takes the title in the game itself. Reading that needs ReXGlue, so it works after the first setup.
 
 ## After a crash on the console
 

@@ -81,6 +81,23 @@ import Testing
         #expect(suggestion.isEmpty || ProjectNaming.isValidRexName(suggestion))
     }
 
+    @Test(arguments: [
+        ("Silent Valley - Rainfall (USA, Europe) (En,Fr,De,Es,It,Pt)", "Silent Valley - Rainfall"), ("Star Garden 3 [!] (Disc 1)", "Star Garden 3"), ("Star_Garden_3", "Star Garden 3"),
+        ("Garden, The - Part Two (Japan)", "The Garden - Part Two"), ("Rain® Valley™", "Rain Valley"), ("Dr. Rain's Valley", "Dr. Rain's Valley"), ("例のゲーム (Japan)", "例のゲーム"),
+        ("Rain, Snow", "Rain, Snow"), ("(USA)", nil), ("", nil),
+    ] as [(String, String?)])
+    func tidiesNames(name: String, expected: String?) { #expect(ProjectNaming.tidied(name) == expected) }
+
+    @Test func namesAProjectAfterItsGame() {
+        func name(_ file: String, _ kind: GameSourceKind = .discImage, title: String? = "Valley: SE") -> String { ProjectNaming.name(of: GameSource(kind: kind, url: URL(filePath: "/games/\(file)")), title: title) }
+        #expect(name("Silent Valley (USA).iso") == "Silent Valley")
+        #expect(name("Silent Valley (USA).xiso.ISO") == "Silent Valley")
+        #expect(name("Mr. Valley", .folder) == "Mr. Valley", "A folder has no file name ending")
+        #expect(name("game.iso") == "Valley: SE" && name("Disc1.iso") == "Valley: SE" && name("SV.iso") == "Valley: SE")
+        #expect(name("5A4B3C2D1E0F5A4B3C2D", .package) == "Valley: SE")
+        #expect(name("game.iso", title: nil) == "game" && name("(USA).iso", title: nil) == "(USA)")
+    }
+
     @Test func detectsFoldersAndPackages() throws {
         #expect(try GameSourceDetector.detect(sandbox.folder("game")).kind == .folder)
         for magic in ["CON ", "LIVE", "PIRS"] {

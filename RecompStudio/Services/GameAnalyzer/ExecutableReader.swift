@@ -37,6 +37,25 @@ public actor ExecutableReader {
         return info
     }
 
+    /// The name and pictures of a game. A part that the game does not have is `nil`.
+    public func card(_ path: String, in source: GameSource, sdk: SDKInstallation) async throws -> GameCard {
+        struct Output: Decodable { var title: String?, icon: [String]?, picture: [String]? }
+        let output = try await run(["card", source.url.path, path], sdk: sdk, as: Output.self)
+        let title = output.title.flatMap(Self.bytes).map { String(decoding: $0, as: UTF8.self) }.flatMap(ProjectNaming.tidied)
+        return GameCard(title: title, icon: output.icon.flatMap { Self.bytes($0.joined()) }, picture: output.picture.flatMap { Self.bytes($0.joined()) })
+    }
+
+    private static func bytes(_ hex: String) -> Data? {
+        let digits = Array(hex.utf8)
+        guard digits.count.isMultiple(of: 2) else { return nil }
+        var data = Data(capacity: digits.count / 2)
+        for index in stride(from: 0, to: digits.count, by: 2) {
+            guard let high = Character(UnicodeScalar(digits[index])).hexDigitValue, let low = Character(UnicodeScalar(digits[index + 1])).hexDigitValue else { return nil }
+            data.append(UInt8(high << 4 | low))
+        }
+        return data
+    }
+
     private func run<Output: Decodable>(_ arguments: [String], sdk: SDKInstallation, as type: Output.Type) async throws -> Output {
         let helper = try await helper(for: sdk)
         var environment = tools().environment

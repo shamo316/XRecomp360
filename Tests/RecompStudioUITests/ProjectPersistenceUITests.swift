@@ -10,15 +10,25 @@ final class ProjectPersistenceUITests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appending(path: "RecompStudioUI-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
 
+        let game = root.appending(path: "Example Game - Second Edition (USA) (En,Fr)")
+        try FileManager.default.createDirectory(at: game, withIntermediateDirectories: true)
+
         let app = XCUIApplication()
         app.launchEnvironment["RECOMPSTUDIO_DATA_ROOT"] = root.path
         app.launch()
 
         app.typeKey("n", modifierFlags: .command)
+        let panel = app.windows["open-panel"], path = app.textFields["PathTextField"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        XCTAssertTrue(path.waitForExistence(timeout: 10))
+        path.typeKey("a", modifierFlags: .command)
+        path.typeText(game.path + "\r")
+        XCTAssertTrue(path.waitForNonExistence(timeout: 10))
+        panel.buttons["OKButton"].click()
         let name = app.textFields["editor.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.click()
-        name.typeText("Example Game - Second Edition")
+        XCTAssertEqual(name.value as? String, "Example Game - Second Edition")
         XCTAssertEqual(app.textFields["editor.rexName"].value as? String, "examplegame")
         app.buttons["editor.save"].click()
         XCTAssertTrue(name.waitForNonExistence(timeout: 10))

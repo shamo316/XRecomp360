@@ -43,6 +43,11 @@ public actor GameAnalyzer {
         }
     }
 
+    /// The name and pictures that the game carries, or `nil` when they cannot be read. No step depends on them.
+    public func card(_ source: GameSource, entrypoint: String, sdk: SDKInstallation) async -> GameCard? {
+        try? await reader.card(entrypoint, in: source, sdk: sdk)
+    }
+
     /// Other executables in the game, which can be DLL modules.
     public func otherExecutables(_ project: Project, sdk: SDKInstallation) async throws -> [ExecutableFile] {
         guard let source = project.gameSource else { return [] }

@@ -127,6 +127,62 @@ import Testing
         #expect(throws: AppError.self) { try output.setIcon(from: sandbox.file("text.png", "no picture")) }
     }
 
+    private func picture(_ width: Int, _ height: Int, red: CGFloat) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: red, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(GameTile.png(context))
+    }
+
+    /// The colour of one pixel, counted from the top left.
+    private func pixel(_ data: Data, _ x: Int, _ y: Int) throws -> [UInt8] {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil)), image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 512 && image.height == 512)
+        let context = try #require(GameTile.canvas())
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 512, height: 512))
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self), start = y * context.bytesPerRow + x * 4
+        return (0..<3).map { bytes[start + $0] }
+    }
+
+    @Test func drawsTheGameForTheLibrary() throws {
+        let wide = GameCard(title: "x", icon: try picture(64, 64, red: 0.5), picture: try picture(420, 320, red: 1))
+        let large = try #require(GameTile.draw("Example - Part Two", wide))
+        #expect(try pixel(large, 256, 40)[0] > 240, "The large picture fills the tile")
+        let small = try #require(GameTile.draw("Example - Part Two", GameCard(icon: try picture(64, 64, red: 1))))
+        #expect(try pixel(small, 256, 150)[0] > 240 && pixel(small, 20, 150)[0] < 120, "The small picture is in the middle, on a dark ground")
+        let name = try #require(GameTile.draw("Example", nil)), other = try #require(GameTile.draw("Another", GameCard(icon: Data("no picture".utf8))))
+        #expect(name != other, "The name is on the tile")
+        for title in ["", "I", String(repeating: "Long name of a game ", count: 20), String(repeating: "W", count: 90)] { #expect(GameTile.draw(title, nil) != nil) }
+    }
+
+    @Test func theGameIsOnTheTileUnlessAnIconWasChosen() async throws {
+        let project = try await readyProject(), kit = try kit(), output = PS5Output(project)
+        try await recompiler.unpackForPS5(project, sdk: sdk) { _ in }
+        try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        let shown = output.app.appending(path: "sce_sys/icon0.png")
+        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil))
+        try output.setIcon(from: sandbox.file("own.png", picture(100, 100, red: 1)))
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(try Data(contentsOf: shown) == Data(contentsOf: output.icon))
+        try output.removeIcon()
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil))
+    }
+
+    /// What the games of the person running the tests have. LIVE_CARDS is a folder with disc images or unpacked games, and LIVE_TILES a folder for the pictures.
+    @Test(.enabled(if: LiveSDK.isPresent && ProcessInfo.processInfo.environment["LIVE_CARDS"] != nil)) func readsRealCards() async throws {
+        let environment = ProcessInfo.processInfo.environment, folder = URL(filePath: try #require(environment["LIVE_CARDS"])), tiles = URL(filePath: try #require(environment["LIVE_TILES"]))
+        let reader = ExecutableReader(cache: LiveSDK.helpers, logger: AppLogger(folder: sandbox.url("logs")), tools: { ToolFinder() })
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() {
+            guard let source = try? GameSourceDetector.detect(folder.appending(path: name)), source.kind != .folder || PS5Output.executable(in: source.url) != nil else { continue }
+            let card = try await reader.card("default.xex", in: source, sdk: LiveSDK.sdk), title = ProjectNaming.name(of: source, title: card.title)
+            print("CARD \(name): “\(card.title ?? "")”, project “\(title)”, icon \(card.icon?.count ?? 0), picture \(card.picture?.count ?? 0)")
+            #expect(card.icon != nil && card.title != nil)
+            try #require(GameTile.draw(title, card)).write(to: tiles.appending(path: "\(name).png"))
+        }
+    }
+
     /// The whole way with the real tools and a game of your own. PS5_LIVE_GAME is a disc image, package or folder, PS5_LIVE_OUT an empty or
     /// new folder, and PS5_LIVE_HINTS a list such as 0x82000000,0x82000100:0x40.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PS5_LIVE_GAME"] != nil)) func realTools() async throws {

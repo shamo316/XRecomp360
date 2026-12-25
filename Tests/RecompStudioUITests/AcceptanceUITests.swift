@@ -43,11 +43,13 @@ final class AcceptanceUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["dashboard.unchanged"].firstMatch.waitForExistence(timeout: 10))
         snap("03-dashboard-imported")
 
+        try FileManager.default.createDirectory(at: root.appending(path: "Empty Game (USA) (En,Fr)"), withIntermediateDirectories: true)
         app.typeKey("n", modifierFlags: .command)
+        choose("Empty Game (USA) (En,Fr)")
         let name = app.textFields["editor.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.click()
-        name.typeText("Second game")
+        XCTAssertEqual(name.value as? String, "Empty Game")
+        rename(name, "Second game")
         app.buttons["Choose Executable"].click()
         choose("wrong.xex")
         let message = app.staticTexts.containing(NSPredicate(format: "value CONTAINS 'This is not an Xbox 360 executable'")).firstMatch
@@ -59,10 +61,10 @@ final class AcceptanceUITests: XCTestCase {
         snap("05-projects")
 
         section("dashboard")
-        XCTAssertTrue(app.staticTexts["No game is chosen."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Choose Executable…"].waitForExistence(timeout: 10))
         snap("06-dashboard-warnings")
         section("gameAnalyzer")
-        XCTAssertTrue(app.buttons["Choose Game…"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["analyzer.analyze"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["analyzer.analyze"].isEnabled)
         snap("07-gameAnalyzer")
         section("compatibility")
@@ -99,6 +101,7 @@ final class AcceptanceUITests: XCTestCase {
         section("projects")
         snap("18-projects-light")
         app.typeKey("n", modifierFlags: .command)
+        choose("game")
         XCTAssertTrue(app.buttons["editor.save"].waitForExistence(timeout: 10))
         snap("19-form-light")
     }
@@ -111,6 +114,7 @@ final class AcceptanceUITests: XCTestCase {
         create("Folder game", game: "game")
         snap("40-projects")
         app.typeKey("n", modifierFlags: .command)
+        choose("game")
         XCTAssertTrue(app.buttons["editor.save"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["editor.save"].isHittable)
         snap("41-form")
@@ -197,12 +201,10 @@ final class AcceptanceUITests: XCTestCase {
 
         app.launch()
         app.typeKey("n", modifierFlags: .command)
+        choose("big")
         let name = app.textFields["editor.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.click()
-        name.typeText("Large")
-        app.buttons["Choose Game"].click()
-        choose("big")
+        rename(name, "Large")
         XCTAssertTrue(app.staticTexts[big.path].waitForExistence(timeout: 10))
         app.buttons["editor.save"].click()
         XCTAssertTrue(app.staticTexts["Calculating checksum"].waitForExistence(timeout: 5))
@@ -488,14 +490,19 @@ final class AcceptanceUITests: XCTestCase {
 
     private func create(_ title: String, game: String) {
         app.typeKey("n", modifierFlags: .command)
+        choose(game)
         let name = app.textFields["editor.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        name.click()
-        name.typeText(title)
-        app.buttons["Choose Game"].click()
-        choose(game)
+        rename(name, title)
         app.buttons["editor.save"].click()
         XCTAssertTrue(name.waitForNonExistence(timeout: 10))
+    }
+
+    /// Writes over the name that came from the game.
+    private func rename(_ field: XCUIElement, _ name: String) {
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(name)
     }
 
     private func section(_ id: String) {

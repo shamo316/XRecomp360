@@ -119,7 +119,7 @@ struct PS5StepsView: View {
                 Button("Save") { recompiler.setPS5(title: title, appID: appID) }.disabled(title == output.title && appID == output.appID)
                 Divider().frame(height: 16)
                 Button(state.hasIcon ? "Change Icon…" : "Choose Icon…") { recompiler.choosePS5Icon() }
-                if state.hasIcon { Button("Standard Icon") { recompiler.removePS5Icon() } }
+                if state.hasIcon { Button("Use the Game's Picture") { recompiler.removePS5Icon() } }
             }
             .textFieldStyle(.roundedBorder)
             .disabled(recompiler.isBusy)

@@ -20,11 +20,13 @@ final class AppModel {
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
+    @ObservationIgnored private let gameAnalyzer: GameAnalyzer
     @ObservationIgnored private var started = false
 
     init(environment: AppEnvironment) {
         store = environment.store
         logger = environment.logger
+        gameAnalyzer = environment.analyzer
         settings = environment.settings
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
@@ -80,7 +82,18 @@ final class AppModel {
     func newProject() {
         guard canStartCommand, !blockedByRun() else { return }
         section = .projects
-        editor = ProjectEditorModel(creatingIn: store)
+        pick {
+            await FilePicker.gameSource(start: nil)
+        } then: { url in
+            let source = try GameSourceDetector.detect(url)
+            self.editor = ProjectEditorModel(creatingFrom: source, in: self.store) { await self.title(of: $0) }
+        }
+    }
+
+    /// The title in the game itself. Reading it needs ReXGlue, so there is none before its setup.
+    private func title(of source: GameSource) async -> String? {
+        guard let entrypoint = source.defaultEntrypoint, let sdk = await recompiler.installedSDK() else { return nil }
+        return await gameAnalyzer.card(source, entrypoint: entrypoint, sdk: sdk)?.title
     }
 
     func edit(_ id: UUID) {
@@ -220,7 +233,7 @@ final class AppModel {
         for summary in try await store.list() {
             if let known = try? await store.load(summary.id), known.origin == .created, known.gameSource.map({ PathValidator.canonicalPath($0.url) }) == PathValidator.canonicalPath(source.url) { return known }
         }
-        let name = source.kind == .discImage ? source.url.deletingPathExtension().lastPathComponent : source.url.lastPathComponent
+        let name = ProjectNaming.name(of: source, title: await title(of: source))
         let suggested = ProjectNaming.suggestedRexName(for: name), rexName = ProjectNaming.isValidRexName(suggested) ? suggested : "game"
         var draft = ProjectDraft(folder: await store.suggestedFolder(for: rexName))
         draft.displayName = name
