@@ -25,6 +25,68 @@
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
    )
      set(${out_var}
+--- a/include/rex/guest.h
++++ b/include/rex/guest.h
+@@ -122,6 +122,19 @@ class IPhysicalWriteWatch {
+    * @return The guard, destroyed to release the lock. Listeners run under it.
+    */
+   [[nodiscard]] virtual ScopeGuard LockWriteWatches() = 0;
++
++  /**
++   * Watches each page of a range until the title next reads or writes it. Added for XRecomp360.
++   */
++  virtual void WatchPhysicalReads([[maybe_unused]] PhysicalRange range) {}
++
++  /**
++   * Takes the addresses of the first accesses in watched pages since the last call. The highest bit
++   * is set for a write.
++   *
++   * @return How many were written to out.
++   */
++  [[nodiscard]] virtual u32 TakePhysicalReads([[maybe_unused]] std::span<u32> out) { return 0; }
+ };
+ 
+ /** Raises graphics interrupts into the title from host threads. */
+--- a/include/rex/kernel/heap.h
++++ b/include/rex/kernel/heap.h
+@@ -547,6 +547,14 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
+    */
+   void EnableAccessCallbacks(u32 physical_address, u32 length,
+                              bool enable_invalidation_notifications, bool enable_data_providers);
++  /** Takes the host access from the writable pages of a physical range. */
++  void WatchReads(u32 physical_address, u32 length);
++
++  /** Ends the wait for a read of one host page. The caller holds watch_mutex_. */
++  bool TakeReadWatch(u32 virtual_address);
++
++  /** Closes the pages again that wait for a read, after a change of protection. The caller holds watch_mutex_. */
++  void KeepReadWatches(u32 system_page_first, u32 system_page_last);
+   /**
+    * Triggers the physical memory access callbacks of the watched pages in a range.
+    *
+@@ -803,6 +811,10 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
+                                            bool enable_invalidation_notifications,
+                                            bool enable_data_providers);
+ 
++  /** See IPhysicalWriteWatch. The next access gives a page its host access back. */
++  void WatchPhysicalReads(u32 physical_address, u32 length);
++  u32 TakePhysicalReads(std::span<u32> out);
++
+   /**
+    * Allocates virtual memory from the system heap, kept apart from title memory but reachable with
+    * normal guest virtual addresses. The heap commits whole 4 KiB pages. With kSystemHeapTitle the
+@@ -973,6 +985,11 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
+   std::mutex allocators_mutex_;
+   std::vector<GuestAllocator*> allocators_;      /**< Every live guest allocator, for the plots. */
+   std::vector<const WorkspaceHeap*> workspaces_; /**< Every live workspace, for the plots. */
++  /** Accesses that ended a wait for a read, see TakePhysicalReads. Guarded by watch_mutex_. */
++  std::array<u32, 64> title_reads_{};
++  u32 title_read_count_ = 0;
++  /** A bit for each host page that waits for a read, guarded by watch_mutex_. */
++  std::vector<u64> read_watched_pages_;
+ };
+ 
+ }  // namespace rex::kernel
 --- a/include/rex/platform/native_window.h
 +++ b/include/rex/platform/native_window.h
 @@ -20,6 +20,7 @@ struct NativeWindow {
@@ -637,7 +699,17 @@
  #include "gpu/xenos/xenos_graphics_driver_base.h"
  #include "gpu/xenos/physical_memory.h"
  #include "gpu/xenos/xenos_counters.h"
-@@ -1035,6 +1036,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+@@ -49,6 +50,9 @@ using namespace rex::xenos;
+ namespace {
+ 
+ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
++  if (value == "auto") {
++    return ReadbackResolveMode::kAuto;
++  }
+   if (value == "fast") {
+     return ReadbackResolveMode::kFast;
+   }
+@@ -1035,6 +1039,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
    reader->AdvanceRead((count - 4) * sizeof(u32));
  
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
@@ -645,9 +717,19 @@
    if (graphics_system_) {
      graphics_system_->NotifySwap();
    }
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -48,6 +48,7 @@ class Shader;
+ 
+ enum class ReadbackResolveMode : u8 {
+   kDisabled,
++  kAuto, /**< kFast, but only for results that the title reads. Vulkan only. */
+   kFast,
+   kSome,
+   kFull,
 --- /dev/null
 +++ b/src/gpu/xenos/host/picture_counts.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,70 @@
 +/**
 + * @file        gpu/xenos/host/picture_counts.h
 + *
@@ -681,6 +763,7 @@
 +  std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
 +  std::atomic<u32> longest_shader_us = 0;
 +  std::atomic<u32> all_shaders_us = 0;
++  std::atomic<u32> results_read = 0; /**< Parts of pictures that the title reads. */
 +
 +  /** Call on a creation thread after each pipeline. */
 +  void ShaderMade(u32 us) {
@@ -1320,6 +1403,144 @@
      }
    }
  
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -19,6 +19,7 @@
+ #include <rex/bit.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
++#include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include <rex/math.h>
+ #include <rex/memory.h>
+@@ -99,7 +100,76 @@ void SharedMemory::ShutdownCommon() {
+   num_system_page_flags_ = 0;
+ }
+ 
++void SharedMemory::KeepResultsInSharedPages(u32 start, u32 length) {
++  const u32 page_size = 1 << page_size_log2_;
++  if (page_size <= kGuestPageSize) {
++    return;
++  }
++  constexpr size_t kMostPages = 2048;
++  const u32 end = start + length;
++  const auto keep = [&](u32 page) {
++    const u32 page_start = page << page_size_log2_;
++    if (start <= page_start && end - page_start >= page_size) {
++      kept_pages_.erase(page);  // all of it is the result, so any write by the title is meant for it
++      return;
++    }
++    const u8* const memory = GetPhysicalForRead(physical_memory_, page_start, page_size);
++    if (!memory) {
++      return;
++    }
++    if (kept_pages_.size() >= kMostPages) {
++      kept_pages_.clear();
++    }
++    KeptPage& kept = kept_pages_[page];
++    if (kept.title_data.empty()) {
++      kept.title_data.resize(page_size);
++    }
++    for (u32 i = 0; i < page_size / kGuestPageSize; ++i) {
++      const u32 at = page_start + i * kGuestPageSize;
++      if (at >= start && at + kGuestPageSize <= end) {
++        kept.blocks |= 1 << i;
++        std::memcpy(kept.title_data.data() + i * kGuestPageSize, memory + i * kGuestPageSize,
++                    kGuestPageSize);
++      }
++    }
++    if (!kept.blocks) {
++      kept_pages_.erase(page);
++    }
++  };
++  const u32 page_first = start >> page_size_log2_, page_last = (end - 1) >> page_size_log2_;
++  if (!kept_pages_.empty() && page_last - page_first > 1) {
++    std::erase_if(kept_pages_, [&](const auto& entry) {
++      return entry.first > page_first && entry.first < page_last;
++    });
++  }
++  keep(page_first);
++  if (page_last != page_first) {
++    keep(page_last);
++  }
++}
++
++u32 SharedMemory::GetKeptBlocks(u32 page, const u8* title_data) {
++  const auto found = kept_pages_.find(page);
++  if (found == kept_pages_.end()) {
++    return 0;
++  }
++  KeptPage& kept = found->second;
++  for (u32 i = 0; i < 32; ++i) {
++    const u32 at = i * kGuestPageSize;
++    if ((kept.blocks >> i & 1) &&
++        std::memcmp(kept.title_data.data() + at, title_data + at, kGuestPageSize) != 0) {
++      kept.blocks &= ~(static_cast<u32>(1) << i);
++    }
++  }
++  const u32 blocks = kept.blocks;
++  if (!blocks) {
++    kept_pages_.erase(found);
++  }
++  return blocks;
++}
++
+ void SharedMemory::InvalidateAllPages() {
++  kept_pages_.clear();
+   auto lock = AcquireLock();
+ 
+   for (u64& bits : system_page_flags_valid_) {
+@@ -274,6 +344,7 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
+ 
+   FireWatches(page_first, page_last, true);
+ 
++  KeepResultsInSharedPages(start, length);
+   MarkRangeValid(start, length, true);
+ }
+ 
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -15,6 +15,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <utility>
++#include <unordered_map>
+ #include <vector>
+ 
+ #include <rex/memory.h>
+@@ -130,7 +131,20 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   bool IsRangeValid(const ScopeGuard& lock, u32 start, u32 length) const;
+ 
++  /**
++   * Remembers what the title's memory holds where the GPU wrote only a part of a host page. A host
++   * page can be larger than the 4 KiB pages of the console. The title can then write next to a GPU
++   * result without meaning the result, which must not be replaced by the title's old data. Call it
++   * on the GPU thread after the GPU wrote a range, and after the range was copied to the title.
++   */
++  void KeepResultsInSharedPages(u32 start, u32 length);
++
+  protected:
++  static constexpr u32 kGuestPageSize = 4096;
++  /** The 4 KiB blocks of a host page, one bit each, in which the GPU result is still the newest. */
++  u32 GetKeptBlocks(u32 page, const u8* title_data);
++  bool HasKeptPages() const { return !kept_pages_.empty(); }
++
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+   /** Implementations call it from their initialization. */
+   void InitializeCommon();
+@@ -176,6 +190,11 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) = 0;
+ 
+  private:
++  struct KeptPage {
++    u32 blocks = 0;
++    std::vector<u8> title_data;
++  };
++  std::unordered_map<u32, KeptPage> kept_pages_;  // used by the GPU thread only
+   IPhysicalMemory& physical_memory_;
+   IPhysicalWriteWatch& write_watch_;
+ 
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
 @@ -33,6 +33,7 @@
@@ -1377,7 +1598,132 @@
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
      current_guest_graphics_pipeline_ = pipeline;
      current_external_graphics_pipeline_ = VK_NULL_HANDLE;
-@@ -4791,9 +4803,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4148,11 +4160,77 @@ bool VulkanCommandProcessor::IssueCopy() {
+   return IssueCopyReadbackResolvePath();
+ }
+ 
+-bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+-  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+-  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+-  const VkDevice device = vulkan_device->GetDevice();
++// Only the first access to a host page is seen, and the title can have other data next to a result in
++// the same page. A small result is then given back whole. Of a large one the title gets the shared
++// page, and the rest once it reads there.
++u32 VulkanCommandProcessor::GetResolvePartsThatTitleReads(u32 address, u32 length,
++                                                          std::array<PhysicalRange, 2>& parts) {
++  constexpr u32 kFirstWatches = 4;
++  constexpr u64 kFramesBetweenWatches = 60;
++  constexpr size_t kMostResults = 4096;
++  constexpr u32 kSmallResult = 64 * 1024;
++  static const u32 page_size = static_cast<u32>(rex::memory::GetPageSize());
++  // The heap at 0xE0000000 begins 4 KB into a host page.
++  const u32 near = page_size + 4096;
++
++  std::array<u32, 64> reads;
++  const u32 read_count = write_watch_.TakePhysicalReads(reads);
++  for (u32 i = 0; i < read_count; ++i) {
++    const u32 at = reads[i] & 0x7FFFFFFF;
++    const bool is_write = reads[i] != at;
++    for (auto& [key, watch] : resolve_watches_) {
++      const u32 start = static_cast<u32>(key >> 32), size = static_cast<u32>(key);
++      if (watch.is_read || at + near < start || at >= start + size + near) {
++        continue;
++      }
++      if (size > kSmallResult) {
++        if (at < start) {
++          watch.is_start_shared = true;
++          continue;
++        }
++        if (at >= start + size) {
++          watch.is_end_shared = true;
++          continue;
++        }
++        if (is_write) {
++          continue;
++        }
++      }
++      watch.is_read = true;
++      if (++gpu::vulkan::picture_counts.results_read <= 50) {
++        REXGPU_INFO("The title reads the picture part at {:08X}, {} KB, so it gets it back", start,
++                    size >> 10);
++      }
++    }
++  }
++
++  if (resolve_watches_.size() >= kMostResults) {
++    resolve_watches_.clear();
++  }
++  ResolveWatch& watch = resolve_watches_[BuildReadbackResolveKey(address, length)];
++  if (watch.is_read) {
++    parts[0] = {address, length};
++    return 1;
++  }
++  if (watch.count < kFirstWatches || frame_current_ - watch.frame >= kFramesBetweenWatches) {
++    ++watch.count;
++    watch.frame = frame_current_;
++    write_watch_.WatchPhysicalReads({address, length});
++  }
++  u32 count = 0;
++  if (texture_cache_->IsDrawResolutionScaled()) {
++    return count;  // whole tiles only
++  }
++  if (watch.is_start_shared) {
++    parts[count++] = {address, near};
++  }
++  if (watch.is_end_shared) {
++    parts[count++] = {address + length - near, near};
++  }
++  return count;
++}
+ 
++bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+   u32 written_address, written_length;
+   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                      written_address, written_length)) {
+@@ -4167,6 +4245,24 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+     return true;
+   }
+ 
++  if (GetReadbackResolveMode(false) == ReadbackResolveMode::kAuto) {
++    std::array<PhysicalRange, 2> parts;
++    const u32 count = GetResolvePartsThatTitleReads(written_address, written_length, parts);
++    for (u32 i = 0; i < count; ++i) {
++      if (!ReadBackResolve(parts[i].address, parts[i].length)) {
++        return false;
++      }
++    }
++    return true;
++  }
++  return ReadBackResolve(written_address, written_length);
++}
++
++bool VulkanCommandProcessor::ReadBackResolve(u32 written_address, u32 written_length) {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++
+   ReadbackResolveMode readback_mode =
+       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
+   if (readback_mode == ReadbackResolveMode::kDisabled) {
+@@ -4399,7 +4495,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+ 
+   bool use_delayed_sync =
+-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
++      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome ||
++      readback_mode == ReadbackResolveMode::kAuto;
+   u32 read_index = write_index;
+   if (use_delayed_sync) {
+     read_index = 1 - write_index;
+@@ -4431,6 +4528,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+     u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
+     if (destination) {
+       std::memcpy(destination, readback.mapped_data[read_index], written_length);
++      shared_memory_->KeepResultsInSharedPages(written_address, written_length);
+     }
+   }
+ 
+@@ -4791,9 +4889,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
        while (fences_awaited < fences_to_await) {
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -1392,7 +1738,7 @@
          if (wait_result != VK_SUCCESS) {
            REXGPU_ERROR("Failed to await submission completion Vulkan fences");
            if (wait_result == VK_ERROR_DEVICE_LOST) {
-@@ -4989,6 +5006,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4989,6 +5092,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    if (is_opening_frame) {
      frame_open_ = true;
      frame_used_async_placeholder_pipeline_ = false;
@@ -1401,7 +1747,7 @@
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -5052,6 +5071,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5052,6 +5157,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -1420,7 +1766,7 @@
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("gpu");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -5130,6 +5161,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5130,6 +5247,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
  
      EndRenderPass();
  
@@ -1440,7 +1786,17 @@
  #include <array>
  #include <climits>
  #include <cstdint>
-@@ -551,6 +552,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -454,6 +455,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+ 
+   void ClearTransientDescriptorPools();
+   bool IssueCopyReadbackResolvePath();
++  bool ReadBackResolve(u32 written_address, u32 written_length);
++  /** Watches some of the results for reads by the title, and gives the parts of this one to read back. */
++  u32 GetResolvePartsThatTitleReads(u32 address, u32 length, std::array<PhysicalRange, 2>& parts);
+   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
+   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+ 
+@@ -551,6 +555,11 @@ class VulkanCommandProcessor : public CommandProcessor {
    static constexpr u32 kMaxFramesInFlight = 3;
    bool frame_open_ = false;
    bool frame_used_async_placeholder_pipeline_ = false;
@@ -1452,6 +1808,21 @@
    u64 frame_current_ = 1;
    u64 frame_completed_ = 0;
    u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
+@@ -735,6 +744,14 @@ class VulkanCommandProcessor : public CommandProcessor {
+     bool valid = false;
+   } active_occlusion_query_;
+   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
++  struct ResolveWatch {
++    u64 frame = 0;
++    u32 count = 0;
++    bool is_read = false;
++    bool is_start_shared = false; /**< The title uses something in front of it in its first host page. */
++    bool is_end_shared = false;   /**< The same behind it, in its last host page. */
++  };
++  std::unordered_map<u64, ResolveWatch> resolve_watches_;
+   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+ 
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 @@ -38,6 +38,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
@@ -1640,6 +2011,42 @@
  
    const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
  
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -304,11 +304,29 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
+         upload_regions_.clear();
+       }
+       upload_buffer_previous = upload_buffer;
+-      VkBufferCopy& upload_region = upload_regions_.emplace_back();
+-      upload_region.srcOffset = upload_buffer_offset;
+-      upload_region.dstOffset = static_cast<VkDeviceSize>(upload_range_start) << GetPageSizeLog2();
+-      upload_region.size = upload_buffer_size;
+       u32 upload_buffer_pages = static_cast<u32>(upload_buffer_size >> GetPageSizeLog2());
++      const VkDeviceSize upload_start = static_cast<VkDeviceSize>(upload_range_start)
++                                        << GetPageSizeLog2();
++      VkDeviceSize region_start = 0;
++      const auto end_region = [&](VkDeviceSize region_end) {
++        if (region_end > region_start) {
++          upload_regions_.push_back({upload_buffer_offset + region_start,
++                                     upload_start + region_start, region_end - region_start});
++        }
++      };
++      if (HasKeptPages()) {
++        for (u32 page = 0; page < upload_buffer_pages; ++page) {
++          const VkDeviceSize page_start = static_cast<VkDeviceSize>(page) << GetPageSizeLog2();
++          u32 kept = GetKeptBlocks(upload_range_start + page, upload_source + page_start);
++          for (VkDeviceSize block = page_start; kept; kept >>= 1, block += kGuestPageSize) {
++            if (kept & 1) {
++              end_region(block);
++              region_start = block + kGuestPageSize;
++            }
++          }
++        }
++      }
++      end_region(upload_buffer_size);
+       upload_range_start += upload_buffer_pages;
+       upload_range_length -= upload_buffer_pages;
+     }
 --- a/src/gpu/xenos/vulkan/texture_cache.cpp
 +++ b/src/gpu/xenos/vulkan/texture_cache.cpp
 @@ -1878,10 +1878,14 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
@@ -1703,6 +2110,189 @@
    if (command_processor_) {
      command_processor_->IncrementCounter();
    }
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -31,8 +31,9 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, present_dither, false, "Dither when presenting to an 8 bit swap chain");
+   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
+   REX_SETTING(std::string, readback_resolve, "none",
+-              "Controls CPU readback of render to texture resolve results",
+-              Allowed("none", "fast", "some", "full"));
++              "Controls CPU readback of render to texture resolve results. With auto only the results "
++              "that the title was seen reading get the fast readback",
++              Allowed("none", "auto", "fast", "some", "full"));
+   REX_SETTING(bool, readback_memexport, true,
+               "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
+               "adds GPU and CPU sync cost");
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -638,8 +638,21 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
+     return false;
+   }
+ 
++  const bool is_read_watched = heap->GetHeapType() == kernel::HeapType::kGuestPhysical &&
++                               static_cast<PhysicalHeap*>(heap)->TakeReadWatch(virtual_address);
++  if (is_read_watched && title_read_count_ < title_reads_.size()) {
++    title_reads_[title_read_count_++] =
++        GetPhysicalAddress(virtual_address) | (is_write ? 0x80000000 : 0);
++  }
++
+   // The heap decides the host access. A page it allows has stale host protection.
+   if (heap->ReapplyHostPageAccess(host_address, is_write)) {
++    if (is_read_watched) {
++      return true;
++    }
++    if (!is_write && heap->GetHeapType() == kernel::HeapType::kGuestPhysical) {
++      return true;  // another thread read the same page at the same time
++    }
+     g_recovered_protect_count.fetch_add(1, std::memory_order_relaxed);
+     g_recovered_protect_address.store(virtual_address, std::memory_order_relaxed);
+     return true;
+@@ -714,6 +727,20 @@ void GuestAddressSpace::EnablePhysicalMemoryAccessCallbacks(u32 physical_address
+                                          enable_invalidation_notifications, enable_data_providers);
+ }
+ 
++void GuestAddressSpace::WatchPhysicalReads(u32 physical_address, u32 length) {
++  heaps_.va0000000.WatchReads(physical_address, length);
++  heaps_.vc0000000.WatchReads(physical_address, length);
++  heaps_.ve0000000.WatchReads(physical_address, length);
++}
++
++u32 GuestAddressSpace::TakePhysicalReads(std::span<u32> out) {
++  std::lock_guard lock(watch_mutex_);
++  const u32 count = std::min(title_read_count_, static_cast<u32>(out.size()));
++  std::copy_n(title_reads_.begin(), count, out.begin());
++  title_read_count_ = 0;
++  return count;
++}
++
+ u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
+   bool is_physical = !!(system_heap_flags & kernel::kSystemHeapPhysical);
+   auto heap = LookupHeapByType(is_physical, 4096);
+@@ -2280,6 +2307,71 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+         static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
+         protect_access);
+   }
++  KeepReadWatches(system_page_first, system_page_last);
++}
++
++bool PhysicalHeap::TakeReadWatch(u32 virtual_address) {
++  auto& pages = memory_->read_watched_pages_;
++  const u32 page = heap_base_ / system_page_size_ +
++                   (virtual_address - heap_base_ + GetHostAddressOffset()) / system_page_size_;
++  if (pages.empty() || !(pages[page >> 6] >> (page & 63) & 1)) {
++    return false;
++  }
++  pages[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
++  return true;
++}
++
++void PhysicalHeap::KeepReadWatches(u32 system_page_first, u32 system_page_last) {
++  const auto& pages = memory_->read_watched_pages_;
++  if (pages.empty()) {
++    return;
++  }
++  const u32 base = heap_base_ / system_page_size_;
++  for (u32 i = system_page_first; i <= system_page_last; ++i) {
++    const u64 word = pages[(base + i) >> 6] >> ((base + i) & 63);
++    if (!word) {
++      i += 63 - ((base + i) & 63);  // nothing more in this word
++      continue;
++    }
++    if (word & 1) {
++      rex::memory::Protect(membase_ + heap_base_ + static_cast<size_t>(i) * system_page_size_,
++                           system_page_size_, rex::memory::PageAccess::kNoAccess);
++    }
++  }
++}
++
++void PhysicalHeap::WatchReads(u32 physical_address, u32 length) {
++  const u32 heap_start = GetPhysicalAddress(heap_base_);
++  const u64 start = std::max(physical_address, heap_start);
++  const u64 end = std::min(static_cast<u64>(physical_address) + length,
++                           static_cast<u64>(heap_start) + heap_size_);
++  if (start >= end) {
++    return;
++  }
++  const u32 page_first =
++      static_cast<u32>((start - heap_start + GetHostAddressOffset()) / system_page_size_);
++  const u32 page_last =
++      std::min(static_cast<u32>((end - 1 - heap_start + GetHostAddressOffset()) / system_page_size_),
++               system_page_count_ - 1);
++  std::lock_guard lock(memory_->watch_mutex_);
++  const u32 base = heap_base_ / system_page_size_;
++  auto& pages = memory_->read_watched_pages_;
++  if (pages.empty()) {
++    pages.resize(((static_cast<u64>(1) << 32) / system_page_size_ >> 6) + 1);
++  }
++  u32 run_first = page_first;
++  for (u32 i = page_first; i <= page_last + 1; ++i) {
++    if (i <= page_last && GetHostPageGuestAccess(i) == rex::memory::PageAccess::kReadWrite) {
++      pages[(base + i) >> 6] |= static_cast<u64>(1) << ((base + i) & 63);
++      continue;
++    }
++    if (i > run_first) {
++      rex::memory::Protect(membase_ + heap_base_ + static_cast<size_t>(run_first) * system_page_size_,
++                           static_cast<size_t>(i - run_first) * system_page_size_,
++                           rex::memory::PageAccess::kNoAccess);
++    }
++    run_first = i + 1;
++  }
+ }
+ 
+ bool PhysicalHeap::TriggerCallbacks(u32 virtual_address, u32 length, bool is_write,
+@@ -2401,6 +2493,7 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
+               system_page_size_,
+           rex::memory::PageAccess::kReadWrite);
+     }
++    KeepReadWatches(system_page_first, system_page_last);
+   }
+ 
+   for (u32 i = block_index_first; i <= block_index_last; ++i) {
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -262,6 +262,11 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
+ 
+   size_t bytes_written = 0;
+   X_STATUS result = X_STATUS_SUCCESS;
++  // The system cannot read a page that is watched for reads, so each page is read here first.
++  for (u64 at = buffer_address, end = at + buffer_length; at < end; at = (at | 0xFFF) + 1) {
++    static_cast<void>(*static_cast<const volatile u8*>(
++        StateOf(runtime).GetAddressSpace()->TranslateVirtual(static_cast<u32>(at))));
++  }
+   auto written = file->Write(
+       std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
+                           buffer_length),
+--- a/src/kernel/title_context.cpp
++++ b/src/kernel/title_context.cpp
+@@ -187,6 +187,16 @@ void TitleContext::WatchPhysicalWrites(PhysicalRange range) {
+       range.address, range.length, true, false);
+ }
+ 
++void TitleContext::WatchPhysicalReads(PhysicalRange range) {
++  if (InPhysical(range.address, range.length)) {
++    StateOf(runtime_).GetAddressSpace()->WatchPhysicalReads(range.address, range.length);
++  }
++}
++
++u32 TitleContext::TakePhysicalReads(std::span<u32> out) {
++  return StateOf(runtime_).GetAddressSpace()->TakePhysicalReads(out);
++}
++
+ ScopeGuard TitleContext::LockWriteWatches() {
+   return ScopeGuard(
+       [lock = StateOf(runtime_).GetAddressSpace()->LockWatches()]() mutable { lock.unlock(); });
+--- a/src/kernel/title_context.h
++++ b/src/kernel/title_context.h
+@@ -48,6 +48,8 @@ class TitleContext final : public IPhysicalMemory,
+   [[nodiscard]] ScopeGuard AddWriteListener(IPhysicalWriteListener& listener) override;
+   void WatchPhysicalWrites(PhysicalRange range) override;
+   [[nodiscard]] ScopeGuard LockWriteWatches() override;
++  void WatchPhysicalReads(PhysicalRange range) override;
++  [[nodiscard]] u32 TakePhysicalReads(std::span<u32> out) override;
+   [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
+   [[nodiscard]] Result<ScopeGuard> StartHostThread(
+       std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
 --- a/thirdparty/CMakeLists.txt
 +++ b/thirdparty/CMakeLists.txt
 @@ -272,7 +272,12 @@ if (UNIX AND NOT APPLE)

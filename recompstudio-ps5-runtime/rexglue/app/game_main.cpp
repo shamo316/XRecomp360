@@ -72,7 +72,7 @@ void SayPictures() {
 /// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
-  std::vector<std::string> words;
+  std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto"};  // gives back what the game reads, and nothing else
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
   if (!file) return words;
   char text[200];

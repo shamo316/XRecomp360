@@ -8,7 +8,7 @@ memory, 1280 x 720 with a white bar moving over a colour ramp, and has the graph
 each one. After that the graphics processor draws 600 pictures itself, with Xbox 360 shaders, in the
 way games do: a textured background, a triangle with a colour at each corner that moves with a
 shader constant, and an indexed yellow bar that the depth test hides behind the triangle. Each
-is copied out of the EDRAM into the picture. The last one of each part stays for two seconds.
+is copied out of the EDRAM into the picture, and the program reads its first point. The last one of each part stays for two seconds.
 Then it reads three places of the 300 MB file game:\\large.bin, plays a tone on the left, on the right
 and on both sides, and hands the picture to the player: the left stick moves the triangle, buttons
 play tones, and the triggers run the motors. That ends when Start was held for 120 pictures, or after
@@ -31,6 +31,7 @@ STRINGS = {
     "drawn": b"proto: %d pictures done\n\0",
     "lastdraw": b"proto: last drawing\n\0",
     "drawings": b"proto: %d drawings done\n\0",
+    "corner": b"proto: the corner of a drawing is %08x\n\0",
     "file": b"proto: file result %08x, read %08x %08x %08x\n\0",
     "sound": b"proto: sound result %08x\n\0",
     "left": b"proto: tone on the left\n\0",
@@ -296,7 +297,8 @@ PICTURE_CODE = (
     # The triangle moves: a new number for its shader constant.
     + ["drawing"] + draw("drawn", rlwinm(10, 27, 2, 22, 29) + la(9, BASE + TABLES + STEPS_AT) + add(10, 10, 9) + lwz(9, 0, 10)
                          + stw(9, gpu_moves, 11))
-    + cmplwi(27, DRAWINGS) + blt("drawing") + end("lastdraw", "drawings")
+    + lwz(24, 0, 29)  # the program reads what the graphics processor drew, as some games do for their brightness
+    + cmplwi(27, DRAWINGS) + blt("drawing") + end("lastdraw", "drawings") + la(3, strings["corner"]) + mr(4, 24) + bl("DbgPrint")
     + read_file() + sounds() + pad()
     + load(3, SOUND_DRIVER) + bl("XAudioUnregisterRenderDriverClient")
     + ["leave"] + [w for i, r in enumerate(SAVED) for w in lwz(r, 0xA0 + 4 * i, 1)] + LEAVE)

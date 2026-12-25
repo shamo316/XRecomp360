@@ -255,6 +255,7 @@ class Watcher final : public rex::log::ILogSink {
     if (message.text.find("proto: 120 pictures done") != message.text.npos) pictures = true, first_drawing = Clock::now();
     if (message.text.find("proto: last drawing") != message.text.npos) seconds = std::chrono::duration<double>(Clock::now() - first_drawing).count(), last_drawing = true;
     if (message.text.find("proto: 600 drawings done") != message.text.npos) drawings = true;
+    if (const size_t at = message.text.find("the corner of a drawing is "); at != message.text.npos) corner = std::strtoul(std::string(message.text.substr(at + 27, 8)).c_str(), nullptr, 16);
     if (message.text.find("proto: file result 00000000, read 00100000 10000000 12b00000") != message.text.npos) file = true;
     if (message.text.find("proto: sound result 00000000") != message.text.npos) sound = true;
     if (message.text.find("proto: pad part done") != message.text.npos) pad = true;
@@ -266,6 +267,7 @@ class Watcher final : public rex::log::ILogSink {
   std::atomic<bool> mapped, started, worker, joined, last_picture, pictures, last_drawing, drawings, file, sound, pad;
   Clock::time_point first_drawing;
   std::atomic<double> seconds;
+  std::atomic<uint32_t> corner;
 };
 Watcher watcher;
 
@@ -376,7 +378,7 @@ void RunAll(int argc, char** argv) {
     });
     {
       const auto guard = rex::GetLogger().AddSink(watcher);
-      code = RunReXGlue(folder, "debug");
+      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto"});
     }
     ended = true;
     picture_check.join();
@@ -386,6 +388,7 @@ void RunAll(int argc, char** argv) {
     Check(watcher.joined, "the first thread waited for it and read the console language");
     Check(watcher.pictures, "it showed 120 painted pictures");
     Check(watcher.drawings, "it showed 600 pictures drawn with Xbox 360 shaders, %.1f a second", watcher.seconds > 0 ? 600 / watcher.seconds : 0.0);
+    Check(watcher.corner == 0xff202040, "ReXGlue noticed that the program reads a drawing, and gave it back (%08x)", watcher.corner.load());
     CheckSoundAndPad();
     Check(exit_reason >= 0 && code == 0, "it ended by itself and ReXGlue shut down (reason %d, code %d)", exit_reason.load(), code);
   }

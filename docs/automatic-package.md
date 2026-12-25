@@ -96,10 +96,22 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 | Problem | Can the app detect it? | What happens |
 |---|---|---|
 | Light and shadows are missing | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
+| Lighting is wrong, such as a nearly white picture, because old data replaces what the graphics processor drew | Not needed. The cause was a mistake in ReXGlue 0.15.0 on systems with memory pages of 16 KB | Repaired in the PS5 runtime for every game |
+| The game reads back what the graphics processor drew | Yes, while the game runs | The PS5 runtime notices which parts of pictures a game reads, and gives it those |
 | Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
 | The game runs too fast | No, only a hint. A game that moves one step per picture asks the console for the same as a game that is made for 60 | **Hold at 30 pictures a second** on the Make .pkg page, off at first |
 
 **Light and shadows.** Some games write depth from a pixel shader, for example to put back the depth of a picture that was drawn in strips. ReXGlue keeps 24-bit floating point depth of 0 to 1 as 0 to 0.5 on the graphics processor. Its Vulkan shaders did not halve the depth that a shader writes, so it was twice as large as the depth of everything else, and light and shadows drawn after it failed their depth test. Its Direct3D shaders do halve it. The change is in `rexglue-0.15.0.patch`, file `spirv_translator_rb.cpp`. A game that writes no such depth gets the same shaders as before.
+
+**Old data over a new picture.** The Xbox 360 has memory pages of 4 KB, and the PS5 and Macs with Apple silicon have pages of 16 KB. When a game writes into a page, ReXGlue sends the whole page to the graphics processor again. A small picture that the graphics processor drew in the same page was then replaced by what the game's memory held there, which is old. Rainbow Six: Vegas measures its brightness in such a picture, and each measurement starts from the last one, so one such write turned the picture white for good. The runtime now remembers what the game's memory held in the 4 KB blocks next to other data, and leaves out blocks that the game did not change. If a game writes exactly the same bytes again into such a block, the picture stays.
+
+**Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.15.0.patch`, and the PS5 program uses it for every game:
+
+- It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
+- A part that was read is copied to the game from then on. `game.log` says "The title reads the picture part at …".
+- Only the first access to a page of 16 KB is seen. When a game has other data next to a picture in one page, a part of up to 64 KB is given back whole, and of a larger one only that page, until the game reads elsewhere in it.
+- A game that draws something once and reads it at once does not get it the first time.
+- `gpu.xenos.readback_resolve=none`, `fast` or `full` in `settings.txt` replaces it.
 
 **Too fast.** The switch writes `settings.txt` next to the program, and the program then gives each picture at least two refreshes of the screen. **Repair from game.log…** points to the switch when the log has at least three parts of 10 seconds at an even 30 pictures a second and three above 36. That fits a game which holds 30 in its menus and was slowed down by the Xbox 360 in play. It also fits a game with films at 30 and play at 60, so the app never turns the switch on by itself.
 
@@ -140,4 +152,25 @@ Scripted runs with the same start each time, pictures compared by eye.
 
 Both games also went from the disc image to a checked `.pkg` for the PS5 with these changes and without their own fixes: Batman in 13 minutes, N3 with the switch on in 5. **Neither was run on a console yet.**
 
-Only these two games were tried. The hint from `game.log` was tested with made-up lines that follow these numbers, and gives no alarm for the real log of Batman.
+### Old data and reading back, on a Mac
+
+The first film of Rainbow Six: Vegas, looked at on pictures of each run:
+
+| Version | Runs | Picture |
+|---|---|---|
+| Without the repair of old data, `none` | 3 | White in all three |
+| With the repair, `none` | 3 | Right in all three |
+| With the repair, `auto` | 2 | Right in both, 0.3 MB copied in 5 seconds |
+
+Two other games with the repair, one run each of about two minutes, compared in play:
+
+| Game | `auto` | `none` | Copied in 5 seconds with `auto` |
+|---|---|---|---|
+| N3: Ninety-Nine Nights | 23.1 pictures a second | 23.1 | 2.4 MB |
+| Batman: Arkham Asylum | 16.3 pictures a second | 16.4 | nothing |
+
+The pictures of both games look the same with both settings. Splinter Cell: Blacklist was only looked at in its menus with `auto`, where it copied 88 MB in 5 seconds at 30 pictures a second.
+
+The test program of `recompstudio-ps5-runtime/rexglue` checks reading back as well, on Linux with the PS5 files for memory. **It was not run on a console yet.**
+
+For light, shadows and speed only N3 and Batman were tried. The hint from `game.log` was tested with made-up lines that follow these numbers, and gives no alarm for the real log of Batman.
