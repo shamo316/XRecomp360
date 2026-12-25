@@ -75,7 +75,14 @@ import Testing
         #expect(packed.isCleanSuccess && packed.summary?.contains("not on a console") == true, "\(packed)")
         #expect(output.package != nil)
         #expect(try String(contentsOf: output.app.appending(path: "sce_sys/param.json"), encoding: .utf8).contains("\"New / Name\""))
+        let settings = output.app.appending(path: "settings.txt")
+        #expect(!output.holdsAt30 && !FileManager.default.fileExists(atPath: settings.path))
         #expect(try await store.runs(for: project.id, limit: 3).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files])
+        for on in [true, false] {
+            try output.setHoldsAt30(on)
+            try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+            #expect(output.holdsAt30 == on && FileManager.default.fileExists(atPath: settings.path) == on)
+        }
     }
 
     @Test func failedBuildSaysWhyAndStopsLinux() async throws {

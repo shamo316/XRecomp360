@@ -246,7 +246,7 @@ The PS5 Builder page takes the active project to a `.pkg` in three steps: **Unpa
 | `depth_transfer_not_equal_test` off | Wrong | 17 |
 | The game's drawing in strips (MSAA tiling) off | Right | 16 |
 
-The last one is used: `batman-arkham-asylum-fixes.cpp`, a hook written for this project. The place of the switch (0x833992D8, set in `sub_82878A70`) was known from a community patch for this disc. Edges may be rougher. Other Unreal Engine 3 games may need the same.
+The last one is used: `batman-arkham-asylum-fixes.cpp`, a hook written for this project. The place of the switch (0x833992D8, set in `sub_82878A70`) was known from a community patch for this disc. Edges may be rougher. Other Unreal Engine 3 games may need the same. **The cause was found later and repaired for every game: see `automatic-package.md`.** The hook stays for Batman until the repair was seen on a PS5.
 
 **Smoothness.** The causes on the PS5 were found later, see the next section.
 

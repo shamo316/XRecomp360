@@ -35,6 +35,18 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 A game can reach a function through a pointer only. ReXGlue notices when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
+## Problems that were found in one game and concern others
+
+| Problem | Can the app detect it? | What happens |
+|---|---|---|
+| Light and shadows are missing | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
+| Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
+| The game runs too fast | No, only a hint. A game that moves one step per picture asks the console for the same as a game that is made for 60 | **Hold at 30 pictures a second** on the Make .pkg page, off at first |
+
+**Light and shadows.** Some games write depth from a pixel shader, for example to put back the depth of a picture that was drawn in strips. ReXGlue keeps 24-bit floating point depth of 0 to 1 as 0 to 0.5 on the graphics processor. Its Vulkan shaders did not halve the depth that a shader writes, so it was twice as large as the depth of everything else, and light and shadows drawn after it failed their depth test. Its Direct3D shaders do halve it. The change is in `rexglue-0.15.0.patch`, file `spirv_translator_rb.cpp`. A game that writes no such depth gets the same shaders as before.
+
+**Too fast.** The switch writes `settings.txt` next to the program, and the program then gives each picture at least two refreshes of the screen. **Repair from game.log…** points to the switch when the log has at least three parts of 10 seconds at an even 30 pictures a second and three above 36. That fits a game which holds 30 in its menus and was slowed down by the Xbox 360 in play. It also fits a game with films at 30 and play at 60, so the app never turns the switch on by itself.
+
 ## What it cannot do
 
 - See how a game plays. Wrong graphics, wrong speed, stutter and most crashes need a person who looks, and a fix written for that game. Such a fix can then go into a profile, and is automatic from then on.
@@ -56,3 +68,19 @@ Two real games, each from the disc image to a checked `.pkg`, with nothing chose
 | N3: Ninety-Nine Nights | On | Added the speed limit, no repair needed | 5 minutes, 5.73 GB |
 
 All 148 core tests pass. The interface test for this page has not run, because macOS wants someone at the Mac to allow it first. The page was checked by drawing it without a window.
+
+### The repairs for every game, on a Mac
+
+Scripted runs with the same start each time, pictures compared by eye.
+
+| Run | Result |
+|---|---|
+| Batman, first real-time scene, strips on, before | Characters too dark, no shadows on the floor |
+| The same with the change for depth | Light and shadows as with the strips off, and the smoother edges stay |
+| N3, first battle, same change | Looks as before. It writes no depth from shaders, although it draws in strips too |
+| N3, first battle, without its own limit | 38 to 40 pictures and steps a second, 30 in the menus |
+| The same with **Hold at 30 pictures a second** | 30.0 all the time |
+
+Both games also went from the disc image to a checked `.pkg` for the PS5 with these changes and without their own fixes: Batman in 13 minutes, N3 with the switch on in 5. **Neither was run on a console yet.**
+
+Only these two games were tried. The hint from `game.log` was tested with made-up lines that follow these numbers, and gives no alarm for the real log of Batman.

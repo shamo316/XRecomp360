@@ -221,8 +221,8 @@ public struct AutomaticPackager: Sendable {
     // MARK: A crash on the console
 
     /// Reads the log that a game wrote on the PS5. A game can reach a function through a pointer only, and then ReXGlue finds out when the game runs.
-    /// It returns the hints that were added. The next run builds them in.
-    public func learn(from log: URL, project: Project) async throws -> [FunctionHint] {
+    /// It adds the hints for them, and the next run builds them in. A game that may run too fast is only pointed out, because the log cannot prove it.
+    public func learn(from log: URL, project: Project) async throws -> [AutomaticNote] {
         try analyzer.requireOwnFiles(project)
         let text: String
         do { text = String(decoding: try Data(contentsOf: log, options: .mappedIfSafe), as: UTF8.self) } catch {
@@ -241,12 +241,29 @@ public struct AutomaticPackager: Sendable {
         let known = Set(try await store.hints(module: module.id, for: project.id).map(\.address))
         let hints = Self.functionsMissing(in: text).filter { !known.contains($0) && Self.isCode($0, info) }
             .map { FunctionHint(address: $0, reason: "\(Self.ownReason): the game called it on the console") }
+        let mayBeFast = Self.mayRunTooFast(text) && !PS5Output(project).holdsAt30
         guard !hints.isEmpty else {
-            throw AppError(title: "The log shows nothing that can be repaired", explanation: "XRecomp360 looks for calls to functions that ReXGlue had missed, and there is no new one in it.", suggestion: "Another cause needs someone to look at the log.")
+            if mayBeFast { throw AppError(title: "The game may run too fast", explanation: Self.tooFast, suggestion: Self.holdIt) }
+            throw AppError(title: "The log shows nothing that can be repaired", explanation: "XRecomp360 looks for calls to functions that ReXGlue had missed and for signs of a game that runs too fast, and there is nothing new in it.", suggestion: "Another cause needs someone to look at the log.")
         }
         try await store.saveHints(hints, module: module.id, for: project.id)
         try await store.addEvent("Learned from \(log.lastPathComponent) that ReXGlue had missed \(Self.count(hints.count, "function"))", level: .info, for: project.id)
-        return hints
+        let places = AutomaticNote(.fixed, "The game had stopped at \(hints.map(\.address.hexAddress).joined(separator: ", ")), a function that ReXGlue had missed.")
+        return mayBeFast ? [places, AutomaticNote(.warning, "\(Self.tooFast) \(Self.holdIt)")] : [places]
+    }
+
+    private static let tooFast = "In parts it showed an even 30 pictures a second, and in others clearly more. Some games move faster with more pictures. Others are made for that."
+    private static let holdIt = "If it feels too fast, turn on “Hold at 30 pictures a second” and make the .pkg again."
+
+    /// The log has a line every 10 seconds. A game that is even at 30 in some parts and above 36 in others can be one that the Xbox 360 was too slow for.
+    static func mayRunTooFast(_ log: String) -> Bool {
+        guard !log.contains("Held at 30 pictures a second") else { return false }
+        var even = 0, fast = 0
+        for line in log.matches(of: /Pictures: (\d+) \(to 20 ms: \d+, 28: \d+, 38: (\d+),/) {
+            guard let all = Int(line.1), let near30 = Int(line.2) else { continue }
+            if all > 360 { fast += 1 } else if all >= 280, all <= 310, near30 * 10 >= all * 9 { even += 1 }
+        }
+        return even >= 3 && fast >= 3
     }
 
     static func functionsMissing(in log: String) -> [UInt32] {

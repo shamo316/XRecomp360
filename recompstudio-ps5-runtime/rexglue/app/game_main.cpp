@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // XRecomp360: a recompiled game as an installed app. It runs until the game or the console ends it, and writes game.log.
 #include "gpu/xenos/host/picture_counts.h"
+#include "gpu/xenos/host/picture_limit.h"
 #include "gpu/xenos/host/title_picture.h"
 
 #include "console_drivers.h"
 #include "console_screen.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shell.h"
+
+#ifdef __PROSPERO__
+extern "C" int wsi_videoout_set_flip_rate(int rate);
+#endif
 
 namespace {
 
@@ -64,6 +69,22 @@ void SayPictures() {
       stayed[3], stayed[4]);
 }
 
+/// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
+void ReadSettings(const std::filesystem::path& folder) {
+  FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
+  if (!file) return;
+  char line[200];
+  while (std::fgets(line, sizeof line, file)) {
+    if (std::strncmp(line, "hold_at_30=1", 12) != 0) continue;
+    rex::gpu::refreshes_per_picture = 2;
+#ifdef __PROSPERO__
+    wsi_videoout_set_flip_rate(1);  // each picture stays for at least two refreshes
+#endif
+    Say("Held at 30 pictures a second");
+  }
+  std::fclose(file);
+}
+
 void RunGame(const char* argument) {
   const std::filesystem::path folder = FindProgramFolder(argument);
   if (folder.empty()) {
@@ -87,6 +108,7 @@ void RunGame(const char* argument) {
       SayMemory();
     }
   });
+  ReadSettings(folder);
   LetScreenSetPace();
   int code = -1;
   {

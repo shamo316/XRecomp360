@@ -53,11 +53,19 @@ struct AutomaticPackageView: View {
                     .controlSize(.large)
                     Text("Does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Toggle("Hold “\(project.displayName)” at 30 pictures a second", isOn: Binding(get: { recompiler.ps5State.holdsAt30 }, set: { recompiler.setHoldsAt30($0) }))
+                                .disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.hold30")
+                            Text("Only for a game that runs too fast on the PS5. Then make the .pkg again. A game made for 60 would run slower or less smoothly.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if let state { progress(state) }
                     if recompiler.ps5State.package != nil, recompiler.ps5 != nil {
                         HStack {
                             Button("Repair from game.log…") { model.chooseGameLog() }.disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.log")
-                            Text("If the game stopped on the PS5, its log can name a function that ReXGlue had missed.").font(.callout).foregroundStyle(.secondary)
+                            Text("If the game stopped on the PS5, its log can name a function that ReXGlue had missed. The log also shows signs of a game that may run too fast.").font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }

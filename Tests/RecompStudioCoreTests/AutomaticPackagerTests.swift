@@ -41,6 +41,19 @@ import Testing
         #expect(AutomaticPackager.functionsMissing(in: log) == [0x82588FF8])
     }
 
+    /// The numbers follow a measured game that keeps 30 in its menus and ran at 40 in its battles, and one that stays at 30.
+    @Test func pointsOutAGameThatMayRunTooFast() {
+        func lines(_ all: Int, near30: Int, _ count: Int) -> String {
+            String(repeating: "Pictures: \(all) (to 20 ms: 0, 28: \(all - near30), 38: \(near30), 55: 0, 100: 0, longer: 0), longest 34 ms, held back 0, waited 0.0 s for the graphics processor\n", count: count)
+        }
+        let menus = lines(300, near30: 299, 5), battles = lines(400, near30: 200, 5)
+        #expect(AutomaticPackager.mayRunTooFast(menus + battles))
+        #expect(!AutomaticPackager.mayRunTooFast(menus), "A game at 30")
+        #expect(!AutomaticPackager.mayRunTooFast(lines(600, near30: 0, 20)), "A game at 60")
+        #expect(!AutomaticPackager.mayRunTooFast(menus + lines(400, near30: 200, 2)), "Two short parts are not enough")
+        #expect(!AutomaticPackager.mayRunTooFast("Held at 30 pictures a second\n" + menus + battles))
+    }
+
     @Test func fixesOfTheAppHookWhatTheySay() throws {
         let folder = AppData.folder.appending(path: "profiles")
         for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) where file.hasSuffix(".json") {
@@ -177,7 +190,8 @@ import Testing
         let other = try sandbox.file("other.log", "XRecomp360, other, build 1234, ReXGlue 0.15.0\n" + line)
         await #expect { try await packager.learn(from: other, project: project) } throws: { ($0 as? AppError)?.title == "The log is from another game" }
         let own = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.15.0\n" + line)
-        #expect(try await packager.learn(from: own, project: project).map(\.address) == [0x82001030])
+        #expect(try await packager.learn(from: own, project: project).map(\.kind) == [.fixed])
+        #expect(try await store.hints(module: #require(store.releases(for: project.id).first?.modules.first).id, for: project.id).map(\.address).contains(0x82001030))
         await #expect(throws: AppError.self, "Nothing new") { try await packager.learn(from: own, project: project) }
     }
 

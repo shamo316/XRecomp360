@@ -12,7 +12,7 @@ final class RecompilerModel {
     }
 
     struct PS5State: Equatable {
-        var hasGame = false, hasProgram = false, hasIcon = false
+        var hasGame = false, hasProgram = false, hasIcon = false, holdsAt30 = false
         var package: URL?
     }
 
@@ -235,8 +235,7 @@ final class RecompilerModel {
             do {
                 let kit = try findPS5Kit()
                 if let log {
-                    let hints = try await packager.learn(from: log, project: project)
-                    automatic?.notes.append(AutomaticNote(.fixed, "The game had stopped at \(hints.map(\.address.hexAddress).joined(separator: ", ")), a function that ReXGlue had missed."))
+                    automatic?.notes += try await packager.learn(from: log, project: project)
                 }
                 let sdk = try await readySDK { setup.add($0) }
                 let package = try await packager.run(id, sdk: sdk, kit: kit) { queue.add($0) }
@@ -312,10 +311,16 @@ final class RecompilerModel {
         if let project { readPS5(project) }
     }
 
+    /// The next .pkg has it.
+    func setHoldsAt30(_ on: Bool) {
+        do { try ps5?.setHoldsAt30(on) } catch { report(error, "The setting could not be saved") }
+        if let project { readPS5(project) }
+    }
+
     private func readPS5(_ project: Project) {
         let output = PS5Output(project)
         ps5 = output
-        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, package: output.package)
+        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, holdsAt30: output.holdsAt30, package: output.package)
     }
 
     func cancel() {

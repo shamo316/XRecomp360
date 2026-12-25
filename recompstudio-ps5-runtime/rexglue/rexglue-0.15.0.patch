@@ -25,29 +25,6 @@
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
    )
      set(${out_var}
---- a/include/rex/platform.h
-+++ b/include/rex/platform.h
-@@ -24,6 +24,10 @@
- #elif defined(__ANDROID__)
- #define REX_PLATFORM_ANDROID 1
- #define REX_PLATFORM_LINUX 1
-+#elif defined(__PROSPERO__)
-+// The PS5 with ps5-payload-sdk. It takes the POSIX sources, and REX_PLATFORM_PS5 marks what differs.
-+#define REX_PLATFORM_PS5 1
-+#define REX_PLATFORM_LINUX 1
- #elif defined(__gnu_linux__)
- #define REX_PLATFORM_GNU_LINUX 1
- #define REX_PLATFORM_LINUX 1
-@@ -47,6 +51,9 @@
- #ifndef REX_PLATFORM_GNU_LINUX
- #define REX_PLATFORM_GNU_LINUX 0
- #endif
-+#ifndef REX_PLATFORM_PS5
-+#define REX_PLATFORM_PS5 0
-+#endif
- #ifndef REX_PLATFORM_LINUX
- #define REX_PLATFORM_LINUX 0
- #endif
 --- a/include/rex/platform/native_window.h
 +++ b/include/rex/platform/native_window.h
 @@ -20,6 +20,7 @@ struct NativeWindow {
@@ -72,6 +49,29 @@
    std::vector<u8> stack_;
    void (*entry_)(void*) = nullptr;
    void* arg_ = nullptr;
+--- a/include/rex/platform.h
++++ b/include/rex/platform.h
+@@ -24,6 +24,10 @@
+ #elif defined(__ANDROID__)
+ #define REX_PLATFORM_ANDROID 1
+ #define REX_PLATFORM_LINUX 1
++#elif defined(__PROSPERO__)
++// The PS5 with ps5-payload-sdk. It takes the POSIX sources, and REX_PLATFORM_PS5 marks what differs.
++#define REX_PLATFORM_PS5 1
++#define REX_PLATFORM_LINUX 1
+ #elif defined(__gnu_linux__)
+ #define REX_PLATFORM_GNU_LINUX 1
+ #define REX_PLATFORM_LINUX 1
+@@ -47,6 +51,9 @@
+ #ifndef REX_PLATFORM_GNU_LINUX
+ #define REX_PLATFORM_GNU_LINUX 0
+ #endif
++#ifndef REX_PLATFORM_PS5
++#define REX_PLATFORM_PS5 0
++#endif
+ #ifndef REX_PLATFORM_LINUX
+ #define REX_PLATFORM_LINUX 0
+ #endif
 --- a/src/base/CMakeLists.txt
 +++ b/src/base/CMakeLists.txt
 @@ -129,6 +129,14 @@ elseif (UNIX)
@@ -627,6 +627,24 @@
    find_package(PkgConfig REQUIRED)
    pkg_check_modules(X11_XCB REQUIRED x11-xcb)
    pkg_check_modules(WAYLAND REQUIRED wayland-client)
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -26,6 +26,7 @@
+ #include <rex/logging/log_category.h>
+ #include <rex/chrono.h>
+ #include "gpu/xenos/command_processor.h"
++#include "gpu/xenos/host/picture_limit.h"
+ #include "gpu/xenos/xenos_graphics_driver_base.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/xenos_counters.h"
+@@ -1035,6 +1036,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+   reader->AdvanceRead((count - 4) * sizeof(u32));
+ 
+   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
++  WaitForPictureLimit();
+   if (graphics_system_) {
+     graphics_system_->NotifySwap();
+   }
 --- /dev/null
 +++ b/src/gpu/xenos/host/picture_counts.h
 @@ -0,0 +1,69 @@
@@ -699,6 +717,46 @@
 +inline PictureCounts picture_counts;
 +
 +}  // namespace rex::gpu::vulkan
+--- /dev/null
++++ b/src/gpu/xenos/host/picture_limit.h
+@@ -0,0 +1,37 @@
++/**
++ * @file        gpu/xenos/host/picture_limit.h
++ *
++ * Added for XRecomp360: a limit for titles whose speed follows their pictures. On the Xbox 360 the
++ * work for a picture held them back, and here they would run too fast.
++ */
++
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <thread>
++
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++/** Screen refreshes that each picture lasts at least. 1 is no limit, 2 is 30 pictures a second. */
++inline std::atomic<u32> refreshes_per_picture{1};
++/** Vertical blanks that the title got. */
++inline std::atomic<u32> title_blanks{0};
++
++/** Call on the command processor's thread after each picture. The title then waits by itself. */
++inline void WaitForPictureLimit() {
++  static u32 last = 0;
++  const u32 least = refreshes_per_picture;
++  if (least > 1) {
++    // Without blanks the title goes on after a while.
++    const auto latest = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
++    while (title_blanks - last < least && std::chrono::steady_clock::now() < latest) {
++      std::this_thread::sleep_for(std::chrono::microseconds(500));
++    }
++  }
++  last = title_blanks;
++}
++
++}  // namespace rex::gpu
 --- a/src/gpu/xenos/host/renderdoc_api.cpp
 +++ b/src/gpu/xenos/host/renderdoc_api.cpp
 @@ -18,7 +18,7 @@ namespace rex {
@@ -1228,7 +1286,7 @@
     * @param new_surface_width The width of new_surface in pixels.
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-@@ -32,6 +32,9 @@
+@@ -32,6 +32,9 @@ class VulkanSettings : public SettingOwner {
    REX_SETTING(bool, async_skip_incomplete_frames, true,
                "Skip presenting frames that skipped draws whose pipelines were still being "
                "created");
@@ -1238,6 +1296,30 @@
    REX_SETTING(bool, submit_on_primary_buffer_end, true,
                "Submit command buffer when PM4 primary buffer ends");
    REX_SETTING(bool, dynamic_rendering, true,
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
+@@ -1348,6 +1348,21 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
+       depth = SPIRVShaderTranslator::Depth20e4To32(*builder_, depth_float24, 0, true, false,
+                                                    ext_inst_glsl_std_450_);
+       builder_->createStore(depth, output_fragment_depth_);
++    } else if (GetCurrentShader().IsDepthWritten()) {
++      // Float24 depth of 0...1 is 0...0.5 on the host. The viewport does that for the depth of the
++      // primitive, but not for depth that the shader writes. The DXBC translator does the same.
++      spv::Id is_float24 = builder_->createBinOp(
++          spv::OpINotEqual, type_bool,
++          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_system_constant_flags_,
++                                builder_->makeUintConstant(kSysFlagDepthFloat24)),
++          const_uint_0_);
++      spv::Id scale = builder_->createTriOp(spv::OpSelect, type_float, is_float24,
++                                            builder_->makeFloatConstant(0.5f), const_float_1);
++      builder_->createStore(
++          builder_->CreateNoContractionBinOp(
++              spv::OpFMul, type_float,
++              builder_->createLoad(output_fragment_depth_, spv::NoPrecision), scale),
++          output_fragment_depth_);
+     }
+   }
+ 
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
 @@ -33,6 +33,7 @@
@@ -1248,7 +1330,7 @@
  #include "gpu/xenos/pipeline/shader/shader.h"
  #include "gpu/xenos/pipeline/shader/spirv_translator.h"
  #include <rex/title.h>
-@@ -2163,6 +2164,8 @@
+@@ -2163,6 +2164,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
      return;
    }
  
@@ -1257,7 +1339,7 @@
    bool skip_present_due_async_placeholder =
        GetVulkanSettings().async_skip_incomplete_frames.Get() &&
        frame_used_async_placeholder_pipeline_;
-@@ -2175,6 +2178,7 @@
+@@ -2175,6 +2178,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
            "pipelines were still being created");
      }
      REX_PERF_INC("frames_skipped_incomplete");
@@ -1265,7 +1347,7 @@
      EndSubmission(true);
      return;
    }
-@@ -3663,14 +3667,22 @@
+@@ -3663,14 +3667,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
    if (pipeline_is_placeholder) {
@@ -1295,7 +1377,7 @@
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
      current_guest_graphics_pipeline_ = pipeline;
      current_external_graphics_pipeline_ = VK_NULL_HANDLE;
-@@ -4791,9 +4803,14 @@
+@@ -4791,9 +4803,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
        while (fences_awaited < fences_to_await) {
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -1310,7 +1392,7 @@
          if (wait_result != VK_SUCCESS) {
            REXGPU_ERROR("Failed to await submission completion Vulkan fences");
            if (wait_result == VK_ERROR_DEVICE_LOST) {
-@@ -4989,6 +5006,8 @@
+@@ -4989,6 +5006,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    if (is_opening_frame) {
      frame_open_ = true;
      frame_used_async_placeholder_pipeline_ = false;
@@ -1319,7 +1401,7 @@
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -5052,6 +5071,18 @@
+@@ -5052,6 +5071,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -1338,7 +1420,7 @@
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("gpu");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -5130,6 +5161,9 @@
+@@ -5130,6 +5161,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
  
      EndRenderPass();
  
@@ -1358,7 +1440,7 @@
  #include <array>
  #include <climits>
  #include <cstdint>
-@@ -551,6 +552,11 @@
+@@ -551,6 +552,11 @@ class VulkanCommandProcessor : public CommandProcessor {
    static constexpr u32 kMaxFramesInFlight = 3;
    bool frame_open_ = false;
    bool frame_used_async_placeholder_pipeline_ = false;
@@ -1372,7 +1454,7 @@
    u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
        command_processor_.GetVulkanDevice()->GetFunctions();
    const uintmax_t* stream = command_stream_.Data();
    size_t stream_remaining = command_stream_.Size();
@@ -1380,15 +1462,15 @@
    while (stream_remaining) {
      const CommandHeader& header = *reinterpret_cast<const CommandHeader*>(stream);
      stream += kCommandHeaderSizeElements;
-@@ -97,8 +98,20 @@
+@@ -97,6 +98,18 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
        case Command::kVkBindPipeline: {
          auto& args = *reinterpret_cast<const ArgsVkBindPipeline*>(stream);
          dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, args.pipeline);
 +        if (args.pipeline_bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
 +          pipeline_missing = false;
 +        }
-       } break;
- 
++      } break;
++
 +      case Command::kVkBindPipelineLater: {
 +        auto& args = *reinterpret_cast<const ArgsVkBindPipelineLater*>(stream);
 +        const VkPipeline pipeline = args.pipeline->load(std::memory_order_acquire);
@@ -1396,12 +1478,10 @@
 +        if (!pipeline_missing) {
 +          dfn.vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 +        }
-+      } break;
-+
+       } break;
+ 
        case Command::kVkBindVertexBuffers: {
-         auto& args = *reinterpret_cast<const ArgsVkBindVertexBuffers*>(stream);
-         size_t offset_bytes = rex::RoundUpPow2(sizeof(ArgsVkBindVertexBuffers), alignof(VkBuffer));
-@@ -167,12 +180,18 @@
+@@ -167,12 +180,18 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
        } break;
  
        case Command::kVkDraw: {
@@ -1430,13 +1510,10 @@
  #include <cstddef>
  #include <cstdint>
  #include <cstring>
-@@ -100,6 +101,16 @@
-     auto& args = *reinterpret_cast<ArgsVkBindPipeline*>(
-         WriteCommand(Command::kVkBindPipeline, sizeof(ArgsVkBindPipeline)));
-     args.pipeline_bind_point = pipeline_bind_point;
-+    args.pipeline = pipeline;
-+  }
-+
+@@ -103,6 +104,16 @@ class DeferredCommandBuffer {
+     args.pipeline = pipeline;
+   }
+ 
 +  /**
 +   * Binds a graphics pipeline that a creation thread may still be making. It is read when the
 +   * commands are executed. While it is null then, the draws that use it are skipped.
@@ -1444,10 +1521,13 @@
 +  void CmdVkBindPipelineLater(const std::atomic<VkPipeline>* pipeline) {
 +    auto& args = *reinterpret_cast<ArgsVkBindPipelineLater*>(
 +        WriteCommand(Command::kVkBindPipelineLater, sizeof(ArgsVkBindPipelineLater)));
-     args.pipeline = pipeline;
-   }
- 
-@@ -360,6 +371,7 @@
++    args.pipeline = pipeline;
++  }
++
+   void CmdVkBindVertexBuffers(u32 first_binding, u32 binding_count, const VkBuffer* buffers,
+                               const VkDeviceSize* offsets) {
+     size_t arguments_size = rex::RoundUpPow2(sizeof(ArgsVkBindVertexBuffers), alignof(VkBuffer));
+@@ -360,6 +371,7 @@ class DeferredCommandBuffer {
      kVkBindDescriptorSets,
      kVkBindIndexBuffer,
      kVkBindPipeline,
@@ -1455,7 +1535,7 @@
      kVkBindVertexBuffers,
      kVkClearAttachments,
      kVkClearColorImage,
-@@ -438,6 +450,10 @@
+@@ -438,6 +450,10 @@ class DeferredCommandBuffer {
      VkPipeline pipeline;
    };
  
@@ -1476,12 +1556,10 @@
  #include "gpu/xenos/pipeline_priority.h"
  #include "gpu/xenos/pipeline_storage.h"
  #include "gpu/xenos/pipeline/shader/spirv_builder.h"
-@@ -969,6 +970,27 @@
-   }
-   creation_request_cond_.notify_all();
+@@ -971,6 +972,27 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
    rex::platform::Wait(creation_completion_event_.get(), false);
-+}
-+
+ }
+ 
 +bool VulkanPipelineCache::AwaitPipelines(const std::vector<void*>& handles,
 +                                         std::chrono::microseconds longest) {
 +  const auto finished = [&handles] {
@@ -1501,10 +1579,12 @@
 +  const bool result = creation_done_cond_.wait_for(lock, longest, finished);
 +  gpu::vulkan::picture_counts.waited_for_shaders_us += gpu::vulkan::MicrosecondsSince(from);
 +  return result;
- }
- 
++}
++
  void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
-@@ -3108,7 +3130,10 @@
+     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
+     bool* is_placeholder_out) const {
+@@ -3108,7 +3130,10 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
        ++creation_threads_busy_;
      }
  
@@ -1516,7 +1596,7 @@
        // The next draw retries on the command processor thread.
        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
        creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
-@@ -3118,6 +3143,7 @@
+@@ -3118,6 +3143,7 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        --creation_threads_busy_;
      }
@@ -1534,7 +1614,7 @@
  #include <xxhash.h>
  
  #include <atomic>
-@@ -103,6 +104,16 @@
+@@ -103,6 +104,16 @@ class VulkanPipelineCache {
        const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
    /** Waits until the creation threads have created every queued pipeline. */
    void AwaitPipelineCreation();
@@ -1551,7 +1631,7 @@
    void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                      const IPipelineLayoutProvider*& pipeline_layout_out,
                                      bool* is_placeholder_out = nullptr) const;
-@@ -389,6 +400,8 @@
+@@ -389,6 +400,8 @@ class VulkanPipelineCache {
    VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
  
    std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
@@ -1580,15 +1660,16 @@
          .extent = {.width = GetKey().GetWidth(), .height = GetKey().GetHeight(), .depth = 1},
 --- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
 +++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
-@@ -35,6 +35,7 @@
+@@ -35,6 +35,8 @@
  #include "gpu/xenos/host/graphics_provider.h"
  #include "gpu/xenos/host/immediate_drawer.h"
  #include "gpu/xenos/host/presenter.h"
++#include "gpu/xenos/host/picture_limit.h"
 +#include "gpu/xenos/host/screen_blanks.h"
  
  namespace {
  
-@@ -162,7 +163,25 @@
+@@ -162,7 +164,25 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
      constexpr std::chrono::milliseconds kLongestSleep{50};
      u64 last_frame_time = Clock::QueryGuestTickCount();
      u64 scheduled_interval = 0;
@@ -1614,6 +1695,14 @@
        const u64 interval_ticks =
            IsVSyncEnabled()
                ? GetVblankIntervalTicks(
+@@ -299,6 +319,7 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
+ }
+ 
+ void XenosGraphicsDriverBase::MarkVblank() {
++  ++title_blanks;
+   if (command_processor_) {
+     command_processor_->IncrementCounter();
+   }
 --- a/thirdparty/CMakeLists.txt
 +++ b/thirdparty/CMakeLists.txt
 @@ -272,7 +272,12 @@ if (UNIX AND NOT APPLE)

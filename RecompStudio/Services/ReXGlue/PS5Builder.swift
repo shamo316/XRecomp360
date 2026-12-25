@@ -24,6 +24,11 @@ public struct PS5Output: Sendable, Equatable {
     /// The icon the person chose, already in the console's size.
     public var icon: URL { root.appending(path: "icon0.png") }
 
+    /// Read by the PS5 program when the game starts. Its place here keeps it when the program is built again.
+    var settings: URL { root.appending(path: "settings.txt") }
+    /// For a game whose speed follows its pictures: it gets at most 30 of them a second.
+    public var holdsAt30: Bool { (try? String(contentsOf: settings, encoding: .utf8))?.contains("hold_at_30=1") == true }
+
     /// An estimate of the free space the console needs to install a package. The author of another packaging tool measured it, XRecomp360 has not checked it.
     public static func spaceToInstall(_ package: Int64) -> Int64 { package + package / 5 + 2_000_000_000 }
 
@@ -314,7 +319,12 @@ extension Recompiler {
 }
 
 extension PS5Output {
-    /// Writes the present title and icon into the app folder, so that changing them needs no new build. `tile` is used when the person chose no icon.
+    public func setHoldsAt30(_ on: Bool) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("hold_at_30=\(on ? 1 : 0)\n".utf8).write(to: settings, options: .atomic)
+    }
+
+    /// Writes the present title, icon and settings into the app folder, so that changing them needs no new build. `tile` is used when the person chose no icon.
     func finishApp(tile: Data? = nil) throws {
         let file = app.appending(path: "sce_sys/param.json")
         do {
@@ -326,9 +336,12 @@ extension PS5Output {
             names[language] = name
             param["localizedParameters"] = names
             try JSONSerialization.data(withJSONObject: param, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(to: file, options: .atomic)
+            let copy = app.appending(path: "settings.txt")
+            if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
+            if holdsAt30 { try FileManager.default.copyItem(at: settings, to: copy) }
             if let picture = hasIcon ? try Data(contentsOf: icon) : tile { try picture.write(to: app.appending(path: "sce_sys/icon0.png"), options: .atomic) }
         } catch {
-            throw AppError.wrap(error, title: "The title and icon could not be written", suggestion: "Build the PS5 program again.")
+            throw AppError.wrap(error, title: "The title, icon and settings could not be written", suggestion: "Build the PS5 program again.")
         }
     }
 
