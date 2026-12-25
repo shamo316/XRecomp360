@@ -234,8 +234,9 @@ void Encode(const Picture& picture, rex::u8* out, Pixel white = {1, 1, 1, 1}) {
 }
 
 struct Button {
-  std::string_view file;  // without ICON_ and .dds, in lower case
+  std::string_view file;  // without .dds and without ICON_ at the start, in lower case
   const char* icon;
+  rex::u32 width = 64, height = 64;
 };
 constexpr Button kButtons[] = {
     {"ik_joy1", "A"},
@@ -258,6 +259,10 @@ constexpr Button kButtons[] = {
     {"ik_analogup", "AnalogueL"},
     {"ik_up", "AnalogueR"},
     {"misc_dpad_leftright", "DPad_LR"},
+    {"smicontrolribbon_button_a", "A"},
+    {"adv_lobbytemp_i9", "A", 32, 32},
+    {"adv_lobbytemp_i5", "Back", 64, 32},
+    {"adv_lobbytemp_id", "ShoulderR", 64, 32},
 };
 
 /// The pictures of a whole controller, on the pages that explain the controls.
@@ -288,10 +293,9 @@ Target Find(std::string_view path) {
   std::string_view file = std::string_view(name).substr(0, name.size() - 4);
   for (const Controller& c : kControllers)
     if (c.file == file) return {nullptr, &c, c.width, c.height};
-  if (!file.starts_with("icon_")) return {};
-  file.remove_prefix(5);
+  if (file.starts_with("icon_")) file.remove_prefix(5);
   for (const Button& b : kButtons)
-    if (b.file == file) return {&b, nullptr, 64, 64};
+    if (b.file == file) return {&b, nullptr, b.width, b.height};
   return {};
 }
 /// Draws over the pixels of the whole picture.
@@ -323,7 +327,7 @@ constexpr rex::u32 kBuffer = 4096;  // what the game keeps on its stack for a ro
 /// The game reads the header in 4 and 120 bytes, and then the pixels, one row of blocks after the other.
 template <typename Read>
 bool Serve(std::string_view path, rex::u32 file, rex::u8* to, rex::u32 size, Read read) {
-  if (reading.file == file && size < 256) reading = {};  // a new picture
+  if (reading.file == file && size <= 120) reading = {};  // a new picture
   if (reading.file != file) {
     const Target target = Find(path);
     if (!target.width || size != target.width * 4) return false;
@@ -353,7 +357,7 @@ REX_HOOK_RAW(sub_833347F0) {
   const rex::u32 file = ctx.r3.u32, to = ctx.r4.u32, size = ctx.r5.u32;
   const rex::u32 path = Word(base + file + 12);
   // The pixels go to the buffer on the stack of the function that asks for them.
-  if (path && (size < 256 || to == ctx.r1.u32 + 148)) {
+  if (path && (size <= 120 || to == ctx.r1.u32 + 148)) {
     const char* text = reinterpret_cast<const char*>(base + path);
     const auto read = [&](rex::u32 bytes) {
       ctx.r3.u64 = file, ctx.r4.u64 = to, ctx.r5.u64 = bytes;
