@@ -43,7 +43,7 @@ struct UpdateBanner: View {
             Spacer()
             Button("Cancel") { updates.close() }.accessibilityIdentifier("update.cancel")
         case .unpacking: working("Checking and unpacking the update…")
-        case .waiting: working("The update is ready. XRecomp360 restarts when its current work is done.")
+        case .waiting: working("The update is ready. XRecomp360 restarts when its current work is done and no game is waiting.")
         case .installing: working("Restarting…")
         case .upToDate:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)

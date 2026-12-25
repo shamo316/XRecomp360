@@ -33,6 +33,7 @@ final class AcceptanceUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["ps5.auto.choose"].waitForExistence(timeout: 10), "The app opens on the one button")
         snap("01-first-page")
+        XCTAssertFalse(app.descendants(matching: .any)["sidebar.dashboard"].firstMatch.exists, "Step by Step is closed at first")
         app.buttons["ps5.showSteps"].click()
         XCTAssertTrue(app.buttons["ps5.showAuto"].waitForExistence(timeout: 5))
         app.buttons["ps5.showAuto"].click()
@@ -510,7 +511,11 @@ final class AcceptanceUITests: XCTestCase {
         field.typeText(name)
     }
 
+    /// Step by Step is closed until one of its pages is wanted.
     private func section(_ id: String) {
+        let row = app.descendants(matching: .any)["sidebar.\(id)"].firstMatch
+        if !row.exists { app.descendants(matching: .any)["sidebar.steps"].firstMatch.click() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
         app.descendants(matching: .any)["sidebar.\(id)"].firstMatch.click()
     }
 

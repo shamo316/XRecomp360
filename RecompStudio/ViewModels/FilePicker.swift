@@ -18,6 +18,11 @@ enum FilePicker {
         await run(title: "Game", message: "Choose a folder with Xbox 360 game files, a package or a disc image. XRecomp360 only reads it.", start: start, folders: true, files: true, canCreate: false)
     }
 
+    /// One or more games.
+    static func games() async -> [URL]? {
+        await runs(title: "Games", message: "Choose one or more games: folders with Xbox 360 game files, packages or disc images. XRecomp360 only reads them.", start: nil, folders: true, files: true, canCreate: false, several: true)
+    }
+
     static func executable(start: URL?) async -> URL? {
         await file(title: "Xbox 360 Executable", message: "Choose the game's main executable, usually default.xex. XRecomp360 only reads it.", start: start)
     }
@@ -31,6 +36,10 @@ enum FilePicker {
     }
 
     private static func run(title: String, message: String, start: URL?, folders: Bool, files: Bool, canCreate: Bool) async -> URL? {
+        await runs(title: title, message: message, start: start, folders: folders, files: files, canCreate: canCreate, several: false)?.first
+    }
+
+    private static func runs(title: String, message: String, start: URL?, folders: Bool, files: Bool, canCreate: Bool, several: Bool) async -> [URL]? {
         let panel = NSOpenPanel()
         panel.title = title
         panel.message = message
@@ -38,9 +47,9 @@ enum FilePicker {
         panel.canChooseDirectories = folders
         panel.canChooseFiles = files
         panel.canCreateDirectories = canCreate
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = several
         panel.directoryURL = start
-        return await panel.begin() == .OK ? panel.url : nil
+        return await panel.begin() == .OK ? panel.urls : nil
     }
 }
 

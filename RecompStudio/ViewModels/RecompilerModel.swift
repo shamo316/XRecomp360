@@ -56,7 +56,10 @@ final class RecompilerModel {
     /// When the current work started. `nil` when nothing runs.
     private(set) var startedAt: Date?
     private(set) var isCancelling = false
-    var isBusy: Bool { startedAt != nil }
+    /// Also true between two games of the queue, so that nothing else starts there.
+    var isBusy: Bool { startedAt != nil || isQueueRunning }
+    var isWorking: Bool { startedAt != nil }
+    var isQueueRunning = false
 
     @ObservationIgnored var report: (any Error, String) -> Void = { _, _ in }
     /// Runs before a tool changes the files of the project.
@@ -110,7 +113,7 @@ final class RecompilerModel {
     // MARK: State
 
     func show(_ project: Project?) async {
-        if self.project?.id != project?.id, !isBusy {
+        if self.project?.id != project?.id, !isWorking {
             clearOutput()
             shown = nil
         }
@@ -222,7 +225,20 @@ final class RecompilerModel {
 
     /// Runs every step from the game of the active project to a `.pkg`. `log` is the game's log from the console, to repair what stopped it there first.
     func makePackage(learningFrom log: URL? = nil) {
-        guard let project, !isBusy else { return }
+        guard !isBusy else { return }
+        startPackage(learningFrom: log)
+    }
+
+    /// The same for the queue, which waits for the end. `nil` when it could not start.
+    func makePackageInQueue() async -> Automatic? {
+        guard let id = project?.id, !isWorking else { return nil }
+        startPackage(learningFrom: nil)
+        await work?.value
+        return automatic.flatMap { $0.projectID == id ? $0 : nil }
+    }
+
+    private func startPackage(learningFrom log: URL?) {
+        guard let project, !isWorking else { return }
         begin()
         shown = nil
         problems = []
@@ -324,7 +340,7 @@ final class RecompilerModel {
     }
 
     func cancel() {
-        guard isBusy else { return }
+        guard isWorking else { return }
         isCancelling = true
         work?.cancel()
     }

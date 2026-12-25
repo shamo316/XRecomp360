@@ -1,6 +1,6 @@
 # From a game to a .pkg with one button
 
-The button is on the page **Make .pkg**, on which the app opens. The pages under **Step by Step** in the sidebar do the same work one step at a time.
+The button is on the page **Make .pkg**, on which the app opens. The pages under **Step by Step** in the sidebar do the same work one step at a time. That group is closed when the app starts, and its arrow opens it.
 
 `Services/ReXGlue/AutomaticPackager.swift` runs the same steps as the pages, one after the other. It never writes code that ReXGlue calls wrong, and it checks that each repair worked.
 
@@ -18,6 +18,19 @@ The button is on the page **Make .pkg**, on which the app opens. The pages under
 | The game was unpacked before | Uses the files again, unless the image changed. A game folder is always copied again |
 
 The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-setup.md).
+
+## Several games
+
+**Choose Games and Make .pkg…** takes one or more games, and more can be added while the app works. It makes one package after another, because all builds share one Linux system.
+
+- A game that fails stays in the list with the reason, and the next one starts. **Try Again** puts it at the end.
+- **Cancel** stops the present game and pauses the queue. **Continue** goes on with the games that wait.
+- The next game becomes the active project, so it waits while a sheet about a project is open.
+- The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
+- An update of the app waits until no game is waiting.
+- The list is not kept when the app quits. Finished packages and what was compiled are.
+
+`Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
 
 ## The game in the PS5 library
 

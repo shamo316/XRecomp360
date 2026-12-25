@@ -4,9 +4,18 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         List(selection: Binding(get: { model.section }, set: { if let section = $0 { model.section = section } })) {
             row(.makePackage)
-            Section("Step by Step") { ForEach(AppSection.stepByStep) { row($0) } }
+            DisclosureGroup(isExpanded: $model.showsSteps) {
+                ForEach(AppSection.stepByStep) { row($0) }
+            } label: {
+                Label("Step by Step", systemImage: "list.number")
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    .onTapGesture { withAnimation { model.showsSteps.toggle() } }
+                    .accessibilityAddTraits(.isButton).accessibilityIdentifier("sidebar.steps")
+            }
             Section("App") {
                 row(.logs)
                 row(.settings)

@@ -36,22 +36,22 @@ struct AutomaticPackageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Make a .pkg from Your Game").font(.largeTitle.weight(.semibold)).accessibilityIdentifier("ps5.auto.title")
-            Text(needsSetup ? "Set up the tools once on this Mac. After that, each game takes one button." : "Choose your game. The app does the rest.").font(.title3)
+            Text(needsSetup ? "Set up the tools once on this Mac. After that, each game takes one button." : "Choose one or more games. The app does the rest.").font(.title3)
             Text("The package holds your game. It is for your own console, already opened for homebrew, and not for sharing. Sony has not signed it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if needsSetup { PS5SetupView(setup: model.ps5.setup) }
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Button("Choose Game and Make .pkg…") { model.makePackageFromGame() }
+                        Button(recompiler.isBusy ? "Add Games to the Queue…" : "Choose Games and Make .pkg…") { model.makePackagesFromGames() }
                             .buttonStyle(.borderedProminent).accessibilityIdentifier("ps5.auto.choose")
                         if let project = recompiler.project, recompiler.hasGame, project.origin == .created {
-                            Button("Make .pkg from “\(project.displayName)”") { recompiler.makePackage() }.lineLimit(1).truncationMode(.middle).accessibilityIdentifier("ps5.auto.active")
+                            Button("Make .pkg from “\(project.displayName)”") { recompiler.makePackage() }.lineLimit(1).truncationMode(.middle).disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.active")
                         }
                     }
-                    .disabled(recompiler.isBusy || needsSetup)
+                    .disabled(needsSetup)
                     .controlSize(.large)
-                    Text("Does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
+                    Text("Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
                         VStack(alignment: .leading, spacing: 2) {
@@ -71,6 +71,7 @@ struct AutomaticPackageView: View {
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if model.queue.queue.items.count > 1 || model.queue.isPaused { PackageQueueView(queue: model.queue, canStart: !recompiler.isBusy && !needsSetup) }
         }
     }
 

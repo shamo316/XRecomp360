@@ -4,7 +4,9 @@ import RecompStudioCore
 
 @MainActor @Observable
 final class AppModel {
-    var section: AppSection = .makePackage
+    var section: AppSection = .makePackage { didSet { if AppSection.stepByStep.contains(section) { showsSteps = true } } }
+    /// Step by Step is folded away in the sidebar until one of its pages is wanted.
+    var showsSteps = false
     var editor: ProjectEditorModel?
     var manifestChoices: [URL] = []
     var error: AppError?
@@ -18,6 +20,7 @@ final class AppModel {
     let analyzer: AnalyzerModel
     let ps5: PS5Model
     let updates: UpdateModel
+    let queue = PackageQueueModel()
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
@@ -39,8 +42,16 @@ final class AppModel {
         updates = UpdateModel(logger: environment.logger)
         updates.isFree = { [weak self] in
             guard let self else { return true }
-            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.waiting == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
+        queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
+        queue.isFree = { [weak self] in
+            guard let self else { return true }
+            // The next game becomes the active project, which an open sheet may still be about.
+            return !self.recompiler.isWorking && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
+        }
+        queue.runningChanged = { [weak self] in self?.recompiler.isQueueRunning = $0 }
+        queue.report = { [weak self] in self?.report($0, title: "The selection could not be used") }
         setup.changed = { [weak self] in
             self?.ps5.reload()
             self?.ps5.checkTools()
@@ -219,21 +230,33 @@ final class AppModel {
 
     // MARK: PS5 package
 
-    /// Asks for a game and does everything else. A game that has a project already keeps it.
-    func makePackageFromGame() {
-        guard !blockedByRun() else { return }
-        pick {
-            await FilePicker.gameSource(start: nil)
-        } then: { try await self.makePackage(from: $0) }
+    /// Asks for games and does everything else, one game after another. More games can be added while it works.
+    func makePackagesFromGames() {
+        pick { await FilePicker.games() } then: { self.queue.add($0) }
     }
 
-    func makePackage(from url: URL) async throws {
+    /// Stops the present work and starts no other game.
+    func stopWork() async {
+        async let queueEnded: Void = queue.stop()
+        await recompiler.stop()
+        await queueEnded
+    }
+
+    /// Makes the package of one game in the queue. A game that has a project already keeps it.
+    private func makePackage(_ item: PackageQueue.Item) async throws -> PackageQueueModel.Result {
+        let url = item.url
         let source = try GameSourceDetector.detect(url)
         guard let entrypoint = source.defaultEntrypoint else {
             throw AppError(title: "The folder has no default.xex", explanation: "There is none at the top of \(url.path).", suggestion: "Choose the folder that holds it, or the disc image.")
         }
-        try await activate(try await project(for: source, entrypoint: entrypoint))
-        recompiler.makePackage()
+        let project = try await project(for: source, entrypoint: entrypoint)
+        queue.rename(item.id, project.displayName)
+        await analyzer.stop()
+        try await activate(project)
+        guard !queue.isStopping, let end = await recompiler.makePackageInQueue() else { return .init(state: .cancelled) }
+        let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
+        if let package = end.package { return .init(state: .done(package), warnings: warnings) }
+        return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings)
     }
 
     private func project(for source: GameSource, entrypoint: String) async throws -> Project {
@@ -298,13 +321,13 @@ final class AppModel {
 
     // MARK: Helpers
 
-    private func pick(_ choose: @escaping () async -> URL?, then work: @escaping (URL) async throws -> Void) {
+    private func pick<Choice: Sendable>(_ choose: @escaping () async -> Choice?, then work: @escaping (Choice) async throws -> Void) {
         guard canStartCommand else { return }
         isPicking = true
         Task {
-            let url = await choose()
+            let choice = await choose()
             isPicking = false
-            if let url { await attempt("The selection could not be used") { try await work(url) } }
+            if let choice { await attempt("The selection could not be used") { try await work(choice) } }
         }
     }
 

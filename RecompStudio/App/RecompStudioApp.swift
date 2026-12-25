@@ -12,8 +12,7 @@ struct RecompStudioApp: App {
                 .preferredColorScheme(model.settings.appearance.colorScheme)
                 .frame(minWidth: 900, minHeight: 560)
                 .task {
-                    delegate.recompiler = model.recompiler
-                    delegate.setup = model.ps5.setup
+                    delegate.model = model
                     await model.start()
                 }
         }
