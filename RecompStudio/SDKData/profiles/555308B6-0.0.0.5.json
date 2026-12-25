@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "Tom Clancy's Splinter Cell: Blacklist 0.0.0.5",
+  "game": {
+    "title_id": "555308B6",
+    "version": "0.0.0.5",
+    "executable_sha256": "a06d1abff7d0e2ccde6ce7205a54149927fd30e3d71553d10cda18d6ca745344",
+    "section_digest": "bea9f5191c49237eae64f215e740383549f42388"
+  },
+  "tested_with_sdk": [
+    "0.15.0"
+  ],
+  "functions": [],
+  "hooks": [
+    {
+      "title": "PS5 button icons",
+      "file": "555308B6-icons.cpp",
+      "functions": [
+        "sub_833347F0"
+      ],
+      "reason": "The game shows the buttons of an Xbox controller",
+      "tested_with_sdk": [
+        "0.15.0"
+      ],
+      "source": "zacksly"
+    }
+  ],
+  "known_problems": [],
+  "sources": [
+    {
+      "id": "xrecomp360",
+      "title": "XRecomp360, own test on ReXGlue 0.15.0",
+      "author": "XRecomp360",
+      "licence": "Not chosen yet"
+    },
+    {
+      "id": "zacksly",
+      "title": "PS5 Button Icons and Controls. Changed: turned into shapes for the game's menus, with a dark background",
+      "author": "Zacksly",
+      "licence": "CC BY 3.0",
+      "link": "https://zacksly.itch.io"
+    }
+  ]
+}

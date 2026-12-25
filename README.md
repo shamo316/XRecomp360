@@ -42,7 +42,7 @@ Played on one PS5 with system 13.60:
 
 | Game | Result | Fixes in the app |
 |---|---|---|
-| Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter, PS5 button icons (only seen on a Mac so far) |
+| Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter, PS5 button icons |
 | N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | Game speed |
 
 The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows, and old data that replaces a new picture, are now repaired for every game. Both were only seen on a Mac so far.
