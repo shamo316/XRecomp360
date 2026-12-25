@@ -16,6 +16,8 @@ sed -i "s/^if (PS5)$/if (TRUE)/" "$WORK/new/cmake/rexglue_physical_offset.cmake"
 python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -femulated-tls "$HERE/tests/thread_variables.cpp" "$HERE/src/thread_variables_ps5.cpp" -o "$WORK/tv" -lpthread
 "$WORK/tv"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/remove_folder.cpp" "$HERE/src/remove_folder_ps5.cpp" -o "$WORK/rf"
+"$WORK/rf"
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
   -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DPS5_FILES_ON_LINUX=ON -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID=linux -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
   -DLD_LLD=ld.lld-20 -DLLVM_NM=llvm-nm-20 -DLLVM_OBJCOPY=llvm-objcopy-20

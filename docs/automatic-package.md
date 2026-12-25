@@ -87,7 +87,7 @@ A game tells which disc a file is, and how many there are. When a disc is missin
 
 Tested with Splinter Cell: Blacklist:
 
-- On a PS5 it changed from disc 2 to disc 1 and started the campaign. The mission itself was black, and the console refused the textures on disc 2 because their file is larger than 256 MB. Both are repaired, see the next chapters. The repairs have run on a Mac and not on a console yet.
+- On a PS5 it changed from disc 2 to disc 1 and started the campaign. The mission itself was black, and the console refused the textures on disc 2 because their file is larger than 256 MB. Both are repaired, see the next chapters. With the repairs a PS5 changes the disc without a question and shows the mission, and the textures look right as far as the slow game let one tell. It was too slow to play there and could not save. The causes of both are repaired as well, which has run on a Mac and not on a console yet.
 - On a Mac the first mission shows, with the textures of disc 2.
 - The change to disc 2 in the middle of the game was not reached.
 
@@ -104,6 +104,8 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 | The picture is black while the game runs on, with sound and control | Not needed. The cause was a mistake in ReXGlue 0.15.0, not in the game | Repaired in the PS5 runtime for every game |
 | Extra content of more than 256 MB on a disc is refused | Not needed. The cause was in the PS5 runtime | Repaired in the PS5 runtime for every game |
 | The game reads back what the graphics processor drew | Yes, while the game runs | The PS5 runtime notices which parts of pictures a game reads, and gives it those |
+| The game is slow on a PS5, about 3 pictures a second, while the graphics processor waits | Not needed. The cause was in the reading back of pictures of version 0.4.0 | Repaired in the PS5 runtime for every game |
+| "Saving" stays on the screen, and only the first save is kept | Not needed. The cause was in the PS5 runtime | Repaired in the PS5 runtime for every game |
 | Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
 | The game runs too fast | No, only a hint. A game that moves one step per picture asks the console for the same as a game that is made for 60 | **Hold at 30 pictures a second** on the Make .pkg page, off at first |
 
@@ -115,7 +117,9 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 
 **Large content packages.** ReXGlue maps a whole package into memory. The PS5 runtime cannot map a file and loads it instead, up to 256 MB. The same patch reads packages and disc images at the place that is asked for, so their size does not matter.
 
-**Start.** The same patch also repairs a crash that could happen when a game named a thread while the thread was starting.
+**Saving.** Some games delete their old save before they write the new one. A save is a folder, and the C++ library deletes a folder with two system calls (`openat` and `unlinkat`) that the PS5 program does not have. So the first save worked and every later one failed, and the first one was kept. `rexglue/src/remove_folder_ps5.cpp` replaces that part of the library. When a save or other content cannot be opened, the log now names it with the reason.
+
+**Start.** The patch for whole numbers also repairs a crash that could happen when a game named a thread while the thread was starting.
 
 On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn stretched into long stripes. The translated shader is right: worked out by hand, it gives the right places. The same shader gives wrong ones on the graphics processor of the Mac outside the game too, and other wrong ones with other compiler settings. The PS5 uses another compiler.
 
@@ -125,6 +129,7 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 - A part that was read is copied to the game from then on. `game.log` says "The title reads the picture part at …".
 - Only the first access to a page of 16 KB is seen. When a game has other data next to a picture in one page, a part of up to 64 KB is given back whole, and of a larger one only that page, until the game reads elsewhere in it.
 - A game that draws something once and reads it at once does not get it the first time.
+- In version 0.4.0 the access was taken again from every waiting page after each copy of a picture, one system call per page, also when it was taken already. In Splinter Cell: Blacklist these were about 350,000 calls a second on a Mac, which it hardly noticed. Now a page that is closed already is left alone, and pages next to each other are closed with one call: mostly 250 to 1,600 calls a second in the same game.
 - `gpu.xenos.readback_resolve=none`, `fast` or `full` in `settings.txt` replaces it.
 
 **Too fast.** The switch writes `settings.txt` next to the program, and the program then gives each picture at least two refreshes of the screen. **Repair from game.log…** points to the switch when the log has at least three parts of 10 seconds at an even 30 pictures a second and three above 36. That fits a game which holds 30 in its menus and was slowed down by the Xbox 360 in play. It also fits a game with films at 30 and play at 60, so the app never turns the switch on by itself.

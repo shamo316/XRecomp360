@@ -104,7 +104,10 @@ void TestFiles(const std::filesystem::path& game) {
   if (FILE* file = std::fopen(place.c_str(), "w")) std::fputs("text", file), std::fclose(file);
   std::filesystem::rename(place, place.parent_path() / "renamed.txt", error);
   Check(!error && std::filesystem::file_size(place.parent_path() / "renamed.txt", error) == 4, "a file was written and renamed in " DATA_FOLDER);
-  std::filesystem::remove(place.parent_path() / "renamed.txt", error);
+  // A game deletes its old save, a folder with files, before it writes the new one.
+  error.clear();
+  const auto removed = std::filesystem::remove_all(place.parent_path(), error);
+  Check(!error && removed == 2 && !std::filesystem::exists(place.parent_path(), error), "a folder with a file was removed in " DATA_FOLDER "%s%s", error ? ", " : "", error ? error.message().c_str() : "");
 }
 
 // ---- ReXGlue's platform layer

@@ -59,8 +59,8 @@
 +  /** Ends the wait for a read of one host page. The caller holds watch_mutex_. */
 +  bool TakeReadWatch(u32 virtual_address);
 +
-+  /** Closes the pages again that wait for a read, after a change of protection. The caller holds watch_mutex_. */
-+  void KeepReadWatches(u32 system_page_first, u32 system_page_last);
++  /** Reports whether a host page waits for a read. The caller holds watch_mutex_. */
++  [[nodiscard]] bool IsReadWatched(u32 system_page) const;
    /**
     * Triggers the physical memory access callbacks of the watched pages in a range.
     *
@@ -2169,41 +2169,68 @@
  u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
    bool is_physical = !!(system_heap_flags & kernel::kSystemHeapPhysical);
    auto heap = LookupHeapByType(is_physical, 4096);
-@@ -2280,6 +2307,71 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
-         static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
-         protect_access);
+@@ -2229,6 +2256,7 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+                                                : rex::memory::PageAccess::kReadOnly;
+   u8* protect_base = membase_ + heap_base_;
+   u32 protect_system_page_first = UINT32_MAX;
++  rex::memory::PageAccess run_access = protect_access;
+   const DeferredLogScope deferred_logs;
+   std::lock_guard lock(memory_->watch_mutex_);
+   for (u32 i = system_page_first; i <= system_page_last; ++i) {
+@@ -2261,24 +2289,77 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+         page_flags_block.notify_on_write_enable |= page_flags_bit;
+       }
+     }
+-    if (protect_system_page) {
+-      if (protect_system_page_first == UINT32_MAX) {
+-        protect_system_page_first = i;
+-      }
+-    } else {
+-      if (protect_system_page_first != UINT32_MAX) {
+-        rex::memory::Protect(
+-            protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
+-            static_cast<size_t>(i - protect_system_page_first) * system_page_size_, protect_access);
+-        protect_system_page_first = UINT32_MAX;
+-      }
++    // A page that waits for a read stays closed.
++    const rex::memory::PageAccess page_access =
++        IsReadWatched(i) ? rex::memory::PageAccess::kNoAccess : protect_access;
++    if (protect_system_page_first != UINT32_MAX &&
++        (!protect_system_page || page_access != run_access)) {
++      rex::memory::Protect(
++          protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
++          static_cast<size_t>(i - protect_system_page_first) * system_page_size_, run_access);
++      protect_system_page_first = UINT32_MAX;
++    }
++    if (protect_system_page && protect_system_page_first == UINT32_MAX) {
++      protect_system_page_first = i;
++      run_access = page_access;
+     }
    }
-+  KeepReadWatches(system_page_first, system_page_last);
+   if (protect_system_page_first != UINT32_MAX) {
+     rex::memory::Protect(
+         protect_base + static_cast<size_t>(protect_system_page_first) * system_page_size_,
+         static_cast<size_t>(system_page_last + 1 - protect_system_page_first) * system_page_size_,
+-        protect_access);
++        run_access);
++  }
++}
++
++bool PhysicalHeap::IsReadWatched(u32 system_page) const {
++  const auto& pages = memory_->read_watched_pages_;
++  const u32 page = heap_base_ / system_page_size_ + system_page;
++  return !pages.empty() && (pages[page >> 6] >> (page & 63) & 1);
 +}
 +
 +bool PhysicalHeap::TakeReadWatch(u32 virtual_address) {
-+  auto& pages = memory_->read_watched_pages_;
-+  const u32 page = heap_base_ / system_page_size_ +
-+                   (virtual_address - heap_base_ + GetHostAddressOffset()) / system_page_size_;
-+  if (pages.empty() || !(pages[page >> 6] >> (page & 63) & 1)) {
++  const u32 system_page =
++      (virtual_address - heap_base_ + GetHostAddressOffset()) / system_page_size_;
++  if (!IsReadWatched(system_page)) {
 +    return false;
 +  }
-+  pages[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
++  const u32 page = heap_base_ / system_page_size_ + system_page;
++  memory_->read_watched_pages_[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
 +  return true;
-+}
-+
-+void PhysicalHeap::KeepReadWatches(u32 system_page_first, u32 system_page_last) {
-+  const auto& pages = memory_->read_watched_pages_;
-+  if (pages.empty()) {
-+    return;
-+  }
-+  const u32 base = heap_base_ / system_page_size_;
-+  for (u32 i = system_page_first; i <= system_page_last; ++i) {
-+    const u64 word = pages[(base + i) >> 6] >> ((base + i) & 63);
-+    if (!word) {
-+      i += 63 - ((base + i) & 63);  // nothing more in this word
-+      continue;
-+    }
-+    if (word & 1) {
-+      rex::memory::Protect(membase_ + heap_base_ + static_cast<size_t>(i) * system_page_size_,
-+                           system_page_size_, rex::memory::PageAccess::kNoAccess);
-+    }
-+  }
 +}
 +
 +void PhysicalHeap::WatchReads(u32 physical_address, u32 length) {
@@ -2237,18 +2264,19 @@
 +                           rex::memory::PageAccess::kNoAccess);
 +    }
 +    run_first = i + 1;
-+  }
+   }
  }
  
- bool PhysicalHeap::TriggerCallbacks(u32 virtual_address, u32 length, bool is_write,
-@@ -2401,6 +2493,7 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
-               system_page_size_,
-           rex::memory::PageAccess::kReadWrite);
-     }
-+    KeepReadWatches(system_page_first, system_page_last);
-   }
- 
-   for (u32 i = block_index_first; i <= block_index_last; ++i) {
+@@ -2376,7 +2457,8 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
+             page_size_ < system_page_size_
+                 ? GetHostPageGuestAccess(i)
+                 : ToPageAccess(page_table_[guest_page_number].current_protect);
+-        if (guest_access != rex::memory::PageAccess::kReadWrite) {
++        // A page that waits for a read stays closed. The next access opens it.
++        if (guest_access != rex::memory::PageAccess::kReadWrite || IsReadWatched(i)) {
+           unprotect_page = false;
+         }
+       }
 --- a/src/kernel/object/file_object.cpp
 +++ b/src/kernel/object/file_object.cpp
 @@ -262,6 +262,11 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
@@ -2293,6 +2321,89 @@
    [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
    [[nodiscard]] Result<ScopeGuard> StartHostThread(
        std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
+--- a/src/xam/xam_content.cpp
++++ b/src/xam/xam_content.cpp
+@@ -240,6 +240,12 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
+       result = kernel::ToXResult(opened);
+     }
+ 
++    if (result != kernel::X_ERROR_SUCCESS) {
++      REXXAM_INFO("XamContentCreate: '{}' of type {} is not opened as '{}' with flags {}, result {}",
++                  content_data.GetFileName(), static_cast<u32>(static_cast<kernel::XContentType>(content_data.content_type)),
++                  root_name, flags, result);
++    }
++
+     if (license_mask_ptr && result == kernel::X_ERROR_SUCCESS) {
+       *license_mask_ptr = content_license;
+     }
+--- a/tests/unit/kernel/access_violation_test.cpp
++++ b/tests/unit/kernel/access_violation_test.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "rex_test.h"
+ 
++#include <array>
+ #include <atomic>
+ #include <cstdint>
+ #include <utility>
+@@ -115,6 +116,57 @@ rex::memory::PageAccess HostAccess(void* address) {
+ 
+ }  // namespace
+ 
++REX_TEST_CASE("A page that waits for a read stays closed without being closed again",
++              "[kernel][physical]") {
++  auto& memory = rex::test::GetTestMemory();
++  const auto host_page = static_cast<rex::u32>(rex::memory::GetPageSize());
++  const rex::u32 address =
++      memory.SystemHeapAlloc(host_page * 2, host_page, rex::kernel::kSystemHeapPhysical);
++  REQUIRE(address != 0);
++  auto* host = memory.TranslateVirtual<rex::u8*>(address);
++  const rex::u32 physical = memory.GetPhysicalAddress(address);
++  void* handle = memory.RegisterPhysicalMemoryInvalidationCallback(CountWatchHit, nullptr);
++  const rex::ScopeGuard cleanup([&] {
++    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
++    memory.SystemHeapFree(address);
++  });
++  std::array<rex::u32, 64> reads{};
++  (void)memory.TakePhysicalReads(reads);
++  g_watch_hits = 0;
++
++  memory.WatchPhysicalReads(physical, host_page * 2);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kNoAccess);
++  memory.EnablePhysicalMemoryAccessCallbacks(physical, host_page * 2, true, false);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kNoAccess);
++  CHECK(HostAccess(host + host_page) == rex::memory::PageAccess::kNoAccess);
++
++  // A repeated call must not touch the page. Each call to the host costs time, and there is one for
++  // every picture that the title draws.
++  REQUIRE(rex::memory::Protect(host, host_page, rex::memory::PageAccess::kReadWrite));
++  memory.EnablePhysicalMemoryAccessCallbacks(physical, host_page * 2, true, false);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kReadWrite);
++  REQUIRE(rex::memory::Protect(host, host_page, rex::memory::PageAccess::kNoAccess));
++
++  // A read opens the page for reads only, and the first write is still noticed.
++  CHECK(memory.HandleAccessViolation(host, false) == AccessViolationResult::kResumed);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kReadOnly);
++  CHECK(g_watch_hits.load() == 0);
++  CHECK(memory.HandleAccessViolation(host, true) == AccessViolationResult::kResumed);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kReadWrite);
++  CHECK(g_watch_hits.load() == 1);
++
++  // A first access that writes is noticed as both. The write before ended the watch of both pages.
++  memory.EnablePhysicalMemoryAccessCallbacks(physical, host_page * 2, true, false);
++  CHECK(HostAccess(host) == rex::memory::PageAccess::kReadOnly);
++  CHECK(HostAccess(host + host_page) == rex::memory::PageAccess::kNoAccess);
++  CHECK(memory.HandleAccessViolation(host + host_page, true) == AccessViolationResult::kResumed);
++  CHECK(HostAccess(host + host_page) == rex::memory::PageAccess::kReadWrite);
++  CHECK(g_watch_hits.load() == 2);
++  REQUIRE(memory.TakePhysicalReads(reads) == 2);
++  CHECK(reads[0] == physical);
++  CHECK(reads[1] == ((physical + host_page) | 0x80000000));
++}
++
+ REX_TEST_CASE("Protecting a physical alias page leaves the raw physical view read write",
+               "[kernel][physical]") {
+   auto& memory = rex::test::GetTestMemory();
 --- a/thirdparty/CMakeLists.txt
 +++ b/thirdparty/CMakeLists.txt
 @@ -272,7 +272,12 @@ if (UNIX AND NOT APPLE)
