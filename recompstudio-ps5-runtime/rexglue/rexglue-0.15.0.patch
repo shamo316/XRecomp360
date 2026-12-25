@@ -1477,6 +1477,48 @@
    REX_SETTING(bool, submit_on_primary_buffer_end, true,
                "Submit command buffer when PM4 primary buffer ends");
    REX_SETTING(bool, dynamic_rendering, true,
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -769,6 +769,25 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           }
+         } break;
+       }
++      // Coordinates in texels count those of the first level that the fetch constant lets in. A title
++      // that makes the levels of a texture itself reads each level this way to write the next one.
++      spv::Id first_level = spv::NoResult;
++      if (instr.attributes.unnormalized_coordinates &&
++          instr.opcode != xenos::ucode::FetchOpcode::kGetTextureWeights) {
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(const_int_0_);
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) >> 2)));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) & 3)));
++        first_level = builder_->createTriOp(
++            spv::OpBitFieldUExtract, type_uint,
++            builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
++                                                             uniform_fetch_constants_,
++                                                             id_vector_temp_),
++                                 spv::NoPrecision),
++            builder_->makeUintConstant(2), builder_->makeUintConstant(4));
++      }
+       {
+         u32 size_remaining_components = size_needed_components;
+         u32 size_component_index;
+@@ -777,6 +796,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+           spv::Id& size_component_ref = size[size_component_index];
+           size_component_ref = builder_->createBinOp(spv::OpIAdd, type_uint, size_component_ref,
+                                                      builder_->makeUintConstant(1));
++          if (first_level != spv::NoResult && size_component_index < 2) {
++            size_component_ref = builder_->CreateBinBuiltinCall(
++                type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax,
++                builder_->createBinOp(spv::OpShiftRightLogical, type_uint, size_component_ref,
++                                      first_level),
++                builder_->makeUintConstant(1));
++          }
+           size_component_ref =
+               builder_->createUnaryOp(spv::OpConvertUToF, type_float, size_component_ref);
+         }
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
 @@ -1348,6 +1348,21 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
@@ -2850,6 +2892,66 @@
 +  CHECK(h.title.GetStores().size() == 1);
 +  CHECK(h.cp.stores_at_delivery == std::vector<size_t>{0});
 +}
+--- a/tests/unit/gpu/spirv_translator_test.cpp
++++ b/tests/unit/gpu/spirv_translator_test.cpp
+@@ -927,6 +927,45 @@ bool SelectsKillCondition(const std::vector<u32>& words) {
+   return false;
+ }
+ 
++/** Counts the unsigned maximums of 1 and a value shifted right, as texture sizes of a level are. */
++u32 CountLevelSizes(const std::vector<u32>& words) {
++  constexpr u32 kOpExtInst = 12;
++  constexpr u32 kOpShiftRightLogical = 194;
++  std::set<u32> shifted;
++  u32 sizes = 0;
++  for (size_t i = 5; i < words.size();) {
++    const u32 opcode = words[i] & 0xFFFF;
++    const u32 count = words[i] >> 16;
++    if (!count) {
++      break;
++    }
++    if (opcode == kOpShiftRightLogical) {
++      shifted.insert(words[i + 2]);
++    } else if (opcode == kOpExtInst && words[i + 4] == GLSLstd450UMax &&
++               shifted.contains(words[i + 5])) {
++      ++sizes;
++    }
++    i += count;
++  }
++  return sizes;
++}
++
++/** Translates a pixel shader of tfetch2D r0, r0.xy, tf0, OffsetX=1. */
++std::vector<u32> TranslateTextureFetch(bool unnormalized_coordinates) {
++  std::array<u32, 6> ucode{};
++  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
++  ucode[1] = kExecEnd << 12;
++  std::array<u32, 3> fetch_words{};
++  constexpr u32 kTextureFetch = std::to_underlying(rex::xenos::ucode::FetchOpcode::kTextureFetch);
++  constexpr u32 k2D = std::to_underlying(rex::xenos::FetchOpDimension::k2D);
++  fetch_words[0] = kTextureFetch | (1 << 19) | (u32(unnormalized_coordinates) << 25) |
++                   (0b000100 << 26);
++  fetch_words[1] = 0b011'010'001'000 | (1 << 28);
++  fetch_words[2] = (k2D << 14) | (2 << 16);
++  std::copy(fetch_words.begin(), fetch_words.end(), ucode.begin() + 3);
++  return Translate(ucode);
++}
++
+ }  // namespace
+ 
+ REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
+@@ -951,6 +990,11 @@ REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the
+   CHECK_FALSE(branch.pushes_before_branch);
+ }
+ 
++REX_TEST_CASE("Texture coordinates in texels count those of the first level let in", "[gpu]") {
++  CHECK(CountLevelSizes(TranslateTextureFetch(true)) == 2);
++  CHECK(CountLevelSizes(TranslateTextureFetch(false)) == 0);
++}
++
+ REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "[gpu]") {
+   CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
+ }
 --- a/tests/unit/kernel/access_violation_test.cpp
 +++ b/tests/unit/kernel/access_violation_test.cpp
 @@ -11,6 +11,7 @@
