@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Tests src/remove_folder_ps5.cpp on a Mac or on Linux.
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -7,11 +8,17 @@
 #include <string>
 #include <system_error>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
 extern "C" std::uintmax_t __wrap__ZNSt3__14__fs10filesystem12__remove_allERKNS1_4pathEPNS_10error_codeE(const fs::path& path, std::error_code* error);
 static std::uintmax_t RemoveAll(const fs::path& path, std::error_code* error) { return __wrap__ZNSt3__14__fs10filesystem12__remove_allERKNS1_4pathEPNS_10error_codeE(path, error); }
+
+#ifdef __linux__
+// The console could refuse this call, so removing must work without it.
+extern "C" int lstat(const char*, struct stat*) noexcept { return errno = EPERM, -1; }
+#endif
 
 static int failed;
 static void Check(bool good, const char* what) {

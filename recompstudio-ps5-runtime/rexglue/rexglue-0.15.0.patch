@@ -2716,6 +2716,45 @@
    [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
    [[nodiscard]] Result<ScopeGuard> StartHostThread(
        std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
+--- a/src/xam/content_manager.cpp
++++ b/src/xam/content_manager.cpp
+@@ -342,12 +342,16 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
+   std::error_code ec;
+   const bool exists = std::filesystem::exists(package_path, ec);
+   if (ec) {
++    REXSYS_WARN("content package '{}' is not checked, {}", rex::string::PathToUTF8(package_path),
++                ec.message());
+     return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+   }
+   if (exists) {
+     return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
+   }
+   if (!std::filesystem::create_directories(package_path, ec) || ec) {
++    REXSYS_WARN("content package '{}' is not created, {}", rex::string::PathToUTF8(package_path),
++                ec.message());
+     return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+   }
+   auto package = ResolvePackage(root_name, xuid, data);
+@@ -466,13 +470,19 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
+     install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
+ 
+     if (IsContentOpen(data)) {
++      warnings.push_back(std::format("content package '{}' is not deleted, it is open",
++                                     rex::string::PathToUTF8(package_path)));
+       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+     }
+ 
+     std::error_code ec;
+     auto dir_removed = std::filesystem::remove_all(package_path, ec);
++    const std::error_code remove_error = ec;
+     if (ec ||
+         std::filesystem::status(package_path, ec).type() != std::filesystem::file_type::not_found) {
++      warnings.push_back(std::format("content package '{}' is not deleted, {}",
++                                     rex::string::PathToUTF8(package_path),
++                                     remove_error ? remove_error.message() : "it is still there"));
+       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+     }
+ 
 --- a/src/xam/xam_content.cpp
 +++ b/src/xam/xam_content.cpp
 @@ -240,6 +240,12 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,

@@ -17,23 +17,24 @@ namespace {
 namespace fs = std::filesystem;
 constexpr std::uintmax_t kFailed = static_cast<std::uintmax_t>(-1);
 
-/// Returns how many files and folders were removed, 0 if there is nothing at the path.
+/// Returns how many files and folders were removed, 0 if there is nothing at the path. It does not ask what is at the path,
+/// because that takes one more call (lstat) that the console could refuse: unlink never removes a folder, and rmdir only an empty one.
 std::uintmax_t Remove(const fs::path& path, std::error_code& error) {
-  const fs::file_status status = fs::symlink_status(path, error);
-  if (status.type() == fs::file_type::not_found) return error.clear(), 0;
-  if (error) return 0;
-  const bool folder = status.type() == fs::file_type::directory;
+  if (unlink(path.c_str()) == 0) return 1;
+  if (errno == ENOENT) return 0;
+  const std::error_code unlink_error(errno, std::generic_category());
+  if (rmdir(path.c_str()) == 0) return 1;
+  if (errno == ENOENT) return 0;
+  if (errno == ENOTDIR) return error = unlink_error, 0;
   std::uintmax_t count = 0;
-  if (folder) {
-    std::vector<fs::path> entries;  // read to the end first, because removing changes what is being listed
-    for (fs::directory_iterator it(path, error), end; !error && it != end; it.increment(error)) entries.push_back(it->path());
-    for (const fs::path& entry : entries) {
-      if (error) break;
-      count += Remove(entry, error);
-    }
-    if (error) return count;
+  std::vector<fs::path> entries;  // read to the end first, because removing changes what is being listed
+  for (fs::directory_iterator it(path, error), end; !error && it != end; it.increment(error)) entries.push_back(it->path());
+  for (const fs::path& entry : entries) {
+    if (error) break;
+    count += Remove(entry, error);
   }
-  if ((folder ? rmdir(path.c_str()) : unlink(path.c_str())) == 0) return count + 1;
+  if (error) return count;
+  if (rmdir(path.c_str()) == 0) return count + 1;
   if (errno != ENOENT) error = std::error_code(errno, std::generic_category());
   return count;
 }

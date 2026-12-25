@@ -124,7 +124,7 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 
 **Large content packages.** ReXGlue maps a whole package into memory. The PS5 runtime cannot map a file and loads it instead, up to 256 MB. The same patch reads packages and disc images at the place that is asked for, so their size does not matter.
 
-**Saving.** Some games delete their old save before they write the new one. A save is a folder, and the C++ library deletes a folder with two system calls (`openat` and `unlinkat`) that the PS5 program does not have. So the first save worked and every later one failed, and the first one was kept. `rexglue/src/remove_folder_ps5.cpp` replaces that part of the library. When a save or other content cannot be opened, the log now names it with the reason.
+**Saving.** Some games delete their old save before they write the new one. A save is a folder, and the C++ library deletes a folder with two system calls (`openat` and `unlinkat`) that the PS5 program does not have. So the first save worked and every later one failed, and the first one was kept. `rexglue/src/remove_folder_ps5.cpp` replaces that part of the library. In version 0.4.1 it still asked what is at each path first (`lstat`). Blacklist's saves were refused there too, and that call is the likely reason, so the replacement now only uses `unlink`, `rmdir` and the listing of a folder. This has not been seen working on a PS5 yet. When a save or other content cannot be opened, deleted or created, the log names it with the step and the reason.
 
 **Start.** The patch for whole numbers also repairs a crash that could happen when a game named a thread while the thread was starting.
 
