@@ -109,6 +109,7 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 A game tells which disc a file is, and how many there are. When a disc is missing among the chosen files, the app asks for it. The game can also be made without it, and then says on the console which disc is missing. Discs of one game that are chosen together become one entry in the list.
 
 - The package starts from the disc with the lowest number. That disc is in the folder `game`, and the others are next to it in `disc2` and so on. The order is in `ps5/discs.json` in the project.
+- When a disc is missing, the app asks for it before it makes any code, whichever button started the package. It goes on without the disc only when the person says so. Up to version 0.4.3 it only showed a note when the package was made from the active project, or when the disc could not be read yet.
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.
 - Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.

@@ -6,9 +6,9 @@ import RecompStudioCore
 enum DiscQuestion {
     enum Answer { case choose, goOn, leaveOut }
 
-    static func ask(_ item: PackageQueue.Item, missing: Int, problem: String?) -> Answer {
-        let count = item.discs[0].count, have = item.discs.map { String($0.number) }.joined(separator: " and ")
-        let chosen = item.discs.count == 1 ? "“\(item.name)” is disc \(have) of \(count)." : "You have chosen discs \(have) of “\(item.name)”."
+    static func ask(_ name: String, _ discs: [GameDisc], missing: Int, problem: String?) -> Answer {
+        let count = discs[0].count, have = discs.map(\.number).sorted().map(String.init).joined(separator: " and ")
+        let chosen = discs.count == 1 ? "“\(name)” is disc \(have) of \(count)." : "You have chosen discs \(have) of “\(name)”."
         let alert = NSAlert()
         alert.messageText = "This game has \(count) discs, and disc \(missing) is missing"
         alert.informativeText = (problem.map { $0 + "\n\n" } ?? "")

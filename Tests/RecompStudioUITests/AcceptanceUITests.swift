@@ -314,6 +314,30 @@ final class AcceptanceUITests: XCTestCase {
         snap("75-ps5-automatic-stopped")
     }
 
+    /// A project of one disc has the same question as a new choice of games, and nothing is made before the answer.
+    func testAsksForAMissingDisc() throws {
+        app.launch()
+        create("Two discs", game: Self.executables.appending(path: "disc1").path)
+        section("recompiler")
+        addSDK()
+        section("makePackage")
+        let question = app.staticTexts["This game has 2 discs, and disc 2 is missing"]
+        app.buttons["ps5.auto.active"].click()
+        XCTAssertTrue(question.waitForExistence(timeout: 60), app.debugDescription)
+        snap("76-missing-disc")
+        app.buttons["Leave This Game Out"].click()
+        XCTAssertTrue(app.staticTexts["Cancelled. The next run goes on with what is there."].waitForExistence(timeout: 10), app.debugDescription)
+
+        app.buttons["ps5.auto.choose"].click()
+        choose(Self.executables.appending(path: "disc1").path)
+        XCTAssertTrue(question.waitForExistence(timeout: 60), app.debugDescription)
+        app.buttons["Choose Disc 2…"].click()
+        choose(Self.executables.appending(path: "disc2").path)
+        XCTAssertTrue(app.buttons["ps5.auto.active"].wait(for: \.isEnabled, toEqual: false, timeout: 20), "The game starts")
+        XCTAssertFalse(question.exists)
+        snap("77-both-discs")
+    }
+
     func testBadExecutableShowsItsProblem() throws {
         app.launch()
         create("Bad game", game: Self.executables.appending(path: "bad").path)

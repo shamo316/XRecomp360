@@ -174,9 +174,41 @@ import Testing
 
         try output.setDiscs([discs[0]])
         let alone = Events()
-        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: alone.handler)
+        try await packager.run(project.id, sdk: sdk, kit: kit, askForDiscs: { $0 }, onEvent: alone.handler)
         #expect(packed() == ["game/default.xex", "game/part1.bin"])
         #expect(alone.notes.filter { $0.kind == .warning }.map(\.text) == ["The game has 2 discs, and this .pkg is made without disc 2. The game stops when it asks for a disc that is missing."])
+    }
+
+    @Test func makesNothingBeforeTheMissingDiscIsAnswered() async throws {
+        let sdk = LiveSDK.sdk, kit = try kit()
+        var discs: [GameDisc] = []
+        for number in 1...2 {
+            try sandbox.file("discs/\(number).iso", TestImages.disc(["default.xex": try await LiveSDK.executable("good", disc: "\(number)/2", in: sandbox)]))
+            discs.append(try await analyzer.disc(GameSource(kind: .discImage, url: sandbox.url("discs/\(number).iso")), entrypoint: "default.xex", sdk: sdk))
+        }
+        var draft = sandbox.draft()
+        draft.gameSource = GameSource(kind: .discImage, url: discs[0].url)
+        draft.entrypointPath = "default.xex"
+        let project = try await store.create(draft), output = PS5Output(project), both = discs, asked = OSAllocatedUnfairLock<[[Int]]>(initialState: [])
+        func kinds() async throws -> [RunKind] { try await store.runs(for: project.id, limit: 30).map(\.kind) }
+
+        let unanswered = Events()
+        await #expect { try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: unanswered.handler) } throws: { ($0 as? AppError)?.title == "A disc of the game is missing" }
+        await #expect(throws: CancellationError.self) {
+            try await packager.run(project.id, sdk: sdk, kit: kit, askForDiscs: { _ in throw CancellationError() }, onEvent: unanswered.handler)
+        }
+        #expect(try await kinds() == [.createProject] && builds == 0 && Set(unanswered.steps) == [.read], "No code, no unpacked game, no program")
+
+        let events = Events()
+        try await packager.run(project.id, sdk: sdk, kit: kit, askForDiscs: { have in
+            asked.withLock { $0.append(have.map(\.number)) }
+            return both
+        }, onEvent: events.handler)
+        #expect(asked.withLock { $0 } == [[1]])
+        #expect(try String(contentsOf: #require(output.package), encoding: .utf8) == "disc2/default.xex\ngame/default.xex\n")
+        #expect(!events.notes.contains { $0.text.contains("made without disc") })
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
+        #expect(output.discs == both, "The added disc is remembered, so nobody is asked again")
     }
 
     @Test func doesNotInventCodeForACallIntoNothing() async throws {

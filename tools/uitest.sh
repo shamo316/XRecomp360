@@ -9,6 +9,10 @@ for mode in good bad; do
   mkdir -p "DerivedData/synthetic/$mode"
   python3 -I tools/make_synthetic_xex.py "DerivedData/synthetic/$mode/default.xex" "$mode" || exit 1
 done
+for disc in 1 2; do
+  mkdir -p "DerivedData/synthetic/disc$disc"
+  python3 -I tools/make_synthetic_xex.py "DerivedData/synthetic/disc$disc/default.xex" good "$disc/2" || exit 1
+done
 xcodebuild -project RecompStudio.xcodeproj -scheme RecompStudio -derivedDataPath DerivedData \
   -destination 'platform=macOS,arch=arm64' -resultBundlePath DerivedData/ui.xcresult "$@" test > docs/logs/uitest.log 2>&1
 code=$?

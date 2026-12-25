@@ -72,6 +72,15 @@ final class AppModel {
         analyzer.report = { [weak self] in self?.report($0, title: $1) }
         analyzer.sdk = { [weak self] in self?.recompiler.sdk }
         recompiler.willRun = { [weak self] in await self?.analyzer.stop() }
+        recompiler.askForDiscs = { [weak self] discs in
+            guard let self else { throw CancellationError() }
+            self.isPicking = true
+            defer { self.isPicking = false }
+            if let wanted = await self.completed(discs, name: self.recompiler.project?.displayName ?? discs[0].url.lastPathComponent) { return wanted }
+            // An error ends only this game, a cancelled one would pause the games after it.
+            guard self.recompiler.isQueueRunning else { throw CancellationError() }
+            throw AppError(title: "The game was left out", explanation: "A disc of it is missing.", suggestion: "Choose all its discs together.")
+        }
         recompiler.ps5KitFound = { [weak self] in
             self?.ps5.reload()
             self?.ps5.checkTools()
@@ -284,7 +293,7 @@ final class AppModel {
             for url in urls { discs.append(await self.disc(at: url)) }
             self.queue.add(discs)
             for item in self.queue.queue.items where item.state == .waiting && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
-                try await self.askForDiscs(of: item.id)
+                await self.askForDiscs(of: item.id)
             }
         }
     }
@@ -295,24 +304,35 @@ final class AppModel {
         return (try? await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)) ?? GameDisc(url: url)
     }
 
-    /// Asks for each disc that the game says it has and that was not chosen. The person can go on without it.
-    private func askForDiscs(of id: UUID) async throws {
-        var problem: String?
-        while let item = queue.queue.items.first(where: { $0.id == id }), item.state == .waiting, let missing = item.missingDiscs.first {
-            switch DiscQuestion.ask(item, missing: missing, problem: problem) {
-            case .goOn: return
-            case .leaveOut: return queue.remove(id)
+    /// Asks for the missing discs of a game that waits, so that the queue does not have to stop for it later.
+    private func askForDiscs(of id: UUID) async {
+        guard let item = queue.queue.items.first(where: { $0.id == id }), item.state == .waiting, !item.missingDiscs.isEmpty else { return }
+        guard let discs = await completed(item.discs, name: item.name) else { return queue.remove(id) }
+        for disc in discs { _ = queue.insert(disc, into: id) }
+        if !GameDisc.missing(from: discs).isEmpty { queue.goWithoutDiscs(id) }
+    }
+
+    /// Asks for each disc that the game says it has and that is not there. The person can go on without it. `nil` when the game is left out.
+    private func completed(_ discs: [GameDisc], name: String) async -> [GameDisc]? {
+        var discs = discs, problem: String?
+        while let missing = GameDisc.missing(from: discs).first {
+            switch DiscQuestion.ask(name, discs, missing: missing, problem: problem) {
+            case .goOn: return discs
+            case .leaveOut: return nil
             case .choose:
                 problem = nil
-                guard let url = await FilePicker.gameSource(start: item.url.deletingLastPathComponent()) else { continue }
+                guard let url = await FilePicker.gameSource(start: discs[0].url.deletingLastPathComponent()) else { continue }
                 let disc = await disc(at: url)
-                if !queue.insert(disc, into: id) {
-                    problem = disc.isOfSameGame(as: item.discs[0])
-                        ? "“\(url.lastPathComponent)” is disc \(disc.number), which you have already chosen."
-                        : "“\(url.lastPathComponent)” is not a disc of the same version of this game."
+                if !disc.isOfSameGame(as: discs[0]) {
+                    problem = disc.game == nil ? "“\(url.lastPathComponent)” could not be read as a disc of a game." : "“\(url.lastPathComponent)” is not a disc of the same version of this game."
+                } else if discs.contains(where: { $0.number == disc.number }) {
+                    problem = "“\(url.lastPathComponent)” is disc \(disc.number), which you have already chosen."
+                } else {
+                    discs.append(disc)
                 }
             }
         }
+        return discs
     }
 
     /// Stops the present work and starts no other game.
@@ -334,7 +354,7 @@ final class AppModel {
         try PS5Output(project).setDiscs(item.discs)
         await analyzer.stop()
         try await activate(project)
-        guard !queue.isStopping, let end = await recompiler.makePackageInQueue() else { return .init(state: .cancelled) }
+        guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }
         let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
         if let package = end.package { return .init(state: .done(package), warnings: warnings) }
         return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings)

@@ -78,6 +78,21 @@ struct GameDiscTests {
         #expect(!other)
     }
 
+    @Test func aTryAgainKeepsTheAnswerAboutAMissingDisc() throws {
+        var queue = PackageQueue()
+        queue.add([disc(1, of: 2)])
+        #expect(!queue.items[0].goesWithoutDiscs)
+        queue.goWithoutDiscs(queue.items[0].id)
+        let started = queue.startNext(), item = try #require(started)
+        #expect(item.goesWithoutDiscs)
+        queue.finish(item.id, .cancelled)
+        queue.retry(item.id)
+        #expect(queue.items.map(\.goesWithoutDiscs) == [true] && queue.waiting == 1)
+        queue.finish(queue.items[0].id, .cancelled)
+        queue.add([disc(1, of: 2)])
+        #expect(queue.items.map(\.goesWithoutDiscs) == [false], "Chosen anew, so the question comes again")
+    }
+
     @Test func aRunningGameTakesNoMoreDiscsAndATryAgainKeepsThemAll() {
         var queue = PackageQueue()
         queue.add([disc(1), disc(2)])

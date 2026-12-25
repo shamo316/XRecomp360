@@ -28,6 +28,7 @@ final class PackageQueueModel {
     /// The games start with `start`, so that missing discs can be asked for first.
     func add(_ discs: [GameDisc]) { queue.add(discs) }
     func insert(_ disc: GameDisc, into id: UUID) -> Bool { queue.insert(disc, into: id) }
+    func goWithoutDiscs(_ id: UUID) { queue.goWithoutDiscs(id) }
 
     func retry(_ id: UUID) {
         queue.retry(id)

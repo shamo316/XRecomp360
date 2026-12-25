@@ -64,6 +64,8 @@ final class RecompilerModel {
     var isCleaning = false
 
     @ObservationIgnored var report: (any Error, String) -> Void = { _, _ in }
+    /// Asks for the discs that a game needs and that were not chosen, before its package is made.
+    @ObservationIgnored var askForDiscs: @MainActor @Sendable ([GameDisc]) async throws -> [GameDisc] = { try await AutomaticPackager.stopsForMissingDisc($0) }
     /// Runs before a tool changes the files of the project.
     @ObservationIgnored var willRun: () async -> Void = {}
     @ObservationIgnored var sdkChanged: () -> Void = {}
@@ -232,14 +234,14 @@ final class RecompilerModel {
     }
 
     /// The same for the queue, which waits for the end. `nil` when it could not start.
-    func makePackageInQueue() async -> Automatic? {
+    func makePackageInQueue(withoutMissingDiscs: Bool) async -> Automatic? {
         guard let id = project?.id, !isWorking else { return nil }
-        startPackage(learningFrom: nil)
+        startPackage(learningFrom: nil, withoutMissingDiscs: withoutMissingDiscs)
         await work?.value
         return automatic.flatMap { $0.projectID == id ? $0 : nil }
     }
 
-    private func startPackage(learningFrom log: URL?) {
+    private func startPackage(learningFrom log: URL?, withoutMissingDiscs: Bool = false) {
         guard let project, !isWorking else { return }
         begin()
         shown = nil
@@ -256,7 +258,8 @@ final class RecompilerModel {
                     automatic?.notes += try await packager.learn(from: log, project: project)
                 }
                 let sdk = try await readySDK { setup.add($0) }
-                let package = try await packager.run(id, sdk: sdk, kit: kit) { queue.add($0) }
+                let ask = askForDiscs
+                let package = try await packager.run(id, sdk: sdk, kit: kit, askForDiscs: { withoutMissingDiscs ? $0 : try await ask($0) }) { queue.add($0) }
                 automatic?.package = package
             } catch is CancellationError {
                 automatic?.wasCancelled = true

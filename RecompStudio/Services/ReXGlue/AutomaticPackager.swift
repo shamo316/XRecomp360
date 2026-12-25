@@ -38,6 +38,8 @@ public enum AutomaticEvent: Sendable {
 /// each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong, and it cannot tell how a game plays.
 public struct AutomaticPackager: Sendable {
     public typealias Handler = @Sendable (AutomaticEvent) -> Void
+    /// Gets the discs that are there, the one of the project first, when one is missing. It gives back what the person wants in the package, which can be the same.
+    public typealias DiscQuestion = @Sendable ([GameDisc]) async throws -> [GameDisc]
 
     /// Each round adds hints for new addresses, so this is only reached by a file that is not what it seems.
     static let mostRounds = 25
@@ -57,8 +59,14 @@ public struct AutomaticPackager: Sendable {
         self.analyzer = analyzer
     }
 
+    /// Without an answer about a missing disc no package is made.
+    public static let stopsForMissingDisc: DiscQuestion = { discs in
+        throw AppError(title: "A disc of the game is missing", explanation: "The game has \(discs[0].count) discs, and there is no disc \(list(GameDisc.missing(from: discs).map(String.init))).",
+                       suggestion: "Choose all discs of the game together.")
+    }
+
     @discardableResult
-    public func run(_ id: UUID, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> URL {
+    public func run(_ id: UUID, sdk: SDKInstallation, kit: PS5Kit, askForDiscs: DiscQuestion = stopsForMissingDisc, onEvent: @escaping Handler) async throws -> URL {
         let forward: Recompiler.Handler = { onEvent(.run($0)) }
         func note(_ kind: AutomaticNote.Kind, _ text: String) async throws {
             onEvent(.note(AutomaticNote(kind, text)))
@@ -76,17 +84,26 @@ public struct AutomaticPackager: Sendable {
         guard let source = project.gameSource else {
             throw AppError(title: "No game is chosen", explanation: "The project has no game files.", suggestion: "Choose the game on the Dashboard.")
         }
-        let isUnpacked = try await recompiler.hasUnpackedGame(project, sdk: sdk)
-        // The unpacked discs, and what the packer needs at the same time. The build takes a few gigabytes at most.
-        let size = try PS5Output(project).parts(source).reduce(0) { $0 + Recompiler.size($1.source.url) }
-        try Recompiler.requireSpace((isUnpacked ? 2 : 3) * size + (4 << 30), at: project.folder)
+        var isUnpacked = try await requireSpace(project, source, sdk: sdk)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
         try await analyzer.analyze(project, sdk: sdk)
         project = try await store.load(id)
         guard let module = try await store.releases(for: id).first?.modules.first, let info = module.info else {
             throw AppError(title: "The game could not be read", explanation: "There is no record of its executable.", suggestion: "Choose Analyze on the Game Analyzer page.")
         }
-        for text in Self.discWarnings(try PS5Output(project).parts(source).count > 1 ? PS5Output(project).discs : [GameDisc(url: source.url, info: info)], info) { try await note(.warning, text) }
+        let output = PS5Output(project)
+        var discs = try output.parts(source).count > 1 ? output.discs : [GameDisc(url: source.url, info: info)]
+        // Here the game was read in any case, whichever way it was chosen, and nothing was made from it yet.
+        if !GameDisc.missing(from: discs).isEmpty {
+            let wanted = try await askForDiscs(discs)
+            try Task.checkCancellation()
+            if wanted != discs {
+                try output.setDiscs(wanted)
+                discs = wanted
+                isUnpacked = try await requireSpace(project, source, sdk: sdk)
+            }
+        }
+        for text in Self.discWarnings(discs, info) { try await note(.warning, text) }
         let modules = try await addModules(project, sdk: sdk, note: note)
         if usesKnownFixes { try await applyKnownFixes(project, module, info, sdk: sdk, note: note) }
 
@@ -109,6 +126,14 @@ public struct AutomaticPackager: Sendable {
     }
 
     // MARK: The game
+
+    /// Checks that the unpacked discs fit, and what the packer needs at the same time. The build takes a few gigabytes at most. True when the discs are unpacked already.
+    private func requireSpace(_ project: Project, _ source: GameSource, sdk: SDKInstallation) async throws -> Bool {
+        let isUnpacked = try await recompiler.hasUnpackedGame(project, sdk: sdk)
+        let size = try PS5Output(project).parts(source).reduce(0) { $0 + Recompiler.size($1.source.url) }
+        try Recompiler.requireSpace((isUnpacked ? 2 : 3) * size + (4 << 30), at: project.folder)
+        return isUnpacked
+    }
 
     /// What can go wrong with a game of several discs. The code comes from the first of them.
     static func discWarnings(_ discs: [GameDisc], _ info: ExecutableInfo) -> [String] {

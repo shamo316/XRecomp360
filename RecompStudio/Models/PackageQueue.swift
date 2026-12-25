@@ -14,6 +14,8 @@ public struct PackageQueue: Sendable {
         public internal(set) var discs: [GameDisc]
         public var url: URL { discs[0].url }
         public var missingDiscs: [Int] { GameDisc.missing(from: discs) }
+        /// The person said that the package is made without the discs that are missing.
+        public internal(set) var goesWithoutDiscs = false
         /// The name of the file until the app has read the game.
         public var name: String
         public var state = State.waiting
@@ -53,11 +55,13 @@ public struct PackageQueue: Sendable {
         return true
     }
 
+    public mutating func goWithoutDiscs(_ id: UUID) { change(id) { $0.goesWithoutDiscs = true } }
+
     /// Gives a game that has ended a new turn at the end, with all its discs.
     public mutating func retry(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }), Self.isFinished(items[index]) else { return }
         let old = items.remove(at: index)
-        items.append(Item(id: UUID(), discs: old.discs, name: old.name))
+        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, name: old.name))
     }
 
     /// Marks the first waiting game as running. There is none while another one runs.
