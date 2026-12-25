@@ -1,7 +1,7 @@
 import RecompStudioCore
 import SwiftUI
 
-/// Makes the PS5 version of the active project, and shows the build tools and what was tested on a console.
+/// Makes the PS5 version of the active project one step at a time, and shows the build tools and what was tested on a console.
 struct PS5View: View {
     @Environment(AppModel.self) private var model
     @State private var open: String?
@@ -12,7 +12,6 @@ struct PS5View: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                AutomaticPackageView()
                 PS5StepsView()
                 if let problem = model.ps5.problem {
                     WarningPanel(error: problem)
@@ -54,7 +53,7 @@ struct PS5View: View {
     private var toolchain: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Build Tools").font(.headline)
-            Text(model.ps5.toolchain?.path ?? "They are not set up yet. The top of this page does it, or choose a folder that has them.")
+            Text(model.ps5.toolchain?.path ?? "They are not set up yet. The Make .pkg page does it, or choose a folder that has them.")
                 .foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if model.ps5.isCheckingTools {
                 HStack { ProgressView().controlSize(.small); Text("Looking at the tools…") }

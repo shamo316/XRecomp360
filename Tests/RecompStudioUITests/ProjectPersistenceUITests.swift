@@ -36,6 +36,7 @@ final class ProjectPersistenceUITests: XCTestCase {
 
         app.terminate()
         app.launch()
+        app.descendants(matching: .any)["sidebar.dashboard"].firstMatch.click()
         let title = app.staticTexts["dashboard.projectName"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         XCTAssertEqual(title.value as? String, "Example Game - Second Edition")

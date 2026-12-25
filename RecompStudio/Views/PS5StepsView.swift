@@ -1,82 +1,6 @@
 import RecompStudioCore
 import SwiftUI
 
-/// One button from a game to a `.pkg`, with what the app did on the way.
-struct AutomaticPackageView: View {
-    @Environment(AppModel.self) private var model
-
-    private var recompiler: RecompilerModel { model.recompiler }
-    private var state: RecompilerModel.Automatic? { recompiler.automatic.flatMap { $0.projectID == recompiler.project?.id ? $0 : nil } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Make a .pkg").font(.title2.weight(.semibold))
-            Text("The package holds your game. It is for your own console, already opened for homebrew, and not for sharing. Sony has not signed it.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if recompiler.needsPS5Setup || model.ps5.setup.isRunning { PS5SetupView(setup: model.ps5.setup) }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Button("Choose Game and Make .pkg…") { model.makePackageFromGame() }
-                            .buttonStyle(.borderedProminent).accessibilityIdentifier("ps5.auto.choose")
-                        if let project = recompiler.project, recompiler.hasGame, project.origin == .created {
-                            Button("Make .pkg from “\(project.displayName)”") { recompiler.makePackage() }.lineLimit(1).truncationMode(.middle).accessibilityIdentifier("ps5.auto.active")
-                        }
-                    }
-                    .disabled(recompiler.isBusy || recompiler.needsPS5Setup || model.ps5.setup.isRunning)
-                    Text("Does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let state { progress(state) }
-                    if recompiler.ps5State.package != nil, recompiler.ps5 != nil {
-                        HStack {
-                            Button("Repair from game.log…") { model.chooseGameLog() }.disabled(recompiler.isBusy).accessibilityIdentifier("ps5.auto.log")
-                            Text("If the game stopped on the PS5, its log can name a function that ReXGlue had missed.").font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    @ViewBuilder private func progress(_ state: RecompilerModel.Automatic) -> some View {
-        Divider()
-        ForEach(AutomaticStep.allCases) { step in
-            let done = state.package != nil || step.rawValue < state.step.rawValue, current = step == state.step && !done
-            HStack {
-                Image(systemName: done ? "checkmark.circle.fill" : current ? (state.error != nil ? "xmark.circle.fill" : "circle.dotted") : "circle")
-                    .foregroundStyle(done ? .green : current && state.error != nil ? .red : .secondary)
-                Text(step.title).foregroundStyle(done || current ? .primary : .secondary)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(step.title): \(done ? "Done" : current ? (state.error != nil ? "Failed" : state.isRunning ? "Running" : "Stopped") : "Not started")")
-        }
-        if state.isRunning { ActivityLine(recompiler: recompiler) }
-        ForEach(Array(state.notes.enumerated()), id: \.offset) { _, note in
-            Label(note.text, systemImage: note.kind == .fixed ? "wrench.and.screwdriver" : "exclamationmark.triangle")
-                .foregroundStyle(note.kind == .fixed ? Color.primary : .orange)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        }
-        if let error = state.error {
-            WarningPanel(error: error).accessibilityIdentifier("ps5.auto.error")
-            if let log = recompiler.shown?.logFile { Button("Show Log File") { model.showInFinder(log) } }
-        }
-        if state.wasCancelled { Text("Cancelled. The next run goes on with what is there.").foregroundStyle(.secondary) }
-        if let package = state.package {
-            HStack {
-                StatusBadge(text: "The .pkg is ready", tone: .good).accessibilityIdentifier("ps5.auto.ready")
-                Button("Show in Finder") { model.showInFinder(package) }
-            }
-            if let size = try? package.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                Text("\(package.lastPathComponent), \(Int64(size).formatted(.byteCount(style: .file))). Estimated free space needed on the PS5: \(PS5Output.spaceToInstall(Int64(size)).formatted(.byteCount(style: .file))).")
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            Text("It was checked on this Mac only. The app cannot tell whether the game starts, looks right or runs at the right speed. Play it on the PS5 to find out.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 /// The three steps from the active project to a `.pkg`. Their runs share the output and history of the Recompiler page.
 struct PS5StepsView: View {
     @Environment(AppModel.self) private var model
@@ -87,7 +11,11 @@ struct PS5StepsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Step by Step").font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Step by Step").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Do It All in One Step") { model.section = .makePackage }.accessibilityIdentifier("ps5.showAuto")
+            }
             if let project = recompiler.project, let output = recompiler.ps5 {
                 GroupBox { steps(project, output).padding(8).frame(maxWidth: .infinity, alignment: .leading) }
             } else {
@@ -161,8 +89,8 @@ struct PS5StepsView: View {
         if !recompiler.hasGame { found.append(Problem(text: "No game executable is chosen.", section: .dashboard)) }
         if recompiler.needsImportPermission { found.append(Problem(text: "This imported project is read only.", section: .recompiler)) }
         if recompiler.sdk == nil { found.append(Problem(text: "The ReXGlue SDK is not set up.", section: .recompiler)) }
-        if recompiler.hasGame, !recompiler.hasGeneratedCode { found.append(Problem(text: "There is no generated code yet. The button above makes it.", section: .recompiler)) }
-        if recompiler.ps5Kit == nil { found.append(Problem(text: recompiler.needsPS5Setup ? "The PS5 build tools are not set up. See the top of this page." : "The PS5 build tools are ready to use. The button above takes them.")) }
+        if recompiler.hasGame, !recompiler.hasGeneratedCode { found.append(Problem(text: "There is no generated code yet. The Make .pkg page makes it.", section: .makePackage)) }
+        if recompiler.ps5Kit == nil { found.append(Problem(text: recompiler.needsPS5Setup ? "The PS5 build tools are not set up." : "The PS5 build tools are ready to use. The Make .pkg page takes them.", section: .makePackage)) }
         return found
     }
 

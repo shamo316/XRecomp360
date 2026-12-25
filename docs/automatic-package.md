@@ -1,5 +1,7 @@
 # From a game to a .pkg with one button
 
+The button is on the page **Make .pkg**, on which the app opens. The pages under **Step by Step** in the sidebar do the same work one step at a time.
+
 `Services/ReXGlue/AutomaticPackager.swift` runs the same steps as the pages, one after the other. It never writes code that ReXGlue calls wrong, and it checks that each repair worked.
 
 ## What it does by itself
@@ -19,13 +21,13 @@ The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-
 
 ## The game in the PS5 library
 
-The name under the picture is the project's name, or the one under **Step by Step**. The picture is made each time a package is made:
+The name under the picture is the project's name, or the one on the **PS5 Builder** page. The picture is made each time a package is made:
 
 - Games from about 2009 on carry a file `nxeart` with a picture of 420 by 320 pixels. It fills the tile, with the name below.
 - Other games have a picture of 64 by 64 pixels in the executable. It is shown larger in the middle, above the name.
 - If neither can be read, the tile holds the name alone.
 
-An icon chosen under **Step by Step** is used as it is. The pictures come from the game file of the person who makes the package. They stay in that project, and none of them is in this repository or the app.
+An icon chosen on the **PS5 Builder** page is used as it is. The pictures come from the game file of the person who makes the package. They stay in that project, and none of them is in this repository or the app.
 
 A file name such as `game.iso` or the number of a package says nothing, so the project then takes the title in the game itself. Reading that needs ReXGlue, so it works after the first setup.
 

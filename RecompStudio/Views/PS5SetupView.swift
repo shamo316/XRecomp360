@@ -40,7 +40,7 @@ struct PS5SetupView: View {
                     Text("\(part.use). Licence: \(part.licence)").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text("Each part comes from its own publisher and is checked before it is used. None of them is made by XRecomp360 or by Sony. They go into \(setup.folder.path), and the button Remove under Build Tools deletes them.")
+            Text("Each part comes from its own publisher and is checked before it is used. None of them is made by XRecomp360 or by Sony. They go into \(setup.folder.path), and the button Remove on the PS5 Builder page deletes them.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

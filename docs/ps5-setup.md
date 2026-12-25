@@ -1,6 +1,6 @@
 # Setup of the PS5 tools
 
-The first time, **PS5 Builder** shows **Set Up**. It downloads and builds everything a `.pkg` needs, in `~/Library/XRecomp360`. It asks for no password, and needs no Xcode, Homebrew or Terminal. If Rosetta is missing, macOS asks to install it. It took 25 minutes on an Apple silicon Mac on 24 December 2026, and the finished folder has 6.6 GB. The page asks for 15 GB of free space.
+The first time, the page **Make .pkg**, on which the app opens, shows **Set Up**. It downloads and builds everything a `.pkg` needs, in `~/Library/XRecomp360`. It asks for no password, and needs no Xcode, Homebrew or Terminal. If Rosetta is missing, macOS asks to install it. It took 25 minutes on an Apple silicon Mac on 24 December 2026, and the finished folder has 6.6 GB. The page asks for 15 GB of free space.
 
 ## What the app contains
 

@@ -33,7 +33,7 @@ struct RecompStudioApp: App {
             CommandGroup(before: .sidebar) {
                 ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
                     Button(section.title) { model.section = section }
-                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")))
+                        .keyboardShortcut(KeyEquivalent(Character("\((index + 1) % 10)")))
                 }
                 Divider()
             }

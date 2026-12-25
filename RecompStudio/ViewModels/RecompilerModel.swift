@@ -261,7 +261,7 @@ final class RecompilerModel {
     private func findPS5Kit() throws -> PS5Kit {
         if let ps5Kit { return ps5Kit }
         guard let kit = nearKit else {
-            throw AppError(title: "The PS5 build tools are not set up", explanation: "The app needs them once, before the first package.", suggestion: "Choose Set Up on the PS5 Builder page.")
+            throw AppError(title: "The PS5 build tools are not set up", explanation: "The app needs them once, before the first package.", suggestion: "Choose Set Up on the Make .pkg page.")
         }
         settings.setPS5BackendFolder(kit.backend)
         settings.setPS5ToolchainFolder(kit.toolchain)

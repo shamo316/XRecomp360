@@ -31,7 +31,12 @@ final class AcceptanceUITests: XCTestCase {
 
     func testImportWrongFileAndAppearance() throws {
         app.launch()
-        snap("01-empty-dashboard")
+        XCTAssertTrue(app.buttons["ps5.auto.choose"].waitForExistence(timeout: 10), "The app opens on the one button")
+        snap("01-first-page")
+        app.buttons["ps5.showSteps"].click()
+        XCTAssertTrue(app.buttons["ps5.showAuto"].waitForExistence(timeout: 5))
+        app.buttons["ps5.showAuto"].click()
+        XCTAssertTrue(app.buttons["ps5.auto.choose"].waitForExistence(timeout: 5))
 
         app.typeKey("i", modifierFlags: [.command, .shift])
         choose("ext")
@@ -300,7 +305,7 @@ final class AcceptanceUITests: XCTestCase {
         create("Made up game", game: Self.executables.appending(path: "good").path)
         section("recompiler")
         addSDK()
-        section("ps5Builder")
+        section("makePackage")
         app.buttons["ps5.auto.choose"].click()
         choose(Self.executables.appending(path: "bad").path)
         let reason = app.staticTexts.containing(NSPredicate(format: "value CONTAINS 'The code calls places that hold no code'")).firstMatch

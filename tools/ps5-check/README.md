@@ -1,6 +1,6 @@
 # PS5 toolchain check on a Mac
 
-**To make packages, use Set Up on the PS5 Builder page instead** ([docs/ps5-setup.md](../../docs/ps5-setup.md)). This page is the older way by hand, for development.
+**To make packages, use Set Up on the Make .pkg page instead** ([docs/ps5-setup.md](../../docs/ps5-setup.md)). This page is the older way by hand, for development.
 
 Runs an x86-64 Ubuntu in a small virtual machine and checks the PS5 compiler and C++ library there. This check links and signs nothing for a console. The app's PS5 Builder page uses the same folder to build. Results: `docs/phase-4-results.md`.
 

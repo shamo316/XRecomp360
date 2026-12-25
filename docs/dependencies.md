@@ -37,7 +37,7 @@ They run as separate programs. The app contains none of them, but it has a copy 
 
 ## Tools for the PS5 build
 
-In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains none of them. The setup on the PS5 Builder page downloads them from the addresses in `Services/PS5/PS5SetupCatalog.swift` and compares each with a checksum or commit.
+In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains none of them. The setup on the Make .pkg page downloads them from the addresses in `Services/PS5/PS5SetupCatalog.swift` and compares each with a checksum or commit.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|

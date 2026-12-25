@@ -40,13 +40,13 @@ Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompi
 
 This is an experiment. Two games were played on one PS5 (system 13.60) this way. Another game may not start, or may need fixes of its own.
 
-1. Open **PS5 Builder**. The first time, choose **Set Up**. The app downloads and builds all PS5 tools by itself. You need no Xcode, Homebrew or Terminal.
+1. The app opens on **Make .pkg**. The first time, choose **Set Up**. The app downloads and builds all PS5 tools by itself. You need no Xcode, Homebrew or Terminal.
 2. Choose **Choose Game and Make .pkg…**. The app does the rest and shows each step.
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
 
 What it does by itself, what it cannot do, and how to repair a game that stopped on the console: [docs/automatic-package.md](docs/automatic-package.md).
 
-What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen under Build Tools and PS5 Backend. The picture in the PS5 library shows the game and its name. The name, app id and icon can be changed under **Step by Step**, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
+What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen on the **PS5 Builder** page, under Build Tools and PS5 Backend. The picture in the PS5 library shows the game and its name. The name, app id and icon can be changed on the **PS5 Builder** page, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
 
 The package and the unpacked files are in `ps5` in the ReXGlue project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on your own console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -63,7 +63,8 @@ It works with games that start from one `default.xex`. Projects with several rel
 - **Compatibility:** twelve categories, from the Xbox kernel to system timing, with the console functions a game uses and what the SDK has for each. Nothing is shown as tested without a recorded test.
 - **Hints, profiles, releases and modules:** tell ReXGlue where a function starts, share what you know about one exact release, and keep several releases or DLL modules in one project.
 - **Reports:** analysis and missing functions, as Markdown or CSV. They hold names, addresses and counts, and no game code.
-- **PS5 Builder:** unpacks the game, builds the PS5 program, and packs and checks the `.pkg`. It also shows which build tools are present, and which of 18 areas of the PS5 runtime were tested on a console.
+- **Make .pkg:** the first page. It sets up the PS5 tools once, and then goes from a game to a checked `.pkg` with one button.
+- **PS5 Builder:** the same work one step at a time: unpacks the game, builds the PS5 program, and packs and checks the `.pkg`. It also shows which build tools are present, and which of 18 areas of the PS5 runtime were tested on a console.
 - **Logs and Settings:** search, filter and copy the log. Choose the theme, the default project folder and what is recorded.
 
 ## What is not built yet
