@@ -48,6 +48,8 @@ public struct PS5Toolchain: Sendable {
         self.backend = backend
     }
 
+    private var isPartOfApp: Bool { backend?.path.contains(".app/Contents/") == true }
+
     /// The oldest compiler whose C++ library has what ReXGlue 0.15.0 uses (`std::atomic_ref`).
     static let oldestLLVM = 19
 
@@ -97,6 +99,8 @@ public struct PS5Toolchain: Sendable {
             reports += unseen("Not checked, because it needs the virtual machine tool.")
         }
         reports.append(Self.packager(beside: folder))
+        // Nothing is built into the app's own folder, so its commands and test program are only for a runtime folder of its own.
+        if isPartOfApp { return reports.map { PS5ToolReport(part: $0.part, state: $0.state, detail: $0.detail) } }
         reports.append(Self.testProgram(in: backend))
         return reports
     }

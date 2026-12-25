@@ -12,15 +12,18 @@ final class PS5Model {
     private(set) var isCheckingTools = false
     @ObservationIgnored private var toolCheck: Task<Void, Never>?
 
+    let setup: PS5SetupModel
     @ObservationIgnored private let settings: SettingsModel
     @ObservationIgnored private let logger: AppLogger
 
-    init(settings: SettingsModel, logger: AppLogger) {
-        self.settings = settings
-        self.logger = logger
+    init(environment: AppEnvironment, setup: PS5SetupModel) {
+        settings = environment.settings
+        self.setup = setup
+        logger = environment.logger
     }
 
-    var backend: URL? { settings.ps5BackendFolder }
+    var backend: URL? { settings.ps5BackendFolder ?? setup.backend }
+    var hasChosenBackend: Bool { settings.ps5BackendFolder != nil }
 
     func reload() {
         problem = nil
@@ -34,7 +37,8 @@ final class PS5Model {
         }
     }
 
-    var toolchain: URL? { settings.ps5ToolchainFolder }
+    var toolchain: URL? { settings.ps5ToolchainFolder ?? setup.kit?.toolchain }
+    var hasChosenToolchain: Bool { settings.ps5ToolchainFolder != nil }
 
     /// Only the newest check may show its result.
     func checkTools() {

@@ -13,6 +13,7 @@ struct RecompStudioApp: App {
                 .frame(minWidth: 900, minHeight: 560)
                 .task {
                     delegate.recompiler = model.recompiler
+                    delegate.setup = model.ps5.setup
                     await model.start()
                 }
         }

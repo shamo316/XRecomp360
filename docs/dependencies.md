@@ -13,11 +13,11 @@ It uses no outside packages. Everything comes with macOS or Xcode: SwiftUI, AppK
 | `SDKData/exports/0.15.0.json`, the names, ordinals and state of the console functions | The source of ReXGlue 0.15.0, read by `tools/make_sdk_exports.py` | BSD-3-Clause, `SDKData/licences/ReXGlue-SDK.txt` |
 | `SDKData/profiles/4D5307DB-0.0.0.3.json`, four addresses and two known problems | https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp, commit `c285986` | BSD-3-Clause, `SDKData/licences/N3-Ninety-Nine-Nights-Recomp.txt` |
 
-`SDKData/xexinfo` is this project's own code. The app builds it with CMake and Ninja, and links it to the ReXGlue libraries on the Mac of the person using it.
+`SDKData/xexinfo` is this project's own code. `tools/add_app_parts.sh` compiles it into the app for the ReXGlue package that the app downloads. For any other SDK the app builds it with CMake and Ninja on the Mac of the person using it.
 
 ## Tools the app runs
 
-They run as separate programs. The app contains none of them.
+They run as separate programs. The app contains none of them, but it has a copy of its own helper, `xexinfo`, linked to the ReXGlue libraries.
 
 | Dependency | Version | Where | Source |
 |---|---|---|---|
@@ -37,7 +37,7 @@ They run as separate programs. The app contains none of them.
 
 ## Tools for the PS5 build
 
-In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains and downloads none of them.
+In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains none of them. The setup on the PS5 Builder page downloads them from the addresses in `Services/PS5/PS5SetupCatalog.swift` and compares each with a checksum or commit.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|
@@ -48,18 +48,18 @@ In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudi
 
 ## Package tools
 
-In `ThirdParty/pkg-tools`, next to the PS5 build tools. `recompstudio-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains and downloads neither.
+In `ThirdParty/pkg-tools`, next to the PS5 build tools. `recompstudio-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains neither. The setup downloads both from the release pages of their authors.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|
 | PS5 UltraPack | 3.0.0 | https://github.com/knutwurst/ps5-ultrapack | GPL-3.0-or-later |
 | Packwright | 1.5.3 | https://github.com/itsmemac/Packwright | GPL-3.0 |
 
-- UltraPack holds key material for the package format. Look at where it comes from before the app ever ships or downloads the tool.
+- UltraPack holds key material for the package formats of the PS4 and PS5 (`Util/Keys.cs`, `Keys/ProsperoKeys.cs` and `.pem` and `.bin` files in its source). It comes from the older open tools LibOrbisPkg and LibProsperoPkg. Some of these are Sony's keys, not the authors' own. So the app never contains the tool or hands it on, and each person gets it from its author. Packwright holds no keys.
 
 ## PS5 graphics driver
 
-Only in `ThirdParty/ps5-graphics` and the Linux build machine, and only for `recompstudio-ps5-runtime/graphics`.
+In the Linux build machine, and for development in `ThirdParty/ps5-graphics`, and only for `recompstudio-ps5-runtime/graphics`.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|

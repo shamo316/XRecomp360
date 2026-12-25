@@ -292,6 +292,20 @@ final class AcceptanceUITests: XCTestCase {
         snap("74-ps5-history")
     }
 
+    /// One button, and the tools are found next to the app. The call into nothing in this file cannot be repaired.
+    func testAutomaticPackageSaysWhyItStops() throws {
+        app.launch()
+        create("Made up game", game: Self.executables.appending(path: "good").path)
+        section("recompiler")
+        addSDK()
+        section("ps5Builder")
+        app.buttons["ps5.auto.choose"].click()
+        choose(Self.executables.appending(path: "bad").path)
+        let reason = app.staticTexts.containing(NSPredicate(format: "value CONTAINS 'The code calls places that hold no code'")).firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 120), app.debugDescription)
+        snap("75-ps5-automatic-stopped")
+    }
+
     func testBadExecutableShowsItsProblem() throws {
         app.launch()
         create("Bad game", game: Self.executables.appending(path: "bad").path)

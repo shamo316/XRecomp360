@@ -55,16 +55,7 @@ public enum FunctionImporter {
         let mapText = String(decoding: try Data(contentsOf: map, options: .mappedIfSafe), as: UTF8.self)
         let addresses = try readMap(mapText, prefix: prefix)
 
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("_recomp.") && $0.hasSuffix(".cpp") }
-        var found: [ScannedFunction] = []
-        found.reserveCapacity(addresses.count)
-        try await withThrowingTaskGroup(of: [ScannedFunction].self) { group in
-            for name in names {
-                group.addTask { try scan(Data(contentsOf: folder.appending(path: name), options: .mappedIfSafe), file: name, prefix: prefix) }
-            }
-            for try await part in group { found += part }
-        }
-        try Task.checkCancellation()
+        let found = try await bodies(in: folder, prefix: prefix)
 
         let bodies = Dictionary(found.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         var functions: [GameFunction] = [], calls: [FunctionCall] = []
@@ -99,6 +90,48 @@ public enum FunctionImporter {
             )
         }
         return FunctionBatch(functions: functions, calls: calls, reported: assignments.count, sdkVersion: sdkVersion, stamp: stamp, codeIdentity: digest(in: folder, map: mapText))
+    }
+
+    private static func bodies(in folder: URL, prefix: String = "") async throws -> [ScannedFunction] {
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("_recomp.") && $0.hasSuffix(".cpp") }
+        var found: [ScannedFunction] = []
+        try await withThrowingTaskGroup(of: [ScannedFunction].self) { group in
+            for name in names {
+                group.addTask { try scan(Data(contentsOf: folder.appending(path: name), options: .mappedIfSafe), file: name, prefix: prefix) }
+            }
+            for try await part in group { found += part }
+        }
+        try Task.checkCancellation()
+        return found
+    }
+
+    /// Mistakes in generated code that codegen itself does not report.
+    struct CodeCheck: Sendable {
+        /// Functions that jump to places which are not in them. The compiler refuses these.
+        var broken: [(address: UInt32, missing: [UInt32])] = []
+        /// Functions without a single instruction. ReXGlue writes one when a hint does not point to code.
+        var empty: Set<UInt32> = []
+        var untranslated = 0
+        /// Where all functions start, in order.
+        var starts: [UInt32] = []
+    }
+
+    @concurrent
+    static func check(_ folder: URL) async throws -> CodeCheck {
+        guard let (map, _) = try files(in: folder) else {
+            throw AppError(title: "There is no generated code yet", explanation: "\(folder.path) has no function map.", suggestion: "Generate the code again.")
+        }
+        let addresses = try readMap(String(decoding: try Data(contentsOf: map, options: .mappedIfSafe), as: UTF8.self), prefix: "")
+        var result = CodeCheck()
+        result.starts = addresses.filter { !$0.key.hasPrefix("__imp__") }.map(\.value).sorted()
+        for body in try await bodies(in: folder) {
+            if !body.untranslated.isEmpty { result.untranslated += 1 }
+            guard let address = addresses[body.name] else { continue }
+            if body.instructions == 0 { result.empty.insert(address) }
+            if !body.missingLabels.isEmpty { result.broken.append((address, body.missingLabels)) }
+        }
+        result.broken.sort { $0.address < $1.address }
+        return result
     }
 
     /// The entries of `kPPCFuncMappings`, by name.
@@ -145,12 +178,15 @@ public enum FunctionImporter {
         var unresolved: [String] = []
         var untranslated: [String] = []
         var digest = ""
+        /// Places it jumps to that are not in its body.
+        var missingLabels: [UInt32] = []
     }
 
     /// Finds the functions in one generated file. It works on bytes, because a large game has hundreds of megabytes of them.
     static func scan(_ data: Data, file: String, prefix: String = "") throws -> [ScannedFunction] {
         let define = Array("DEFINE_REX_FUNC(".utf8), instruction = Array("\t// ".utf8), notTranslated = Array("\t// UNIMPLEMENTED: ".utf8), call = Array("(ctx, base)".utf8)
         let fatal = Array("REXCPU_FATAL(\"Unresolved call ".utf8), unknown = Array("REX_UNIMPLEMENTED(".utf8)
+        let jump = Array("goto loc_".utf8), label = Array("loc_".utf8)
         var result: [ScannedFunction] = []
         try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             guard let base = buffer.baseAddress else { return }
@@ -159,6 +195,13 @@ public enum FunctionImporter {
             func text(_ start: Int, _ end: Int) -> String { String(decoding: buffer[start..<end], as: UTF8.self) }
             func isNamePart(_ byte: UInt8) -> Bool { byte == 95 || (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) }
 
+            func address(_ start: Int, _ end: Int) -> UInt32? {
+                var stop = start
+                while stop < end, isNamePart(buffer[stop]) { stop += 1 }
+                return UInt32(text(start, stop), radix: 16)
+            }
+
+            var jumps: Set<UInt32> = [], labels: Set<UInt32> = []
             var current: ScannedFunction?, bodyStart = 0, position = 0, line = 0
             while position < buffer.count {
                 line += 1
@@ -170,16 +213,23 @@ public enum FunctionImporter {
                     guard let close = memchr(base + nameStart, 41, end - nameStart).map({ UnsafeRawPointer($0) - base }) else { continue }
                     current = ScannedFunction(name: name(text(nameStart, close), without: prefix), file: file, firstLine: line)
                     bodyStart = end
+                    jumps = []
+                    labels = []
                     continue
                 }
                 guard current != nil, end > position else { continue }
                 if buffer[position] == 125 { // }
                     current!.lastLine = line
                     current!.digest = SHA256.hash(data: UnsafeRawBufferPointer(rebasing: buffer[bodyStart..<position])).prefix(12).map { String(format: "%02x", $0) }.joined()
+                    current!.missingLabels = jumps.subtracting(labels).sorted()
                     result.append(current!)
                     current = nil
                 } else if starts(position, end, instruction) {
                     if !starts(position, end, notTranslated) { current!.instructions += 1 }
+                } else if starts(position, end, label) {
+                    if let place = address(position + label.count, end) { labels.insert(place) }
+                } else if let start = find(position, end, jump) {
+                    if let place = address(start + jump.count, end) { jumps.insert(place) }
                 } else if let callEnd = find(position, end, call) {
                     var nameStart = callEnd
                     while nameStart > position, isNamePart(buffer[nameStart - 1]) { nameStart -= 1 }

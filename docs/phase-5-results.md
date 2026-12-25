@@ -221,7 +221,7 @@ The PS5 Builder page takes the active project to a `.pkg` in three steps: **Unpa
 
 | Game, from its disc image to a package | Time | Result on this Mac |
 |---|---|---|
-| Batman: Arkham Asylum, with its two function hints, `PPSA91700`, 7.2 GB | 10 minutes | Every check passed, 2,657 files the same. **Not run on a console yet** |
+| Batman: Arkham Asylum, with its two function hints, `PPSA91700`, 7.2 GB | 10 minutes | Every check passed, 2,657 files the same. Played on the PS5 the same day: good, but not smooth, and shadows glitched |
 | N3, a new project without fixes, `PPSA90373`, 5.7 GB | 5 minutes | Every check passed. Not run on a console, the played package was `PPSA99875` |
 | A made-up program, clicked through on the page itself | 2 minutes | Every check passed |
 
@@ -232,3 +232,41 @@ The PS5 Builder page takes the active project to a `.pkg` in three steps: **Unpa
 - Found and fixed on the way: a disc can write `Default.xex` with a capital letter, and the PS5 program looked only for small letters.
 - Not possible yet: several releases, DLL modules, another start file than `default.xex`, and setting up the build tools from the app.
 - Tests: 135 core tests passed. In the interface tests, the analyzer test failed once, waiting for the analysis longer than its 90 seconds, and then passed three times. The cause of the one failure is not known.
+
+### Batman: shadows and smoothness, 24 December 2026
+
+**Shadows.** Repeated on the Mac in the first real-time scene (Intensive Treatment lobby): floor shadows were missing and characters were too dark. Same scene, one change at a time:
+
+| Change | Light and shadows | Frames per second on an Apple silicon Mac |
+|---|---|---|
+| None | Wrong | 17 |
+| `depth_float24_convert_in_pixel_shader` | Light better, floor shadows still missing | 11 |
+| The same with `depth_float24_round` | Right | 5 |
+| `direct_host_resolve` off | Wrong | 17 |
+| `depth_transfer_not_equal_test` off | Wrong | 17 |
+| The game's drawing in strips (MSAA tiling) off | Right | 16 |
+
+The last one is used: `batman-arkham-asylum-fixes.cpp`, a hook written for this project. The place of the switch (0x833992D8, set in `sub_82878A70`) was known from a community patch for this disc. Edges may be rougher. Other Unreal Engine 3 games may need the same.
+
+**Smoothness.** The cause on the PS5 is not known yet.
+
+- The early uploads that fixed the lag of N3 make no difference for Batman (16 to 17 frames per second with and without). They were not added to the PS5 build.
+- On the Mac the limit is its graphics processor and MoltenVK, which says nothing about the PS5.
+- New in the PS5 build: Batman shows every picture for at least two screen refreshes (`wsi_videoout_set_flip_rate(1)`), and every game writes a line "Pictures" to `game.log` every 10 seconds: times between pictures, pictures held back for new shaders, and time spent waiting for the graphics processor.
+
+Build `191f43df`, package `PPSA91701`, all checks passed. Linux: 100 seconds with the PS5 driver's model and 75 with the software renderer without a crash, films and menu only. Played on the PS5 the same day: light and shadows are right, slight stutter left.
+
+### Batman: the stutter that was left, 24 December 2026
+
+The log of that run (`logs/ps5-batman-191f43df.txt`, 14 minutes) shows a game that finishes a picture every 33 to 34 ms and never waits for the graphics processor. Two causes were found:
+
+| Cause | How to recognize it | Evidence | Fix, for every game |
+| --- | --- | --- | --- |
+| ReXGlue leaves out objects whose shaders are still being made and then does not show that picture | "held back" in the "Pictures" lines of `game.log` is above 0 | 400 pictures held back in 14 minutes, up to 34 in 10 seconds | The picture waits for its shaders before it goes to the graphics processor, at most 100 ms (`gpu.vulkan.async_wait_ms`) |
+| ReXGlue's timer gives the game 60.00 screen refreshes a second, a television has 59.94 | On the "Screen" lines a 30 fps game has pictures that did not stay for 2 refreshes, although "Pictures" is even | Only a model so far: about 7 uneven pictures a minute, also in places seen before. The old log could not show it | The console's own refreshes set the game's pace (`app/console_screen.cpp`) |
+
+Only for Batman: the hook in `batman-arkham-asylum-fixes.cpp`. It is needed when light or shadows are missing in strips of the picture (Unreal Engine 3 with MSAA drawn in tiles), and its `wsi_videoout_set_flip_rate(1)` suits any game that runs at a steady 30 pictures a second.
+
+Same scene on the Mac with an equal set of 342 shaders: 48 pictures held back without the wait, 0 with it, 197 ms waited in all, pictures look the same. In a first run, when macOS had no shaders stored and one took up to 274 ms, the limit of 100 ms was often reached and 51 were still held back. How long the PS5 takes per shader is not known yet; the new "Shaders" lines in `game.log` tell it. `rexglue/tests/screen_blanks.cpp` checks the pace for screens of 59.94, 60 and 119.88 Hz.
+
+Build `4dd83c18`, package `PPSA91702` ("test 3"): 36 checks passed, 0 failed, 2,657 files the same. Linux with the PS5 parts, films and menu only: 80 seconds with the software renderer and 60 with the PS5 driver's model, no crash. There the 59.94 Hz pace gave an even 30 pictures a second; a timer stood in for the television. **Not run on a console yet.**

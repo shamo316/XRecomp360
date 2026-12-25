@@ -40,7 +40,7 @@ public enum BuildTool: String, CaseIterable, Sendable, Identifiable {
 
     public var installHint: String {
         switch self {
-        case .cmake, .ninja: "Install it with Homebrew: \(installCommand ?? "")"
+        case .cmake, .ninja: "The Recompiler page can download it. Or install it with Homebrew: \(installCommand ?? "")"
         case .git: "Install Apple's command line tools: \(installCommand ?? "")"
         case .compiler: "Install Xcode 26 or newer from the App Store and open it once."
         case .vulkanSDK: "Install it from vulkan.lunarg.com. It is needed only to build ReXGlue from source."
@@ -95,9 +95,9 @@ public struct ToolFinder: Sendable {
     public let folders: [URL]
     private let vulkanRoot: URL
 
-    /// `extraFolder` is chosen by the person and is searched first.
-    public init(extraFolder: URL? = nil, vulkanRoot: URL = URL.homeDirectory.appending(path: "VulkanSDK"), standardFolders: [URL] = Self.standardFolders) {
-        folders = (extraFolder.map { [$0] } ?? []) + standardFolders
+    /// `extraFolder` is chosen by the person and is searched first. `ownFolders` hold what the app downloaded, and are searched last.
+    public init(extraFolder: URL? = nil, ownFolders: [URL] = [], vulkanRoot: URL = URL.homeDirectory.appending(path: "VulkanSDK"), standardFolders: [URL] = Self.standardFolders) {
+        folders = (extraFolder.map { [$0] } ?? []) + standardFolders + ownFolders
         self.vulkanRoot = vulkanRoot
     }
 

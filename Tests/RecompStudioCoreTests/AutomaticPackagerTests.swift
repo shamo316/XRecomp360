@@ -1,0 +1,215 @@
+import Foundation
+import os
+import Testing
+@testable import RecompStudioCore
+
+@Suite struct RepairTests {
+    private let info = ProfileAndHintTests.info()
+
+    private func code(_ start: UInt32, _ size: UInt32) -> ExecutableInfo {
+        var info = info
+        info.sections = [.init(name: ".text", address: start, size: size, executable: true, writable: false), .init(name: ".data", address: start + size, size: 0x1000, executable: false, writable: true)]
+        return info
+    }
+
+    @Test func addsOnlyMissingStartsThatCanBeCode() {
+        func call(_ address: String, category: String = "UnresolvedCall") -> Diagnostic { Diagnostic(.error, "x", address: address, callSite: "0x82001000", category: category) }
+        let problems = [call("0x82001600"), call("0x82001600"), call("0x82001602"), call("0x82002000"), call("0x82001100"), call("0x82001200", category: "Millicode"), Diagnostic(.error, "no address")]
+        let hints = AutomaticPackager.missingStarts(problems, known: [0x82001100], info: code(0x82001000, 0x1000))
+        #expect(hints.map(\.address) == [0x82001600])
+        #expect(hints.first?.reason == "Found by XRecomp360: a branch at 0x82001000 leads to it")
+    }
+
+    @Test func findsJumpsOutOfAFunction() throws {
+        let text = "DEFINE_REX_FUNC(sub_82001014) {\n\t// beq 0x82001040\n\tif (ctx.cr0.eq) goto loc_82001040;\n\tgoto loc_82001008;\nloc_82001008:\n\t// blr\n\treturn;\n}\n\nDEFINE_REX_FUNC(sub_82001100) {\nloc_82001040:\n\tgoto loc_82001040;\n}\n"
+        let found = try FunctionImporter.scan(Data(text.utf8), file: "a.cpp")
+        #expect(found.map(\.missingLabels) == [[0x82001040], []])
+    }
+
+    @Test func aFunctionGoesOnToTheStartOfTheNextOne() throws {
+        let check = FunctionImporter.CodeCheck(broken: [(0x82B66588, [0x82B69DC0])], starts: [0x82B66588, 0x82B68038, 0x82B69DD0, 0x82B69E20])
+        let hint = FunctionHint(address: 0x82B66588, name: "Mine", reason: "x")
+        let longer = try AutomaticPackager.longerFunctions(check, hints: [hint.address: hint])
+        #expect(longer.map(\.size) == [0x3848] && longer.first?.name == "Mine")
+        #expect(throws: AppError.self, "The same repair is not tried twice") { try AutomaticPackager.longerFunctions(check, hints: [hint.address: longer[0]]) }
+        #expect(throws: AppError.self, "A jump backwards out of the function") { try AutomaticPackager.longerFunctions(.init(broken: [(0x82B66588, [0x82B60000])], starts: check.starts), hints: [:]) }
+        #expect(throws: AppError.self, "No function follows") { try AutomaticPackager.longerFunctions(.init(broken: [(0x82B69E20, [0x82B69F00])], starts: check.starts), hints: [:]) }
+    }
+
+    @Test func readsMissedFunctionsFromALog() {
+        let log = "  1.00 4 cpu: Call to invalid or unregistered function at guest address 0x82588FF8\n  1.00 4 cpu: Call to invalid or unregistered function at guest address 0x82588FF8\nother 0x82000000"
+        #expect(AutomaticPackager.functionsMissing(in: log) == [0x82588FF8])
+    }
+
+    @Test func fixesOfTheAppHookWhatTheySay() throws {
+        let folder = AppData.folder.appending(path: "profiles")
+        for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) where file.hasSuffix(".json") {
+            for hook in try GameProfile.parse(Data(contentsOf: folder.appending(path: file))).hooks ?? [] {
+                var scanner = HookScanner()
+                scanner.add(try String(contentsOf: folder.appending(path: hook.file), encoding: .utf8), file: folder)
+                #expect(Set(scanner.hooks.keys) == Set(hook.functions) && !hook.functions.isEmpty, "\(file)")
+            }
+        }
+    }
+}
+
+/// The whole way with the real ReXGlue and small scripts in place of the PS5 tools. The last test uses the real ones.
+@Suite(.enabled(if: LiveSDK.isPresent, "The ReXGlue SDK is not in ThirdParty")) struct AutomaticPackagerTests {
+    let sandbox: Sandbox
+    let store: ProjectStore
+    let recompiler: Recompiler
+    let analyzer: GameAnalyzer
+    let packager: AutomaticPackager
+
+    init() throws {
+        sandbox = try Sandbox()
+        store = sandbox.store()
+        let logger = AppLogger(folder: sandbox.url("logs"))
+        recompiler = Recompiler(store: store, logger: logger, tools: { ToolFinder() })
+        analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: LiveSDK.helpers, logger: logger, tools: { ToolFinder() }), logger: logger)
+        packager = AutomaticPackager(store: store, recompiler: recompiler, analyzer: analyzer)
+    }
+
+    final class Events: Sendable {
+        let all = OSAllocatedUnfairLock<[AutomaticEvent]>(initialState: [])
+        var handler: AutomaticPackager.Handler { { event in self.all.withLock { $0.append(event) } } }
+        var steps: [AutomaticStep] { all.withLock { $0.compactMap { if case .step(let step) = $0 { step } else { nil } } } }
+        var notes: [AutomaticNote] { all.withLock { $0.compactMap { if case .note(let note) = $0 { note } else { nil } } } }
+        var lines: [String] { all.withLock { $0.compactMap { if case .run(.line(let line)) = $0 { line.text } else { nil } } } }
+    }
+
+    private func script(_ path: String, _ text: String) throws {
+        let file = try sandbox.file(path, "#!/bin/sh\n" + text + "\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    /// `build` runs before the program is written.
+    private func kit(build: String = "", busy: Bool = false) throws -> PS5Kit {
+        try script("tools/start.sh", "echo \"start $1\" >> \"$(dirname \"$0\")/calls\"")
+        try script("tools/vm.sh", "f=\"$(dirname \"$0\")/busy\"; [ ! -f \"$f\" ] || { echo 123; rm \"$f\"; }")
+        try script("tools/lima/bin/limactl", busy ? "echo Running" : "echo Stopped")
+        if busy { try sandbox.file("tools/busy", "x") }
+        try script("backend/rexglue/build-game.sh", """
+            H=$(dirname "$0"); echo x >> "$H/builds"
+            \(build)
+            A="$1/ps5/$3"; mkdir -p "$A/sce_sys"; echo program > "$A/eboot.bin"
+            printf '{"titleId": "%s", "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "x"}}}' "$3" > "$A/sce_sys/param.json"
+            """)
+        try script("backend/make-pkg.sh", "mkdir -p \"$2\"; echo pkg > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
+        return PS5Kit(backend: sandbox.url("backend"), toolchain: sandbox.url("tools"))
+    }
+
+    private var builds: Int { ((try? String(contentsOf: sandbox.url("backend/rexglue/builds"), encoding: .utf8)) ?? "").count { $0 == "x" } }
+
+    private func project(_ mode: String) async throws -> Project {
+        try sandbox.file("image/a disc.iso", TestImages.disc(["default.xex": try await LiveSDK.executable(mode, in: sandbox)]))
+        var draft = sandbox.draft()
+        draft.gameSource = GameSource(kind: .discImage, url: sandbox.url("image/a disc.iso"))
+        draft.entrypointPath = "default.xex"
+        return try await store.create(draft)
+    }
+
+    @Test func goesFromAnImageToAPackage() async throws {
+        let project = try await project("good"), events = Events(), kit = try kit()
+        let before = try await sandbox.snapshot(sandbox.url("image"))
+        let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
+        #expect(FileManager.default.fileExists(atPath: package.path))
+        #expect(events.steps == AutomaticStep.allCases && events.notes.isEmpty, "\(events.notes)")
+        #expect(try await store.runs(for: project.id, limit: 9).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files, .codegen, .createProject])
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
+        #expect(try await store.runs(for: project.id, limit: 20).count { $0.kind == .ps5Files } == 1, "The unpacked game is used again")
+        #expect(try await sandbox.snapshot(sandbox.url("image")) == before, "The original files must stay as they are")
+    }
+
+    @Test func doesNotInventCodeForACallIntoNothing() async throws {
+        let project = try await project("bad"), events = Events(), kit = try kit()
+        await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "The code calls places that hold no code" }
+        let module = try #require(try await store.releases(for: project.id).first?.modules.first)
+        #expect(try await store.hints(module: module.id, for: project.id).isEmpty, "The wrong hint is taken back")
+        #expect(!FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/default").path))
+        #expect(events.steps.last == .generate && builds == 0 && events.notes.isEmpty)
+    }
+
+    @Test func triesABuildAgainOnlyWithoutAnErrorInTheCode() async throws {
+        let project = try await project("good"), events = Events()
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(build: "[ $(wc -l < \"$H/builds\") -gt 1 ] || { echo Killed; exit 1; }"), onEvent: events.handler)
+        #expect(builds == 2 && events.notes.map(\.kind) == [.warning])
+        try FileManager.default.removeItem(at: sandbox.url("backend"))
+        let broken = try kit(build: "echo 'a.cpp:3:1: error: no'; exit 1")
+        await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: broken, onEvent: events.handler) } throws: { ($0 as? AppError)?.explanation == "a.cpp:3: no" }
+        #expect(builds == 1)
+    }
+
+    @Test func seesABuildThatIsStillCopyingItsFiles() async throws {
+        let kit = try kit()
+        try sandbox.folder("tools/shared/ps5-game-99999999")
+        try sandbox.folder("tools/shared/ps5-rexglue")
+        #expect(await !kit.isUsedByAnotherBuild, "That build has ended without removing its folder")
+        try sandbox.folder("tools/shared/ps5-game-\(getpid())")
+        #expect(await kit.isUsedByAnotherBuild)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func waitsForAnotherBuild() async throws {
+        let project = try await project("good"), events = Events()
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(busy: true), onEvent: events.handler)
+        #expect(events.lines.contains { $0.hasPrefix("Another build uses") })
+    }
+
+    @Test func addsAFixOnce() async throws {
+        let project = try await project("good")
+        try await recompiler.createProject(project, sdk: LiveSDK.sdk) { _ in }
+        try sandbox.file("fixes/a.cpp", "#include <rex/ppc/hook.h>\nREX_EXTERN(__imp__sub_82001014);\nREX_HOOK_RAW(sub_82001014) { __imp__sub_82001014(ctx, base); }\n")
+        let hook = GameProfile.Hook(title: "A", file: "a.cpp", functions: ["sub_82001014"], reason: "", testedWithSDK: ["0.15.0"], source: "s")
+        #expect(try await analyzer.addHook(hook, to: project, from: sandbox.url("fixes")))
+        #expect(try await !analyzer.addHook(hook, to: project, from: sandbox.url("fixes")))
+        var outside = hook
+        outside.file = "../a.cpp"
+        outside.functions = ["sub_8200102C"]
+        await #expect(throws: AppError.self) { try await analyzer.addHook(outside, to: project, from: sandbox.url("fixes")) }
+        try await recompiler.generate(project, sdk: LiveSDK.sdk) { _ in }
+        #expect(try await recompiler.build(project, sdk: LiveSDK.sdk) { _ in }.isCleanSuccess)
+    }
+
+    @Test func learnsFromTheLogOfItsOwnGameOnly() async throws {
+        let project = try await project("good")
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit()) { _ in }
+        let line = "  2.00 4 cpu: Call to invalid or unregistered function at guest address 0x82001030\n"
+        let other = try sandbox.file("other.log", "XRecomp360, other, build 1234, ReXGlue 0.15.0\n" + line)
+        await #expect { try await packager.learn(from: other, project: project) } throws: { ($0 as? AppError)?.title == "The log is from another game" }
+        let own = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.15.0\n" + line)
+        #expect(try await packager.learn(from: own, project: project).map(\.address) == [0x82001030])
+        await #expect(throws: AppError.self, "Nothing new") { try await packager.learn(from: own, project: project) }
+    }
+
+    /// With the real PS5 tools and a game of your own. AUTO_GAME is its image, and AUTO_OUT a new folder, or the one of an earlier run. AUTO_PLAIN=1 leaves out the known fixes, and
+    /// AUTO_BACKEND is another copy of the PS5 runtime.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AUTO_GAME"] != nil)) func realGame() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let folder = URL(filePath: try #require(environment["AUTO_OUT"]), directoryHint: .isDirectory)
+        let logger = AppLogger(folder: folder.appending(path: "applogs"))
+        let store = ProjectStore(libraryURL: folder.appending(path: "library.sqlite"), logger: logger, projectsFolder: { folder })
+        let recompiler = Recompiler(store: store, logger: logger, tools: { ToolFinder() })
+        let analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: LiveSDK.helpers, logger: logger, tools: { ToolFinder() }), logger: logger)
+        var draft = ProjectDraft(folder: folder.appending(path: "project"))
+        draft.displayName = "Automatic test"
+        draft.rexName = "autotest"
+        draft.gameSource = try GameSourceDetector.detect(URL(filePath: try #require(environment["AUTO_GAME"])))
+        draft.entrypointPath = "default.xex"
+        let project: Project, start = Date.now
+        if let known = try await store.list().first { project = try await store.load(known.id) } else { project = try await store.create(draft) }
+        let packager = AutomaticPackager(store: store, recompiler: recompiler, analyzer: analyzer, usesKnownFixes: environment["AUTO_PLAIN"] == nil)
+        let near = try #require(PS5Kit.near(URL(filePath: #filePath)))
+        let kit = PS5Kit(backend: environment["AUTO_BACKEND"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? near.backend, toolchain: near.toolchain)
+        let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { event in
+            let time = Int(Date.now.timeIntervalSince(start))
+            switch event {
+            case .step(let step): print("LIVE \(time) s: \(step.title)")
+            case .note(let note): print("LIVE \(time) s: \(note.kind) \(note.text)")
+            case .run(.finished(let run, _)): print("LIVE \(time) s: \(run.kind.title) \(run.outcomeTitle). \(run.summary ?? "")")
+            case .run(.line(let line)) where line.source == .app && !line.text.hasPrefix("$"): print("LIVE \(line.text)")
+            default: break
+            }
+        }
+        print("LIVE \(package.path)")
+    }
+}

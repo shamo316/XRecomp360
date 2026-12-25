@@ -11,20 +11,26 @@ final class AppEnvironment {
     let recompiler: Recompiler
     let analyzer: GameAnalyzer
     let tools: @Sendable () -> ToolFinder
+    let ps5Installer: PS5Installer
+    let macTools: MacBuildTools
+    /// The output of the last setup of the PS5 tools.
+    let setupLog: URL
 
     /// `RECOMPSTUDIO_DATA_ROOT` keeps all app data below one folder, for tests.
     init(testRoot: String? = ProcessInfo.processInfo.environment["RECOMPSTUDIO_DATA_ROOT"]) {
-        let support: URL, logs: URL, projects: URL, suite: String?
+        let support: URL, logs: URL, projects: URL, ps5Tools: URL, suite: String?
         if let testRoot, !testRoot.isEmpty {
             let root = URL(filePath: testRoot, directoryHint: .isDirectory)
             support = root.appending(path: "Support")
             logs = root.appending(path: "Logs")
             projects = root.appending(path: "Projects", directoryHint: .isDirectory)
+            ps5Tools = root.appending(path: "Tools", directoryHint: .isDirectory)
             suite = "com.recompstudio.app.test.\(root.lastPathComponent)"
         } else {
             support = URL.applicationSupportDirectory.appending(path: "RecompStudio")
             logs = URL.libraryDirectory.appending(path: "Logs/RecompStudio")
             projects = URL.homeDirectory.appending(path: "RecompStudio Projects", directoryHint: .isDirectory)
+            ps5Tools = URL.libraryDirectory.appending(path: "XRecomp360", directoryHint: .isDirectory)
             suite = nil
         }
         let defaults = suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
@@ -35,12 +41,16 @@ final class AppEnvironment {
             let stored = (suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard).string(forKey: SettingsModel.Key.projectsFolder)
             return stored.map { URL(filePath: $0, directoryHint: .isDirectory) } ?? projects
         }
+        let ownTools = MacBuildTools(folder: support.appending(path: "Tools", directoryHint: .isDirectory))
+        macTools = ownTools
+        setupLog = logs.appending(path: "ps5-setup.log")
+        ps5Installer = PS5Installer(root: ps5Tools, backend: Bundle.main.url(forResource: "PS5Runtime", withExtension: nil), logger: logger)
         tools = {
             let stored = (suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard).string(forKey: SettingsModel.Key.toolsFolder)
-            return ToolFinder(extraFolder: stored.map { URL(filePath: $0, directoryHint: .isDirectory) })
+            return ToolFinder(extraFolder: stored.map { URL(filePath: $0, directoryHint: .isDirectory) }, ownFolders: ownTools.programFolders)
         }
         sdks = SDKManager(libraryURL: support.appending(path: "library.sqlite"), sdkFolder: support.appending(path: "SDKs", directoryHint: .isDirectory), logger: logger, tools: tools)
         recompiler = Recompiler(store: store, logger: logger, tools: tools)
-        analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: support.appending(path: "Helpers", directoryHint: .isDirectory), logger: logger, tools: tools), logger: logger)
+        analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: support.appending(path: "Helpers", directoryHint: .isDirectory), ready: Bundle.main.bundleURL.appending(path: "Contents/Helpers/xexinfo-0.15.0"), logger: logger, tools: tools), logger: logger)
     }
 }

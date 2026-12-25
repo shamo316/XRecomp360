@@ -341,6 +341,7 @@ This track starts after Phase 2 and can run beside Phase 3. The steps are the sa
 | 5.4 ReXGlue synthetic game | **Done 23 December 2026**, build `f0caba77`, 20 of 20 checks. The synthetic executable runs on hardware |
 | 5.5 First real game on PS5 | Attempted only with a game that has passed G5 on the Mac. Preparation started: the graphics driver passed on the console on 24 December 2026, and ReXGlue showed a program's painted picture through it on the console the same day. Drawing with Xbox 360 shaders passed there too, 29 of 29. Sound, controller and large files passed as well, 33 of 33. N3 runs on the PS5: first mission finished and the save loaded after a restart (`5665f244`, 24 December 2026). `47890869` fixes the memory of the game's threads and played well for 28 minutes. A `.pkg` of the test program installed and passed 33 of 33 on 13.60. **Done 24 December 2026:** the N3 `.pkg` was installed, played, saved and loaded its save on the console |
 | 5.6 PS5 package from the app | Built 24 December 2026, see `phase-5-results.md`. The PS5 Builder page unpacks a game, builds the PS5 program and makes the `.pkg`, for any project with one `default.xex` |
+| 5.7 Setup from the app | Built 24 December 2026. One button downloads and builds all PS5 tools (`ps5-setup.md`) |
 
 Nothing is marked "tested on hardware" without a recorded test.
 

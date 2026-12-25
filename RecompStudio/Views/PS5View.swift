@@ -5,10 +5,14 @@ import SwiftUI
 struct PS5View: View {
     @Environment(AppModel.self) private var model
     @State private var open: String?
+    @State private var asksToRemove = false
+
+    private var setup: PS5SetupModel { model.ps5.setup }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                AutomaticPackageView()
                 PS5StepsView()
                 if let problem = model.ps5.problem {
                     WarningPanel(error: problem)
@@ -25,7 +29,13 @@ struct PS5View: View {
             .frame(maxWidth: 1_000, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .confirmationDialog("Remove the PS5 build tools?", isPresented: $asksToRemove) {
+            Button("Remove", role: .destructive) { setup.remove() }
+        } message: {
+            Text("This deletes the tools in \(setup.folder.path) and frees \(setup.size?.formatted(.byteCount(style: .file)) ?? "several gigabytes"). Your projects and packages stay. The next package needs the setup again.")
+        }
         .onAppear {
+            setup.refresh()
             model.ps5.reload()
             model.ps5.checkTools()
         }
@@ -44,7 +54,7 @@ struct PS5View: View {
     private var toolchain: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Build Tools").font(.headline)
-            Text(model.ps5.toolchain?.path ?? "No folder is chosen, and nothing can be built for the PS5 without it. The file tools/ps5-check/README.md explains how to make one.")
+            Text(model.ps5.toolchain?.path ?? "They are not set up yet. The top of this page does it, or choose a folder that has them.")
                 .foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if model.ps5.isCheckingTools {
                 HStack { ProgressView().controlSize(.small); Text("Looking at the tools…") }
@@ -66,9 +76,10 @@ struct PS5View: View {
             }
             HStack {
                 Button("Choose Folder…") { model.ps5.chooseToolchain() }.accessibilityIdentifier("ps5.chooseTools")
-                if model.ps5.toolchain != nil {
-                    Button("Check Again") { model.ps5.checkTools() }.disabled(model.ps5.isCheckingTools)
-                    Button("Do Not Use") { model.ps5.setToolchain(nil) }
+                if model.ps5.toolchain != nil { Button("Check Again") { model.ps5.checkTools() }.disabled(model.ps5.isCheckingTools) }
+                if model.ps5.hasChosenToolchain { Button("Do Not Use") { model.ps5.setToolchain(nil) } }
+                if setup.hasStarted {
+                    Button("Remove…") { asksToRemove = true }.disabled(setup.isRunning || model.recompiler.isBusy).accessibilityIdentifier("ps5.setup.remove")
                 }
             }
         }
@@ -140,10 +151,8 @@ struct PS5View: View {
                 .foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Choose Folder…") { model.ps5.chooseBackend() }.accessibilityIdentifier("ps5.choose")
-                if model.ps5.backend != nil {
-                    Button("Read Again") { model.ps5.reload() }
-                    Button("Do Not Use") { model.ps5.setBackend(nil) }
-                }
+                if model.ps5.backend != nil { Button("Read Again") { model.ps5.reload() } }
+                if model.ps5.hasChosenBackend { Button("Do Not Use") { model.ps5.setBackend(nil) } }
             }
         }
     }

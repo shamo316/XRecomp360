@@ -165,7 +165,7 @@ ReXGlue calls itself early software whose API changes between releases. Every pr
 | `rexglue` tool and SDK package | **Works.** The v0.15.0 package runs, creates a project and configures it with CMake, without the Vulkan SDK | **[Mac]** |
 | SDK built from source | **Works.** Configure took 24 s, and building and installing all three configurations took 3 min 1 s, with 9 linker warnings. The SDK's own tests were not run. Needs Xcode 26+, CMake, Ninja and LunarG Vulkan SDK 1.4.328+ | **[Mac]** |
 | macOS test coverage | Release CI builds macOS with tests off. Pull request tests run on Linux only | **[Source]** |
-| Intel Macs | Presets exist, but no release package. The v0.15.0 URL returns 404 | **[Run]** |
+| Intel Macs | Not supported, decided on 24 December 2026. ReXGlue has no release package for them either | **[Run]** |
 | Codegen, build and link of the synthetic executable | **Works** with the prebuilt package and gives an arm64 program. The bad file fails with the same error block as in 2.1. The executable's checksum did not change | **[Mac]** |
 | Codegen, build and link of a real game | Not tried yet | **[Unverified]** |
 | Game rendering | Vulkan through MoltenVK, with fallbacks for missing geometry shaders | **[Source]** |
@@ -502,7 +502,7 @@ Every error shown to the user has four parts: what failed, the exact command or 
 | Assumptions that only fit the first game | Test a second, unrelated game. Keep game names and addresses out of app code |
 | PS5 needs a static program and 0.15.0 loads modules | Settled on Linux by the prototype in `tools/static-prototype` |
 | The general renderer may be too slow on a PS5 | Unknown until hardware. One game needed much speed work in the reference |
-| The PS5 toolkit builds a C++ library too old for 0.15.0 | Settled: LLVM 20.1.8 builds with one changed line (`tools/ps5-check`) |
+| The PS5 toolkit builds a C++ library too old for 0.15.0 | Settled: LLVM 20.1.8 builds with one changed line (`RecompStudio/SDKData/ps5-setup/linux.sh`) |
 | Licence mixing | Separate GPL repository, no Crackdown patches |
 | 16 GB RAM with large generated files | Let the user limit build jobs, and measure real use |
 | Clean compile mistaken for working code | Status rules in 6.8 |

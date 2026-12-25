@@ -160,7 +160,7 @@ public actor Recompiler {
             guard let codegen = try await store.lastSuccessfulCodegen(for: project.id) else {
                 throw AppError(title: "There is no generated code yet", explanation: "Code generation has not succeeded for this project in XRecomp360.", suggestion: "Generate code first.")
             }
-            let preset = HostArchitecture.current.preset
+            let preset = SDKCatalog.preset
             let cache = project.rexFolder.appending(path: "out/build/\(preset)/CMakeCache.txt")
             var arguments = ["--preset", preset, "-DCMAKE_PREFIX_PATH=\(sdk.folder.path)", "-Drexglue_DIR=\(sdk.cmakeFolder.path)", "-DCMAKE_MAKE_PROGRAM=\(ninja.path)"]
             // CMake refuses a build folder that was made at another place.
@@ -187,7 +187,7 @@ public actor Recompiler {
 
     /// The program of a build, when it is there.
     public nonisolated static func program(of project: Project) -> URL? {
-        let folder = project.rexFolder.appending(path: "out/build/\(HostArchitecture.current.preset)/\(project.buildConfiguration.rawValue)")
+        let folder = project.rexFolder.appending(path: "out/build/\(SDKCatalog.preset)/\(project.buildConfiguration.rawValue)")
         let name = (try? manifest(of: project)).flatMap { $0 }.flatMap { try? RexManifestReader.read($0).name } ?? project.rexName
         let program = folder.appending(path: name)
         return FileManager.default.isExecutableFile(atPath: program.path) ? program : nil

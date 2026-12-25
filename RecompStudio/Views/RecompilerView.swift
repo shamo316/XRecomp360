@@ -86,6 +86,10 @@ struct RecompilerView: View {
                         VStack(alignment: .leading, spacing: 8) { ForEach(reports) { ToolRow(report: $0) } }
                     }
                     Spacer()
+                    if recompiler.toolProblems.contains(where: { $0.tool == .cmake || $0.tool == .ninja }) {
+                        Button("Download CMake and Ninja") { recompiler.downloadMacTools() }.disabled(recompiler.isBusy).accessibilityIdentifier("recompiler.downloadTools")
+                            .help("\(MacBuildTools.bytes.formatted(.byteCount(style: .file))) from their GitHub pages, into the app's own folder")
+                    }
                     Button("Check Again") { Task { await recompiler.refreshTools() } }.disabled(recompiler.isCheckingTools || recompiler.isBusy)
                 }
             }

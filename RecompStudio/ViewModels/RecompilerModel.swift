@@ -16,6 +16,17 @@ final class RecompilerModel {
         var package: URL?
     }
 
+    /// The automatic way to a `.pkg`, as far as it got since the app started.
+    struct Automatic {
+        let projectID: UUID
+        var step = AutomaticStep.read
+        var notes: [AutomaticNote] = []
+        var error: AppError?
+        var package: URL?
+        var wasCancelled = false
+        var isRunning = true
+    }
+
     /// The console keeps the last lines only. The log file has all of them.
     static let consoleLimit = 5_000
 
@@ -53,24 +64,40 @@ final class RecompilerModel {
     @ObservationIgnored var sdkChanged: () -> Void = {}
     /// The folders of the PS5 tools, or `nil` when they are not chosen.
     var ps5Kit: PS5Kit? {
-        guard let backend = settings.ps5BackendFolder, let toolchain = settings.ps5ToolchainFolder else { return nil }
-        return PS5Kit(backend: backend, toolchain: toolchain)
+        guard let backend = settings.ps5BackendFolder ?? setup.backend, let toolchain = settings.ps5ToolchainFolder ?? setup.kit?.toolchain else { return nil }
+        // A chosen folder that was moved or deleted does not stand in the way of a new setup.
+        let kit = PS5Kit(backend: backend, toolchain: toolchain)
+        return kit.isComplete ? kit : setup.kit
     }
+    /// True when there are no PS5 tools anywhere, so the app offers to set them up.
+    var needsPS5Setup: Bool { ps5Kit == nil && nearKit == nil }
+    @ObservationIgnored private lazy var nearKit = PS5Kit.near(Bundle.main.bundleURL)
+    @ObservationIgnored private let setup: PS5SetupModel
+    @ObservationIgnored private let macTools: MacBuildTools
+    @ObservationIgnored private let logger: AppLogger
     private(set) var ps5: PS5Output?
     private(set) var ps5State = PS5State()
+    private(set) var automatic: Automatic?
+    /// The PS5 folders were found next to the app.
+    @ObservationIgnored var ps5KitFound: () -> Void = {}
     @ObservationIgnored var projectChanged: (Project) async -> Void = { _ in }
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let manager: SDKManager
     @ObservationIgnored private let recompiler: Recompiler
+    @ObservationIgnored private let packager: AutomaticPackager
     @ObservationIgnored private let finder: @Sendable () -> ToolFinder
     @ObservationIgnored private let settings: SettingsModel
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var lineCount = 0
 
-    init(environment: AppEnvironment) {
+    init(environment: AppEnvironment, setup: PS5SetupModel) {
+        self.setup = setup
+        macTools = environment.macTools
+        logger = environment.logger
         store = environment.store
         manager = environment.sdks
         recompiler = environment.recompiler
+        packager = AutomaticPackager(store: environment.store, recompiler: environment.recompiler, analyzer: environment.analyzer)
         finder = environment.tools
         settings = environment.settings
     }
@@ -185,6 +212,72 @@ final class RecompilerModel {
     func packageForPS5() {
         guard let kit = ps5Kit else { return }
         step { try await self.recompiler.packageForPS5($0, sdk: $1, kit: kit, onEvent: $2) }
+    }
+
+    /// Runs every step from the game of the active project to a `.pkg`. `log` is the game's log from the console, to repair what stopped it there first.
+    func makePackage(learningFrom log: URL? = nil) {
+        guard let project, !isBusy else { return }
+        begin()
+        shown = nil
+        problems = []
+        automatic = Automatic(projectID: project.id)
+        let id = project.id
+        work = Task {
+            let queue = EventQueue<AutomaticEvent>(), setup = EventQueue<SDKSetupEvent>()
+            let reader = follow(queue) { self.receive($0) }, setupReader = follow(setup) { self.receive($0) }
+            await willRun()
+            do {
+                let kit = try findPS5Kit()
+                if let log {
+                    let hints = try await packager.learn(from: log, project: project)
+                    automatic?.notes.append(AutomaticNote(.fixed, "The game had stopped at \(hints.map(\.address.hexAddress).joined(separator: ", ")), a function that ReXGlue had missed."))
+                }
+                let sdk = try await readySDK { setup.add($0) }
+                let package = try await packager.run(id, sdk: sdk, kit: kit) { queue.add($0) }
+                automatic?.package = package
+            } catch is CancellationError {
+                automatic?.wasCancelled = true
+            } catch {
+                automatic?.error = AppError.wrap(error, title: "The .pkg could not be made", suggestion: "Try again.")
+            }
+            reader.cancel()
+            setupReader.cancel()
+            queue.take().forEach(receive)
+            setupStep = nil
+            setupBytes = nil
+            automatic?.isRunning = false
+            end()
+            if let project = try? await store.load(id) { await projectChanged(project) }
+        }
+    }
+
+    /// The chosen folders, or the ones in the folder the app was built in.
+    private func findPS5Kit() throws -> PS5Kit {
+        if let ps5Kit { return ps5Kit }
+        guard let kit = nearKit else {
+            throw AppError(title: "The PS5 build tools are not set up", explanation: "The app needs them once, before the first package.", suggestion: "Choose Set Up on the PS5 Builder page.")
+        }
+        settings.setPS5BackendFolder(kit.backend)
+        settings.setPS5ToolchainFolder(kit.toolchain)
+        ps5KitFound()
+        return kit
+    }
+
+    private func readySDK(_ onEvent: @escaping SDKManager.Handler) async throws -> SDKInstallation {
+        switch resolution {
+        case .ready(let sdk): return sdk
+        case .noneInstalled: return try await manager.installPackage(onEvent: onEvent)
+        case .pinnedMissing(let version, _, _):
+            throw AppError(title: "The ReXGlue version of this project is missing", explanation: "The project uses \(version).", suggestion: "Choose the version to use on the Recompiler page.")
+        }
+    }
+
+    private func receive(_ event: AutomaticEvent) {
+        switch event {
+        case .step(let step): automatic?.step = step
+        case .note(let note): automatic?.notes.append(note)
+        case .run(let event): receive(event)
+        }
     }
 
     /// An empty title or id goes back to the standard one.
@@ -355,6 +448,39 @@ final class RecompilerModel {
     func buildSDK() { setUp { try await self.manager.buildFromSource(onEvent: $0) } }
     func addSDK(_ folder: URL) { setUp { _ in try await self.manager.add(folder: folder) } }
 
+    /// CMake and Ninja, for programs that run on this Mac.
+    func downloadMacTools() {
+        guard !isBusy else { return }
+        begin()
+        shown = nil
+        problems = []
+        work = Task {
+            let queue = EventQueue<SDKSetupEvent>()
+            let reader = follow(queue) { self.receive($0) }
+            queue.add(.step("Downloading CMake and Ninja"))
+            do {
+                try await macTools.install(logger: logger) { event in
+                    switch event {
+                    case .bytes(_, let bytes): queue.add(.bytes(bytes))
+                    case .line(let line): queue.add(.line(line))
+                    case .activity(let activity): queue.add(.activity(activity))
+                    case .step: break
+                    }
+                }
+            } catch is CancellationError {
+                // The half finished files are removed.
+            } catch {
+                report(error, "CMake and Ninja could not be set up")
+            }
+            reader.cancel()
+            queue.take().forEach(receive)
+            setupStep = nil
+            setupBytes = nil
+            end()
+            await refreshTools()
+        }
+    }
+
     func chooseSDK() {
         Task {
             if let url = await FilePicker.folder(title: "ReXGlue SDK", message: "Choose an unpacked ReXGlue SDK, with bin and lib inside.") { addSDK(url) }
@@ -414,7 +540,7 @@ final class RecompilerModel {
 }
 
 /// Events from the threads of a running tool, until the page takes them.
-private final class EventQueue<Event: Sendable>: Sendable {
+final class EventQueue<Event: Sendable>: Sendable {
     private let events = OSAllocatedUnfairLock<[Event]>(initialState: [])
 
     func add(_ event: Event) { events.withLock { $0.append(event) } }

@@ -29,7 +29,7 @@ for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do
 done
 # From the toolkit's libc only what makes no system calls.
 rm -rf "$WORK/libc"; mkdir "$WORK/libc"; (cd "$WORK/libc" && ar x "$LIB/libc.a" regcomp.o regexec.o regfree.o qsort_r.o localtime.o gmtime.o no-locale.o)
-WRAP=""; for name in malloc calloc realloc free posix_memalign aligned_alloc opendir readdir closedir pthread_create pthread_join pthread_detach; do WRAP="$WRAP --wrap=$name"; done
+WRAP=""; for name in malloc calloc realloc free posix_memalign aligned_alloc opendir readdir closedir pthread_create pthread_join pthread_detach sceVideoOutOpen; do WRAP="$WRAP --wrap=$name"; done
 "$TOOLS/bin/prospero-lld" -T "$HERE/app/app.ld" -L "$VULKAN/tooling/psbc" -L "$NATIVE" --eh-frame-hdr -e _start --no-relax --no-dependent-libraries --no-dynamic-linker $WRAP \
   --version-script "$HERE/app/symbols.map" --exclude-libs=ALL -o "$PROGRAM" "$T/app_crt.o" "$WORK/app_ps5.o" "$WORK/system_ps5.o" "$WORK/folders_ps5.o" "$WORK/threads_ps5.o" "$WORK"/libc/*.o \
   --whole-archive $(cat "$WORK/build/whole.txt") "$DRIVER/test/libradv.a" --no-whole-archive \

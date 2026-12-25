@@ -75,7 +75,9 @@ struct ActivityLine: View {
         if recompiler.isCancelling { return "Stopping" }
         var parts: [String] = []
         if let step = recompiler.setupStep { parts.append(step) }
-        if let run = recompiler.shown, recompiler.setupStep == nil { parts.append(run.kind.title) }
+        if let automatic = recompiler.automatic, automatic.isRunning, recompiler.shown?.outcome != .running, recompiler.setupStep == nil {
+            parts.append(automatic.step.title)
+        } else if let run = recompiler.shown, recompiler.setupStep == nil { parts.append(run.kind.title) }
         if let bytes = recompiler.setupBytes {
             parts.append(bytes.done.formatted(.byteCount(style: .file)) + (bytes.total.map { " of \($0.formatted(.byteCount(style: .file)))" } ?? ""))
         }

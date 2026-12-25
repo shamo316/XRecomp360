@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PS5 RecompForge: a recompiled game as an installed app. It runs until the game or the console ends it, and writes game.log.
+// XRecomp360: a recompiled game as an installed app. It runs until the game or the console ends it, and writes game.log.
+#include "gpu/xenos/host/picture_counts.h"
 #include "gpu/xenos/host/title_picture.h"
 
 #include "console_drivers.h"
+#include "console_screen.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shell.h"
 
@@ -46,6 +48,22 @@ void WritePicture(int seconds) {
 }
 #endif
 
+/// How evenly the game finished its pictures since the last call.
+void SayPictures() {
+  auto& counts = rex::gpu::vulkan::picture_counts;
+  unsigned n[6], all = 0;
+  for (size_t i = 0; i < counts.times.size(); ++i) all += n[i] = counts.times[i].exchange(0);
+  Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
+      n[2], n[3], n[4], n[5], counts.longest_us.exchange(0) / 1e3, counts.held_back.exchange(0), counts.waited_us.exchange(0) / 1e6);
+  const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
+  Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them", made, counts.longest_shader_us.exchange(0) / 1e3, made_us / 1e3,
+      counts.waited_for_shaders_us.exchange(0) / 1e3);
+  unsigned stayed[5];
+  for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
+  Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],
+      stayed[3], stayed[4]);
+}
+
 void RunGame(const char* argument) {
   const std::filesystem::path folder = FindProgramFolder(argument);
   if (folder.empty()) {
@@ -63,11 +81,13 @@ void RunGame(const char* argument) {
 #ifndef __PROSPERO__
       if (tenths % 100 == 0) WritePicture(tenths / 10);
 #endif
+      if (tenths % 100 == 0) SayPictures();
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
       SayMemory();
     }
   });
+  LetScreenSetPace();
   int code = -1;
   {
     const auto guard = rex::GetLogger().AddSink(log_copy);
@@ -83,7 +103,7 @@ void RunGame(const char* argument) {
 
 int main(int argc, char** argv) {
   OpenLog("game.log");
-  Say("PS5 RecompForge, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.15.0");
+  Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.15.0");
   WatchForCrashes();
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayMemory();

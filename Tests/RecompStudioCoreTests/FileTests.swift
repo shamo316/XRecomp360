@@ -132,8 +132,8 @@ import Testing
         #expect(files.count > 20)
         for file in files {
             let text = try String(contentsOf: source.appending(path: file), encoding: .utf8)
-            // The catalog holds the published checksum of the SDK package.
-            for pattern in patterns where !(file.hasSuffix("SDKCatalog.swift") && pattern.contains("{64}")) {
+            // The two catalogs hold the published checksums of the downloads.
+            for pattern in patterns where !((file.hasSuffix("SDKCatalog.swift") || file.hasSuffix("PS5SetupCatalog.swift")) && pattern.contains("{64}")) {
                 #expect(text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil, "\(file) matches \(pattern)")
             }
         }

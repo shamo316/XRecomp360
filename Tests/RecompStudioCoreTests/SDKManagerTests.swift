@@ -27,7 +27,7 @@ import Testing
     }
 
     @Test func addsAFolderAndKeepsIt() async throws {
-        try fakeSDK("pack/\(HostArchitecture.current.preset)")
+        try fakeSDK("pack/\(SDKCatalog.preset)")
         let sdk = try await manager().add(folder: sandbox.url("pack"))
         #expect(sdk.version == "0.15.0" && sdk.commit == nil && sdk.kind == .chosenFolder)
         let again = manager()
@@ -70,7 +70,6 @@ import Testing
     }
 
     @Test func installsAPackageOnlyWhenItsChecksumMatches() async throws {
-        guard HostArchitecture.current == .appleSilicon else { return }
         try fakeSDK("stage/mac-arm64")
         let zip = sandbox.url("package.zip")
         let result = try await ProcessRunner.run(ToolCommand(URL(filePath: "/usr/bin/ditto"), ["-c", "-k", "--keepParent", sandbox.url("stage/mac-arm64").path, zip.path], folder: sandbox.root, environment: [:])) { _ in }

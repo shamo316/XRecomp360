@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "name": "Batman: Arkham Asylum, Game of the Year Edition 0.0.0.5",
+  "game": {
+    "title_id": "5343080B",
+    "version": "0.0.0.5",
+    "executable_sha256": "b028fc75cfbf65b874bc6827f2724e0f9b6ab604718d2a6828c8bacbb16eb7b7",
+    "section_digest": "921129df728b3aaf1ba7f3670bbd746f71c68cd2"
+  },
+  "tested_with_sdk": [
+    "0.15.0"
+  ],
+  "functions": [
+    {
+      "address": "0x82864FC8",
+      "reason": "A direct branch at 0x82F9B574 leads to it",
+      "source": "xrecomp360"
+    },
+    {
+      "address": "0x82B66588",
+      "size": 14408,
+      "reason": "Its last block is jumped to, and ReXGlue ends the function before it",
+      "source": "xrecomp360"
+    }
+  ],
+  "hooks": [
+    {
+      "title": "Light and shadows",
+      "file": "5343080B-graphics.cpp",
+      "functions": [
+        "sub_82878A70"
+      ],
+      "reason": "Without it, light and shadows are missing where the game draws its picture in strips. Pictures are shown equally long on the PS5",
+      "tested_with_sdk": [
+        "0.15.0"
+      ],
+      "source": "xrecomp360"
+    }
+  ],
+  "known_problems": [
+    {
+      "title": "Edges are a little rougher",
+      "detail": "The fix for light and shadows turns off drawing in strips, which smooths edges less.",
+      "source": "xrecomp360"
+    }
+  ],
+  "sources": [
+    {
+      "id": "xrecomp360",
+      "title": "XRecomp360, own test on ReXGlue 0.15.0. The place of the strips switch was known from a community patch",
+      "author": "XRecomp360",
+      "licence": "Not chosen yet"
+    }
+  ]
+}

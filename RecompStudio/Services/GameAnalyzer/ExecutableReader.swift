@@ -3,17 +3,21 @@ import Foundation
 
 /// Runs the `xexinfo` helper, which reads executables with the SDK's own loader. XRecomp360 has no code of its own for that.
 ///
-/// The app carries the source of the helper and builds it once for each SDK, because its libraries have no stable interface.
+/// The app carries the helper for the SDK package that it downloads itself. For any other SDK it builds the helper once from its source,
+/// because the libraries have no stable interface.
 public actor ExecutableReader {
     public static let sourceFolder = AppData.folder.appending(path: "xexinfo", directoryHint: .isDirectory)
 
     private let cache: URL
+    private let ready: URL?
     private let logger: AppLogger
     private let tools: @Sendable () -> ToolFinder
     private var builds: [String: Task<URL, any Error>] = [:]
 
-    public init(cache: URL, logger: AppLogger, tools: @escaping @Sendable () -> ToolFinder) {
+    /// `ready` is the helper that comes with the app, or `nil`.
+    public init(cache: URL, ready: URL? = nil, logger: AppLogger, tools: @escaping @Sendable () -> ToolFinder) {
         self.cache = cache
+        self.ready = ready
         self.logger = logger
         self.tools = tools
     }
@@ -35,7 +39,10 @@ public actor ExecutableReader {
 
     private func run<Output: Decodable>(_ arguments: [String], sdk: SDKInstallation, as type: Output.Type) async throws -> Output {
         let helper = try await helper(for: sdk)
-        let (result, output, problem) = try await ProcessRunner.capture(ToolCommand(helper, arguments, folder: helper.deletingLastPathComponent(), environment: tools().environment))
+        var environment = tools().environment
+        // The helper of the app does not know where the libraries are on this Mac.
+        if helper == ready { environment["DYLD_LIBRARY_PATH"] = sdk.folder.appending(path: "lib").path }
+        let (result, output, problem) = try await ProcessRunner.capture(ToolCommand(helper, arguments, folder: helper.deletingLastPathComponent(), environment: environment))
         if result.wasCancelled { throw CancellationError() }
         guard result.succeeded else {
             throw AppError(title: "The executable could not be read", explanation: problem.isEmpty ? "The helper ended with code \(result.status)." : problem, suggestion: "Check that the file is a complete Xbox 360 executable.")
@@ -50,6 +57,7 @@ public actor ExecutableReader {
     // MARK: Building
 
     public func helper(for sdk: SDKInstallation) async throws -> URL {
+        if let ready, sdk.version == SDKCatalog.current.version, sdk.commit == SDKCatalog.current.commit, FileManager.default.isExecutableFile(atPath: ready.path) { return ready }
         let key = try Self.key(for: sdk)
         let program = cache.appending(path: "\(key)/xexinfo")
         if FileManager.default.isExecutableFile(atPath: program.path) { return program }

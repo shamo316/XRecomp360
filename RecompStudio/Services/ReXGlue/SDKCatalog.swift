@@ -29,17 +29,7 @@ public enum SDKCatalog {
     )
 }
 
-/// The processor of this Mac, also when the app itself runs translated.
-public enum HostArchitecture: String, Sendable {
-    case appleSilicon, intel
-
-    public static let current: HostArchitecture = {
-        var value: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1 ? .appleSilicon : .intel
-    }()
-
-    public var title: String { self == .appleSilicon ? "Apple silicon" : "Intel" }
-    /// The CMake configure preset in ReXGlue and in the projects it creates.
-    public var preset: String { self == .appleSilicon ? "mac-arm64" : "mac-amd64" }
+extension SDKCatalog {
+    /// The CMake configure preset in ReXGlue and in the projects it creates. The app is for Apple silicon only.
+    public static let preset = "mac-arm64"
 }

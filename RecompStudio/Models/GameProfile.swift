@@ -28,6 +28,22 @@ public struct GameProfile: Codable, Sendable, Equatable {
         public var source: String
     }
 
+    /// Code of XRecomp360's own that a game needs. The file is next to the profiles that come with the app, and never in a profile from elsewhere.
+    public struct Hook: Codable, Sendable, Equatable {
+        public var title: String
+        public var file: String
+        /// The functions the code hooks.
+        public var functions: [String]
+        public var reason: String
+        public var testedWithSDK: [String]
+        public var source: String
+
+        enum CodingKeys: String, CodingKey {
+            case title, file, functions, reason, source
+            case testedWithSDK = "tested_with_sdk"
+        }
+    }
+
     public struct Problem: Codable, Sendable, Equatable {
         public var title: String
         public var detail: String
@@ -50,12 +66,13 @@ public struct GameProfile: Codable, Sendable, Equatable {
     public var game: Game
     public var testedWithSDK: [String]
     public var functions: [Function]
+    public var hooks: [Hook]?
     public var knownProblems: [Problem]
     /// Every function and problem names one of these.
     public var sources: [Source]
 
     enum CodingKeys: String, CodingKey {
-        case format, name, game, functions, sources
+        case format, name, game, functions, hooks, sources
         case testedWithSDK = "tested_with_sdk"
         case knownProblems = "known_problems"
     }
@@ -72,7 +89,7 @@ public struct GameProfile: Codable, Sendable, Equatable {
         guard !profile.name.isEmpty, profile.name.count <= 200 else { throw fail("It has no usable name.") }
         guard profile.game.executableSHA256.wholeMatch(of: /[0-9a-fA-F]{64}/) != nil else { throw fail("It does not name an exact executable.") }
         let known = Set(profile.sources.map(\.id))
-        for id in profile.functions.map(\.source) + profile.knownProblems.map(\.source) where !known.contains(id) { throw fail("An entry comes from “\(id)”, which is not in the list of sources.") }
+        for id in profile.functions.map(\.source) + (profile.hooks ?? []).map(\.source) + profile.knownProblems.map(\.source) where !known.contains(id) { throw fail("An entry comes from “\(id)”, which is not in the list of sources.") }
         try HintChecker.check(profile.hints())
         return profile
     }

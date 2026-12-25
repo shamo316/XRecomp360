@@ -7,7 +7,7 @@ import Testing
 enum LiveSDK {
     static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
     static let folder = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.15.0/mac-arm64", directoryHint: .isDirectory)
-    static let isPresent = SDKManager.looksLikeSDK(folder) && HostArchitecture.current == .appleSilicon
+    static let isPresent = SDKManager.looksLikeSDK(folder)
     static let sdk = SDKInstallation(folder: folder, version: "0.15.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
     /// Kept between runs, because building the helper takes a while. The key of a build changes with its source and the SDK.
     static let helpers = repository.appending(path: ".build/xexinfo-tests", directoryHint: .isDirectory)

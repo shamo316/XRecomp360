@@ -96,7 +96,7 @@ public actor SDKManager {
 
     /// Accepts the SDK folder itself, the folder above it, or a source folder that was built.
     static func sdkRoot(from folder: URL) throws -> URL {
-        let preset = HostArchitecture.current.preset
+        let preset = SDKCatalog.preset
         let candidates = [folder, folder.appending(path: preset), folder.appending(path: "out/install/\(preset)")]
         if let match = candidates.first(where: looksLikeSDK) { return URL(filePath: match.path, directoryHint: .isDirectory) }
         throw AppError(
@@ -140,9 +140,6 @@ public actor SDKManager {
 
     /// Downloads the package, checks its SHA-256 before it is unpacked, and adds it to the list.
     public func installPackage(_ release: SDKCatalog.Release = SDKCatalog.current, onEvent: @escaping Handler) async throws -> SDKInstallation {
-        guard HostArchitecture.current == .appleSilicon else {
-            throw AppError(title: "There is no package for Intel Macs", explanation: "ReXGlue \(release.version) has a prebuilt package for Apple silicon only.", suggestion: "Build the SDK from source instead.")
-        }
         let destination = sdkFolder.appending(path: release.folderName, directoryHint: .isDirectory)
         if Self.looksLikeSDK(destination) {
             onEvent(.step("Checking the SDK that is already there"))
@@ -202,7 +199,7 @@ public actor SDKManager {
             )
         }
         let source = sdkFolder.appending(path: "source-\(release.folderName)", directoryHint: .isDirectory)
-        let preset = HostArchitecture.current.preset
+        let preset = SDKCatalog.preset
         var environment = finder.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         // The part of the Vulkan SDK's setup-env.sh that CMake needs.

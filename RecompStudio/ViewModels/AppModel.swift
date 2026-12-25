@@ -29,12 +29,21 @@ final class AppModel {
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
         logs = LogsModel(logger: environment.logger)
-        recompiler = RecompilerModel(environment: environment)
+        let setup = PS5SetupModel(environment: environment)
+        recompiler = RecompilerModel(environment: environment, setup: setup)
         analyzer = AnalyzerModel(environment: environment)
-        ps5 = PS5Model(settings: environment.settings, logger: environment.logger)
+        ps5 = PS5Model(environment: environment, setup: setup)
+        setup.changed = { [weak self] in
+            self?.ps5.reload()
+            self?.ps5.checkTools()
+        }
         analyzer.report = { [weak self] in self?.report($0, title: $1) }
         analyzer.sdk = { [weak self] in self?.recompiler.sdk }
         recompiler.willRun = { [weak self] in await self?.analyzer.stop() }
+        recompiler.ps5KitFound = { [weak self] in
+            self?.ps5.reload()
+            self?.ps5.checkTools()
+        }
         recompiler.sdkChanged = { [weak self] in
             guard let self, self.analyzer.snapshot?.modules.contains(where: { $0.info == nil }) == true else { return }
             self.analyzer.reload()
@@ -186,6 +195,44 @@ final class AppModel {
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: PS5 package
+
+    /// Asks for a game and does everything else. A game that has a project already keeps it.
+    func makePackageFromGame() {
+        guard !blockedByRun() else { return }
+        pick {
+            await FilePicker.gameSource(start: nil)
+        } then: { try await self.makePackage(from: $0) }
+    }
+
+    func makePackage(from url: URL) async throws {
+        let source = try GameSourceDetector.detect(url)
+        guard let entrypoint = source.defaultEntrypoint else {
+            throw AppError(title: "The folder has no default.xex", explanation: "There is none at the top of \(url.path).", suggestion: "Choose the folder that holds it, or the disc image.")
+        }
+        try await activate(try await project(for: source, entrypoint: entrypoint))
+        recompiler.makePackage()
+    }
+
+    private func project(for source: GameSource, entrypoint: String) async throws -> Project {
+        for summary in try await store.list() {
+            if let known = try? await store.load(summary.id), known.origin == .created, known.gameSource.map({ PathValidator.canonicalPath($0.url) }) == PathValidator.canonicalPath(source.url) { return known }
+        }
+        let name = source.kind == .discImage ? source.url.deletingPathExtension().lastPathComponent : source.url.lastPathComponent
+        let suggested = ProjectNaming.suggestedRexName(for: name), rexName = ProjectNaming.isValidRexName(suggested) ? suggested : "game"
+        var draft = ProjectDraft(folder: await store.suggestedFolder(for: rexName))
+        draft.displayName = name
+        draft.rexName = rexName
+        draft.gameSource = source
+        draft.entrypointPath = entrypoint
+        return try await store.create(draft, progress: nil)
+    }
+
+    func chooseGameLog() {
+        guard !blockedByRun() else { return }
+        pick { await FilePicker.file(title: "Game Log", message: "Choose the file game.log that the game wrote on the PS5.") } then: { self.recompiler.makePackage(learningFrom: $0) }
     }
 
     // MARK: Dashboard actions

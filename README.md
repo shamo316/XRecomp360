@@ -16,7 +16,7 @@ tools/build.sh Release
 open "DerivedData/Build/Products/Release/XRecomp360.app"
 ```
 
-You need an Apple silicon Mac with macOS 14 or newer, and Xcode with Swift 6. It was built and tested only on macOS 27.3 with Xcode 27.3. The app is signed for this Mac only. It is not ready to give to others.
+XRecomp360 is for Macs with Apple silicon only. You need macOS 14 or newer, and Xcode with Swift 6. It was built and tested only on macOS 27.3 with Xcode 27.3. The app is signed for this Mac only. It is not ready to give to others.
 
 ## From a game to a Mac program
 
@@ -26,20 +26,19 @@ You need an Apple silicon Mac with macOS 14 or newer, and Xcode with Swift 6. It
 
 4. Open **Game Analyzer** and **Compatibility** to see the functions and what is missing.
 
-You also need CMake and Ninja. The page says so if they are missing:
-
-```bash
-brew install cmake ninja
-```
+Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompiler page downloads the first two when they are missing. The compiler comes with Xcode 26 or newer. A PS5 package needs none of these.
 
 ## From a game to a PS5 package
 
-This is an experiment. One game, N3, was played on one PS5 (system 13.60) this way. Another game may not start, or may need fixes of its own.
+This is an experiment. Two games were played on one PS5 (system 13.60) this way. Another game may not start, or may need fixes of its own.
 
-1. Do steps 1 to 3 above up to **Generate**.
-2. Open **PS5 Builder**. Under Build Tools choose the folder made with `tools/ps5-check/README.md`, and under PS5 Backend the folder `recompstudio-ps5-runtime`.
-3. Set the name, the app id and an icon. Each game on a console needs its own app id.
-4. Choose **Unpack**, then **Build**, then **Make .pkg**. The Linux build system starts for the build and stops after it.
+1. Open **PS5 Builder**. The first time, choose **Set Up**. The app downloads and builds all PS5 tools by itself. You need no Xcode, Homebrew or Terminal.
+2. Choose **Choose Game and Make .pkg…**. The app does the rest and shows each step.
+3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
+
+What it does by itself, what it cannot do, and how to repair a game that stopped on the console: [docs/automatic-package.md](docs/automatic-package.md).
+
+What the setup downloads, from where and under which licence is on the page before it starts, and in [docs/ps5-setup.md](docs/ps5-setup.md). An app that is still in the folder it was built in uses the tools in `ThirdParty` instead, when they are there. Other folders can be chosen under Build Tools and PS5 Backend. The name, app id and icon can be changed under **Step by Step**, where each step can also be done alone. Each game on a console needs its own app id. The Linux build system starts for the build and stops after it.
 
 The package and the unpacked files are in `ps5` in the ReXGlue project folder. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on your own console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -65,7 +64,6 @@ It works with games that start from one `default.xex`. Projects with several rel
 |---|---|
 | Runtime: starting a built game from the app | Later |
 | PS5 programs from several releases or DLL modules | Later |
-| Setting up the PS5 build tools from the app | Later |
 
 Runtime is in the sidebar, marked "Later", and has no controls. Details are in [docs/roadmap.md](docs/roadmap.md).
 
@@ -77,7 +75,9 @@ The app only reads the original game files. It refuses to put project data or ou
 |---|---|
 | Projects, unless you choose another folder | `~/RecompStudio Projects` |
 | Project list, and ReXGlue in `SDKs` | `~/Library/Application Support/RecompStudio` |
-| Small helper that reads executables | `Helpers` in the same folder |
+| CMake and Ninja, if the app downloaded them | `Tools` in the same folder |
+| PS5 build tools with their Linux system | `~/Library/XRecomp360`. **Remove…** on the PS5 Builder page deletes it |
+| Helper that reads executables, for an SDK that the app did not download itself | `Helpers` in `~/Library/Application Support/RecompStudio` |
 | Generated code, hooks and builds | `rexglue` in the project folder |
 | Unpacked game, PS5 program and packages | `rexglue/ps5` in the project folder |
 | Files from before a change for several releases | `backups` in the project folder |
@@ -108,6 +108,8 @@ To go from a game of your own to a PS5 package in a new folder, with the real PS
 PS5_LIVE_GAME="/path/to/game.iso" PS5_LIVE_OUT=/tmp/new-folder swift test --filter PS5BuilderTests
 ```
 
+To set up the PS5 tools in a new folder and make a package with them as on a Mac without developer tools, see [docs/ps5-setup.md](docs/ps5-setup.md).
+
 ## Folders
 
 | Folder | Contents |
@@ -117,7 +119,7 @@ PS5_LIVE_GAME="/path/to/game.iso" PS5_LIVE_OUT=/tmp/new-folder swift test --filt
 | `RecompStudio/SDKData` | Export lists of ReXGlue, the list of PS5 areas, game profiles, licences and the source of the helper |
 | `Tests` | Core and interface tests |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
-| `tools/ps5-check` | Sets up the Linux system with the PS5 compiler and library |
+| `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
 | `recompstudio-ps5-runtime` | Separate GPL-3.0 folder for PS5 code. Holds two console test programs |
 | `docs` | [Design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |

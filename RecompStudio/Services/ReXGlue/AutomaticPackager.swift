@@ -1,0 +1,271 @@
+import Foundation
+
+public enum AutomaticStep: Int, CaseIterable, Sendable, Identifiable {
+    case read, generate, unpack, build, package
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .read: "Look at the game"
+        case .generate: "Generate and repair the code"
+        case .unpack: "Unpack the game files"
+        case .build: "Build the PS5 program"
+        case .package: "Make and check the .pkg"
+        }
+    }
+}
+
+public struct AutomaticNote: Sendable, Equatable {
+    public enum Kind: Sendable { case fixed, warning }
+
+    public var kind: Kind
+    public var text: String
+
+    public init(_ kind: Kind, _ text: String) {
+        self.kind = kind
+        self.text = text
+    }
+}
+
+public enum AutomaticEvent: Sendable {
+    case step(AutomaticStep)
+    case note(AutomaticNote)
+    case run(RunEvent)
+}
+
+/// Takes a project from its game to a `.pkg` with the steps that the pages also offer one by one. It repairs what it knows how to repair, and checks that
+/// each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong, and it cannot tell how a game plays.
+public struct AutomaticPackager: Sendable {
+    public typealias Handler = @Sendable (AutomaticEvent) -> Void
+
+    /// Each round adds hints for new addresses, so this is only reached by a file that is not what it seems.
+    static let mostRounds = 25
+    static let ownReason = "Found by XRecomp360"
+
+    private let store: any ProjectStoring
+    private let recompiler: Recompiler
+    private let analyzer: GameAnalyzer
+
+    private let usesKnownFixes: Bool
+
+    /// `usesKnownFixes` is off only to test the repairs alone.
+    public init(store: any ProjectStoring, recompiler: Recompiler, analyzer: GameAnalyzer, usesKnownFixes: Bool = true) {
+        self.usesKnownFixes = usesKnownFixes
+        self.store = store
+        self.recompiler = recompiler
+        self.analyzer = analyzer
+    }
+
+    @discardableResult
+    public func run(_ id: UUID, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> URL {
+        let forward: Recompiler.Handler = { onEvent(.run($0)) }
+        func note(_ kind: AutomaticNote.Kind, _ text: String) async throws {
+            onEvent(.note(AutomaticNote(kind, text)))
+            try await store.addEvent(text, level: kind == .fixed ? .info : .warning, for: id)
+        }
+
+        onEvent(.step(.read))
+        var project = try await store.load(id)
+        try analyzer.requireOwnFiles(project)
+        try await recompiler.requireOneExecutable(project)
+        try kit.requireAll()
+        guard sdk.version == "0.15.0" else {
+            throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version).", suggestion: "Set up ReXGlue 0.15.0 on the Recompiler page.")
+        }
+        guard let source = project.gameSource else {
+            throw AppError(title: "No game is chosen", explanation: "The project has no game files.", suggestion: "Choose the game on the Dashboard.")
+        }
+        let isUnpacked = try await recompiler.hasUnpackedGame(project, sdk: sdk)
+        // The unpacked game, and what the packer needs at the same time. The build takes a few gigabytes at most.
+        try Recompiler.requireSpace((isUnpacked ? 3 : 4) * Recompiler.size(source.url) + (4 << 30), at: project.folder)
+        if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
+        try await analyzer.analyze(project, sdk: sdk)
+        project = try await store.load(id)
+        guard let module = try await store.releases(for: id).first?.modules.first, let info = module.info else {
+            throw AppError(title: "The game could not be read", explanation: "There is no record of its executable.", suggestion: "Choose Analyze on the Game Analyzer page.")
+        }
+        try await lookForModules(project, info, sdk: sdk, note: note)
+        if usesKnownFixes { try await applyKnownFixes(project, module, info, sdk: sdk, note: note) }
+
+        onEvent(.step(.generate))
+        try await generate(project, module, info, sdk: sdk, onEvent: forward, note: note)
+
+        onEvent(.step(.unpack))
+        if !isUnpacked { try await finish(recompiler.unpackForPS5(project, sdk: sdk, onEvent: forward), id) }
+
+        onEvent(.step(.build))
+        try await build(project, sdk: sdk, kit: kit, onEvent: forward, note: note)
+
+        onEvent(.step(.package))
+        try await finish(recompiler.packageForPS5(project, sdk: sdk, kit: kit, onEvent: forward), id)
+        guard let package = PS5Output(project).package else {
+            throw AppError(title: "No package was made", explanation: "There is none in \(PS5Output(project).packages.path).", suggestion: "Try again.")
+        }
+        return package
+    }
+
+    // MARK: The game
+
+    private typealias Note = (AutomaticNote.Kind, String) async throws -> Void
+
+    private func lookForModules(_ project: Project, _ info: ExecutableInfo, sdk: SDKInstallation, note: Note) async throws {
+        let needed = info.imports.filter { !$0.isKernel }.map(\.library)
+        guard needed.isEmpty else {
+            throw AppError(title: "This game needs its DLL files", explanation: "Its program uses code from \(Self.list(needed)). The PS5 version can hold default.xex only for now.", suggestion: "There is no way around this yet. Try another game.")
+        }
+        let others = try await analyzer.otherExecutables(project, sdk: sdk).map(\.path)
+        if !others.isEmpty {
+            try await note(.warning, "The game has more program files: \(Self.list(others)). The PS5 version holds default.xex only, so the game stops if it starts one of them.")
+        }
+        let missing = info.imports.flatMap(\.functions).filter { !$0.exportedBySDK }.count
+        if missing > 0 { try await note(.warning, "ReXGlue lacks \(missing) of the console functions that this game names. See the Compatibility page.") }
+    }
+
+    private func applyKnownFixes(_ project: Project, _ module: GameModule, _ info: ExecutableInfo, sdk: SDKInstallation, note: Note) async throws {
+        for profile in analyzer.matchingProfiles(for: info) {
+            if profile.testedWithSDK.contains(sdk.version), !profile.functions.isEmpty {
+                let applied = try await store.appliedProfiles(module: module.id, for: project.id).contains { $0.name == profile.name }
+                let proposal = try await analyzer.proposal(profile, module: module, project: project)
+                if !applied, !proposal.hints.isEmpty {
+                    try await analyzer.apply(proposal, module: module, project: project)
+                    try await note(.fixed, "Used \(proposal.hints.count) known function hints for this exact game.")
+                }
+            }
+            for hook in profile.hooks ?? [] where hook.testedWithSDK.contains(sdk.version) {
+                if try await analyzer.addHook(hook, to: project) { try await note(.fixed, "Added a known fix for this exact game: \(hook.title). \(hook.reason).") }
+            }
+        }
+    }
+
+    // MARK: Code
+
+    private func generate(_ project: Project, _ module: GameModule, _ info: ExecutableInfo, sdk: SDKInstallation, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
+        var repairs: [String] = []  // told only when they turned out to be right
+        for _ in 0..<Self.mostRounds {
+            let run = try await recompiler.generate(project, sdk: sdk, onEvent: onEvent)
+            if run.outcome == .cancelled { throw CancellationError() }
+            let hints = Dictionary(uniqueKeysWithValues: try await store.hints(module: module.id, for: project.id).map { ($0.address, $0) })
+            guard run.outcome == .succeeded else {
+                let new = Self.missingStarts(try await store.diagnostics(run: run.id, project: project.id), known: Set(hints.keys), info: info)
+                guard !new.isEmpty else { throw try await failure(run, project.id) }
+                try await store.saveHints(new, module: module.id, for: project.id)
+                repairs.append("ReXGlue had missed \(Self.count(new.count, "function")): \(Self.list(new.map(\.address.hexAddress))).")
+                continue
+            }
+            let check = try await FunctionImporter.check(project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory))
+            let wrong = check.empty.filter { hints[$0]?.reason.hasPrefix(Self.ownReason) == true }.sorted()
+            if !wrong.isEmpty {
+                for address in wrong { try await store.removeHint(address, module: module.id, for: project.id) }
+                // The code was made with the wrong hints, so nobody should build it.
+                try? FileManager.default.removeItem(at: project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory))
+                throw AppError(title: "The code calls places that hold no code", explanation: "There is nothing to translate at \(Self.list(wrong.map(\.hexAddress))).", suggestion: "The executable may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
+            }
+            if check.broken.isEmpty {
+                for repair in repairs { try await note(.fixed, repair) }
+                if check.untranslated > 0 { try await note(.warning, "ReXGlue could not translate every instruction in \(Self.count(check.untranslated, "function")). The game stops if it reaches one of them.") }
+                return
+            }
+            let longer = try Self.longerFunctions(check, hints: hints)
+            try await store.saveHints(longer, module: module.id, for: project.id)
+            repairs.append("ReXGlue had ended \(Self.count(longer.count, "function")) too early: \(Self.list(longer.map(\.address.hexAddress))).")
+        }
+        throw AppError(title: "The code could not be repaired", explanation: "ReXGlue still reports new problems after \(Self.mostRounds) rounds.", suggestion: "Check that the game file is complete.")
+    }
+
+    /// Hints for the places that code branches to although ReXGlue knows no function there.
+    static func missingStarts(_ problems: [Diagnostic], known: Set<UInt32>, info: ExecutableInfo) -> [FunctionHint] {
+        var found: [UInt32: FunctionHint] = [:]
+        for problem in problems where problem.severity == .error && problem.category == "UnresolvedCall" {
+            guard let address = problem.address.flatMap(UInt32.init(hexAddress:)), isCode(address, info), !known.contains(address) else { continue }
+            found[address] = FunctionHint(address: address, reason: "\(ownReason): a branch\(problem.callSite.map { " at \($0)" } ?? "") leads to it")
+        }
+        return found.values.sorted { $0.address < $1.address }
+    }
+
+    static func isCode(_ address: UInt32, _ info: ExecutableInfo) -> Bool {
+        address % 4 == 0 && info.sections.contains { $0.executable && address >= $0.address && address - $0.address < $0.size }
+    }
+
+    /// A function that jumps past its end goes on to the start of the next one.
+    static func longerFunctions(_ check: FunctionImporter.CodeCheck, hints: [UInt32: FunctionHint]) throws -> [FunctionHint] {
+        try check.broken.map { function in
+            guard let first = function.missing.first, let last = function.missing.last, first > function.address,
+                  let end = check.starts.first(where: { $0 > last }), end - function.address < 1 << 20,
+                  Int(end - function.address) > hints[function.address]?.size ?? 0 else {
+                throw AppError(title: "A function could not be repaired", explanation: "The code at \(function.address.hexAddress) jumps to \(list(function.missing.map(\.hexAddress))), which is not in the function.", suggestion: "Its size has to be worked out by hand. You can enter it on the Game Analyzer page.")
+            }
+            var hint = hints[function.address] ?? FunctionHint(address: function.address)
+            hint.size = Int(end - function.address)
+            hint.reason = "\(ownReason): it jumps to \(last.hexAddress)"
+            hint.profile = nil
+            return hint
+        }
+    }
+
+    // MARK: Build
+
+    /// A build that stops without an error in the code can have failed because of the build system, so it gets a second chance. What was compiled is kept.
+    private func build(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
+        do {
+            let run = try await recompiler.buildForPS5(project, sdk: sdk, kit: kit, onEvent: onEvent)
+            if run.outcome == .succeeded { return }
+            if run.outcome == .cancelled { throw CancellationError() }
+            if try await store.diagnostics(run: run.id, project: project.id).contains(where: { $0.severity == .error && $0.file != nil }) { throw try await failure(run, project.id) }
+        } catch let error as AppError where error.title == Recompiler.linuxDidNotStart {}
+        try Task.checkCancellation()
+        try await note(.warning, "The build stopped without an error in the code, so it was started once more.")
+        try await finish(recompiler.buildForPS5(project, sdk: sdk, kit: kit, onEvent: onEvent), project.id)
+    }
+
+    // MARK: A crash on the console
+
+    /// Reads the log that a game wrote on the PS5. A game can reach a function through a pointer only, and then ReXGlue finds out when the game runs.
+    /// It returns the hints that were added. The next run builds them in.
+    public func learn(from log: URL, project: Project) async throws -> [FunctionHint] {
+        try analyzer.requireOwnFiles(project)
+        let text: String
+        do { text = String(decoding: try Data(contentsOf: log, options: .mappedIfSafe), as: UTF8.self) } catch {
+            throw AppError.wrap(error, title: "The log could not be read", suggestion: "Choose the file game.log of the game.")
+        }
+        let name = (try Recompiler.manifest(of: project)).flatMap { try? RexManifestReader.read($0).name } ?? project.rexName
+        guard let game = text.firstMatch(of: /XRecomp360, (.+), build \w+/)?.1 else {
+            throw AppError(title: "This is not a game log", explanation: "\(log.lastPathComponent) does not start like a log of a game made with XRecomp360.", suggestion: "Choose the file game.log of the game.")
+        }
+        guard game == name else {
+            throw AppError(title: "The log is from another game", explanation: "It names “\(game)”, and this project is “\(name)”.", suggestion: "Make the project of that game active first.")
+        }
+        guard let module = try await store.releases(for: project.id).first?.modules.first, let info = module.info else {
+            throw AppError(title: "Analyze the game first", explanation: "There is no record of its executable.", suggestion: "Choose Analyze on the Game Analyzer page.")
+        }
+        let known = Set(try await store.hints(module: module.id, for: project.id).map(\.address))
+        let hints = Self.functionsMissing(in: text).filter { !known.contains($0) && Self.isCode($0, info) }
+            .map { FunctionHint(address: $0, reason: "\(Self.ownReason): the game called it on the console") }
+        guard !hints.isEmpty else {
+            throw AppError(title: "The log shows nothing that can be repaired", explanation: "XRecomp360 looks for calls to functions that ReXGlue had missed, and there is no new one in it.", suggestion: "Another cause needs someone to look at the log.")
+        }
+        try await store.saveHints(hints, module: module.id, for: project.id)
+        try await store.addEvent("Learned from \(log.lastPathComponent) that ReXGlue had missed \(Self.count(hints.count, "function"))", level: .info, for: project.id)
+        return hints
+    }
+
+    static func functionsMissing(in log: String) -> [UInt32] {
+        Set(log.matches(of: /Call to invalid or unregistered function at guest address (0x[0-9A-Fa-f]{8})/).compactMap { UInt32(hexAddress: String($0.1)) }).sorted()
+    }
+
+    // MARK: Helpers
+
+    private func finish(_ run: ToolRun, _ id: UUID) async throws {
+        if run.outcome == .cancelled { throw CancellationError() }
+        guard run.outcome == .succeeded else { throw try await failure(run, id) }
+    }
+
+    private func failure(_ run: ToolRun, _ id: UUID) async throws -> AppError {
+        let errors = try await store.diagnostics(run: run.id, project: id).filter { $0.severity == .error }
+        let text = errors.prefix(3).map { ($0.location.map { "\($0): " } ?? "") + $0.message }.joined(separator: "\n") + (errors.count > 3 ? "\nand \(errors.count - 3) more." : "")
+        return AppError(title: "“\(run.kind.title)” failed", explanation: text.isEmpty ? run.summary ?? "The tool gave no reason." : text, suggestion: "XRecomp360 knows no repair for this. The log file has the whole output.")
+    }
+
+    static func list(_ names: [String]) -> String { names.prefix(4).joined(separator: ", ") + (names.count > 4 ? " and \(names.count - 4) more" : "") }
+    static func count(_ number: Int, _ word: String) -> String { "\(number) \(word)\(number == 1 ? "" : "s")" }
+}

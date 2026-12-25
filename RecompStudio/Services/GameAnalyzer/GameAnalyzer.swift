@@ -229,11 +229,7 @@ public actor GameAnalyzer {
             }
         }
 
-        let file = project.rexFolder.appending(path: "src/\(manifest.lastPathComponent.replacingOccurrences(of: "_manifest.toml", with: ""))_hooks.cpp")
-        let lists = (try? String(contentsOf: project.rexFolder.appending(path: "CMakeLists.txt"), encoding: .utf8)) ?? ""
-        guard FileManager.default.fileExists(atPath: file.path), lists.contains("src/\(file.lastPathComponent)") else {
-            throw AppError(title: "The hook file was not found", explanation: "CMakeLists.txt does not build \(file.path).", suggestion: "Create the project files again, or add the file to HOST_SOURCES in CMakeLists.txt.")
-        }
+        let file = try hookFile(project, manifest: manifest)
         if let hint { try await store.saveHints([hint], module: module.id, for: project.id) }
         var text = try String(contentsOf: file, encoding: .utf8)
         let include = "#include <\(template.header)>"
@@ -249,7 +245,36 @@ public actor GameAnalyzer {
         return file
     }
 
+    private func hookFile(_ project: Project, manifest: URL) throws -> URL {
+        let file = project.rexFolder.appending(path: "src/\(manifest.lastPathComponent.replacingOccurrences(of: "_manifest.toml", with: ""))_hooks.cpp")
+        let lists = (try? String(contentsOf: project.rexFolder.appending(path: "CMakeLists.txt"), encoding: .utf8)) ?? ""
+        guard FileManager.default.fileExists(atPath: file.path), lists.contains("src/\(file.lastPathComponent)") else {
+            throw AppError(title: "The hook file was not found", explanation: "CMakeLists.txt does not build \(file.path).", suggestion: "Create the project files again, or add the file to HOST_SOURCES in CMakeLists.txt.")
+        }
+        return file
+    }
+
     // MARK: Profiles
+
+    /// Adds code that comes with the app to the project's hook file. It returns false when the project hooks one of these functions already, and then changes nothing.
+    func addHook(_ hook: GameProfile.Hook, to project: Project, from folder: URL = AppData.folder.appending(path: "profiles")) throws -> Bool {
+        try requireOwnFiles(project)
+        let scanner = HookScanner(sources: project.rexFolder.appending(path: "src", directoryHint: .isDirectory))
+        guard hook.functions.allSatisfy({ scanner.hooks[$0] == nil }) else { return false }
+        guard let manifest = try Recompiler.manifest(of: project), hook.file.wholeMatch(of: /[A-Za-z0-9_-]+\.cpp/) != nil else {
+            throw AppError(title: "A fix could not be added", explanation: "“\(hook.title)” has no usable file, or the project has no manifest.", suggestion: "Create the project files again.")
+        }
+        let file = try hookFile(project, manifest: manifest)
+        do {
+            let code = try String(contentsOf: folder.appending(path: hook.file), encoding: .utf8)
+            let text = try String(contentsOf: file, encoding: .utf8)
+            try (text.trimmingCharacters(in: .newlines) + "\n\n" + code.trimmingCharacters(in: .newlines) + "\n").write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            throw AppError.wrap(error, title: "A fix could not be added", suggestion: "Check that \(file.path) can be changed.")
+        }
+        logger.info("Analyzer", "Added “\(hook.title)” to \(file.path).")
+        return true
+    }
 
     /// The profiles that come with the app and match this executable exactly.
     public nonisolated func matchingProfiles(for info: ExecutableInfo) -> [GameProfile] {

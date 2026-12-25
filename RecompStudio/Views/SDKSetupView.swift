@@ -19,7 +19,7 @@ struct SDKSetupView: View {
                 .padding(20)
             } else {
                 Form {
-                    if HostArchitecture.current == .appleSilicon { package }
+                    package
                     if !recompiler.foundSDKs.isEmpty { found }
                     folder
                     source

@@ -91,7 +91,7 @@ void Notify([[maybe_unused]] const char* text) {
     uint8_t unknown[45];
     char message[3075];
   } request;
-  std::snprintf(request.message, sizeof request.message, "RecompForge %s: %s", GAME_NAME, text);
+  std::snprintf(request.message, sizeof request.message, "XRecomp360 %s: %s", GAME_NAME, text);
   sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
 #endif
 }

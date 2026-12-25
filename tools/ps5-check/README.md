@@ -1,5 +1,7 @@
 # PS5 toolchain check on a Mac
 
+**To make packages, use Set Up on the PS5 Builder page instead** ([docs/ps5-setup.md](../../docs/ps5-setup.md)). This page is the older way by hand, for development.
+
 Runs an x86-64 Ubuntu in a small virtual machine and checks the PS5 compiler and C++ library there. This check links and signs nothing for a console. The app's PS5 Builder page uses the same folder to build. Results: `docs/phase-4-results.md`.
 
 Everything lives in one folder, `ThirdParty/ps5-check`. Put these there first, and compare each with its published checksum:
@@ -37,4 +39,4 @@ After the steps above, a PS5 build also needs:
 1. The graphics driver: PS5_Mesa, Meson and the packages in `docs/dependencies.md`, then `recompstudio-ps5-runtime/graphics/build-on-mac.sh`. The README there names the folders.
 2. The package tools in `ThirdParty/pkg-tools`, next to `ps5-check`: `ultrapack/PS5 UltraPack.app` and `packwright/Packwright.app`.
 
-The page lists each part as present or missing. Setting them up is still work by hand.
+The page lists each part as present or missing.

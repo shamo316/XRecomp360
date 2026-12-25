@@ -19,10 +19,14 @@ public struct PS5Output: Sendable, Equatable {
     /// The app as a folder: the program, the console's files about it, and the game.
     public var app: URL { root.appending(path: appID, directoryHint: .isDirectory) }
     public var game: URL { app.appending(path: "game", directoryHint: .isDirectory) }
+    var unfinishedGame: URL { app.appending(path: ".game-unfinished", directoryHint: .isDirectory) }
     public var program: URL { app.appending(path: "eboot.bin") }
     public var packages: URL { root.appending(path: "pkg", directoryHint: .isDirectory) }
     /// The icon the person chose, already in the console's size.
     public var icon: URL { root.appending(path: "icon0.png") }
+
+    /// An estimate of the free space the console needs to install a package. The author of another packaging tool measured it, XRecomp360 has not checked it.
+    public static func spaceToInstall(_ package: Int64) -> Int64 { package + package / 5 + 2_000_000_000 }
 
     public var hasGame: Bool { Self.executable(in: game) != nil }
     public var hasProgram: Bool { FileManager.default.fileExists(atPath: program.path) }
@@ -69,9 +73,38 @@ public struct PS5Kit: Sendable {
         finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path]) { $1 }
     }
 
+    /// All scripts are there. It says nothing about the tools in Linux.
+    public var isComplete: Bool { (try? requireAll()) != nil }
+
+    func requireAll() throws { try require([buildScript, packageScript, startScript, toolchain.appending(path: "vm.sh")]) }
+
+    /// The folders in a copy of XRecomp360's own source folder that holds `start`, such as the one the app was built in.
+    public static func near(_ start: URL) -> PS5Kit? {
+        var folder = start.standardizedFileURL
+        while folder.path != "/" {
+            folder.deleteLastPathComponent()
+            let kit = PS5Kit(backend: folder.appending(path: "recompstudio-ps5-runtime", directoryHint: .isDirectory), toolchain: folder.appending(path: "ThirdParty/ps5-check", directoryHint: .isDirectory))
+            if kit.isComplete { return kit }
+        }
+        return nil
+    }
+
     func require(_ files: [URL]) throws {
         guard let missing = files.first(where: { !FileManager.default.isExecutableFile(atPath: $0.path) }) else { return }
         throw AppError(title: "A part of the PS5 build tools is missing", explanation: "There is no program at \(missing.path).", suggestion: "See the list of build tools on the PS5 Builder page.")
+    }
+
+    /// All builds share one Linux system and its folders, so two at once would spoil each other. This also sees builds that XRecomp360 did not start.
+    var isUsedByAnotherBuild: Bool {
+        get async {
+            // The scripts of the PS5 runtime put their input into a folder that ends in their process number, and remove it at the end.
+            let folders = (try? FileManager.default.contentsOfDirectory(atPath: toolchain.appending(path: "shared").path)) ?? []
+            if folders.contains(where: { $0.firstMatch(of: /-(\d+)$/).flatMap { pid_t($0.1) }.map { kill($0, 0) == 0 } == true }) { return true }
+            guard await isLinuxRunning else { return false }
+            // The brackets keep the search from finding itself.
+            let inside = ToolCommand(toolchain.appending(path: "vm.sh"), ["pgrep", "-f", "[/]root/(ps5|radv)"], folder: toolchain, environment: ToolFinder().environment)
+            return (try? await ProcessRunner.capture(inside))?.stdout.contains(where: \.isNumber) == true
+        }
     }
 
     var isLinuxRunning: Bool {
@@ -108,6 +141,8 @@ public struct PS5OutputParser: OutputParser {
 /// The three steps from a recompiled project to a `.pkg`. Everything is written below `ps5` in the ReXGlue project. The game source is only read.
 /// The result holds the game of the person who made it, and only a console that was opened for homebrew accepts it.
 extension Recompiler {
+    static let linuxDidNotStart = "The Linux build system did not start"
+
     /// Puts a copy of the game's files into the app folder.
     @discardableResult
     public func unpackForPS5(_ project: Project, sdk: SDKInstallation, onEvent: @escaping Handler) async throws -> ToolRun {
@@ -121,13 +156,10 @@ extension Recompiler {
             try PathValidator.checkSeparate(output.root, role: "PS5 folder", from: source.url)
             try createFolder(output.app)
             try Self.requireSpace(Self.size(source.url) + (1 << 30), at: output.app)
-            let partial = output.app.appending(path: ".game-unfinished", directoryHint: .isDirectory)
+            let partial = output.unfinishedGame
             try? files.removeItem(at: partial)
             defer { try? files.removeItem(at: partial) }
-            let command = source.kind == .folder
-                // -c shares the data with the original where the disk can do that, so the copy takes no room.
-                ? ToolCommand(URL(filePath: "/bin/cp"), ["-cR", source.url.path, partial.path], folder: output.app, environment: tools().environment)
-                : ToolCommand(sdk.tool, ["vfs", "dump", source.url.path, partial.path], folder: output.app, environment: tools().environment)
+            let command = unpackCommand(source, sdk: sdk, output: output)
             return try await run(.ps5Files, command, project: project, sdk: sdk, parser: PS5OutputParser("Reading \(source.url.lastPathComponent)"), onEvent: onEvent) { _, _, note in
                 guard PS5Output.executable(in: partial) != nil else {
                     throw AppError(title: "The game has no default.xex", explanation: "There is none at the top of \(source.url.path).", suggestion: "The PS5 program starts default.xex. Choose the folder or image that holds it.")
@@ -144,6 +176,22 @@ extension Recompiler {
                 }
             }
         }
+    }
+
+    private func unpackCommand(_ source: GameSource, sdk: SDKInstallation, output: PS5Output) -> ToolCommand {
+        source.kind == .folder
+            // -c shares the data with the original where the disk can do that, so the copy takes no room.
+            ? ToolCommand(URL(filePath: "/bin/cp"), ["-cR", source.url.path, output.unfinishedGame.path], folder: output.app, environment: tools().environment)
+            : ToolCommand(sdk.tool, ["vfs", "dump", source.url.path, output.unfinishedGame.path], folder: output.app, environment: tools().environment)
+    }
+
+    /// True when the app folder holds the files of the game that the project uses now. A folder can change inside without a trace, so its copy is always made again.
+    func hasUnpackedGame(_ project: Project, sdk: SDKInstallation) async throws -> Bool {
+        let output = PS5Output(project)
+        guard output.hasGame, let source = project.gameSource, source.kind != .folder,
+              let last = try await store.runs(for: project.id, limit: 1_000).first(where: { $0.kind == .ps5Files && $0.outcome == .succeeded }),
+              let changed = try? source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+        return last.command == unpackCommand(source, sdk: sdk, output: output).display && changed < last.startedAt
     }
 
     /// Compiles the generated code with the PS5 version of ReXGlue. The Linux build system is started for it and stopped again when it was not running.
@@ -166,9 +214,21 @@ extension Recompiler {
             }
             try createFolder(output.root)
             let environment = kit.environment(tools())
+            var waited = 0
+            while await kit.isUsedByAnotherBuild {
+                try Task.checkCancellation()
+                if waited == 0 { onEvent(.line(OutputLine(.app, "Another build uses the Linux build system. This one starts when it has ended."))) }
+                onEvent(.activity(RunActivity("Waiting for another PS5 build to end")))
+                waited += 1
+                try await Task.sleep(for: .seconds(10))
+            }
             let wasRunning = await kit.isLinuxRunning
             func stopLinux() async {
                 guard !wasRunning else { return }
+                if await Task(operation: { await kit.isUsedByAnotherBuild }).value {
+                    onEvent(.line(OutputLine(.app, "Another build has started, so the Linux build system stays on.")))
+                    return
+                }
                 let command = ToolCommand(kit.startScript, ["stop"], folder: kit.toolchain, environment: environment)
                 // A cancelled task would not start it, so it runs in a task of its own.
                 _ = await Task { try? await ProcessRunner.capture(command) }.value
@@ -179,7 +239,7 @@ extension Recompiler {
                     let start = try await ProcessRunner.capture(ToolCommand(kit.startScript, [], folder: kit.toolchain, environment: environment))
                     try Task.checkCancellation()
                     guard start.result.succeeded else {
-                        throw AppError(title: "The Linux build system did not start", explanation: String((start.stdout + "\n" + start.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
+                        throw AppError(title: Self.linuxDidNotStart, explanation: String((start.stdout + "\n" + start.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
                     }
                 }
                 let command = ToolCommand(kit.buildScript, [project.rexFolder.path, name, output.appID, output.title], folder: output.root, environment: environment)
@@ -220,7 +280,7 @@ extension Recompiler {
     }
 
     /// The PS5 program holds one executable. A game that loads more of its code from DLL modules would stop there.
-    private func requireOneExecutable(_ project: Project) async throws {
+    func requireOneExecutable(_ project: Project) async throws {
         guard project.entrypointPath?.lowercased() == "default.xex" else {
             throw AppError(title: "The PS5 version starts default.xex", explanation: "The executable of this project is \(project.entrypointPath ?? "not chosen").", suggestion: "Choose the folder, package or image with default.xex at its top on the Dashboard.")
         }
@@ -230,7 +290,7 @@ extension Recompiler {
         }
     }
 
-    private static func requireSpace(_ bytes: Int64, at folder: URL) throws {
+    static func requireSpace(_ bytes: Int64, at folder: URL) throws {
         guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < bytes else { return }
         throw AppError(title: "There is not enough free space", explanation: "This step needs up to \(bytes.formatted(.byteCount(style: .file))), and \(free.formatted(.byteCount(style: .file))) are free.", suggestion: "Free some space, or move the project to another disk.")
     }
