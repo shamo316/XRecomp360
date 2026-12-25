@@ -60,6 +60,9 @@ void SayPictures() {
   for (size_t i = 0; i < counts.times.size(); ++i) all += n[i] = counts.times[i].exchange(0);
   Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
       n[2], n[3], n[4], n[5], counts.longest_us.exchange(0) / 1e3, counts.held_back.exchange(0), counts.waited_us.exchange(0) / 1e6);
+  const unsigned draws = counts.draws.exchange(0);
+  Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture", counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6,
+      all ? draws / all : 0);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
   Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them", made, counts.longest_shader_us.exchange(0) / 1e3, made_us / 1e3,
       counts.waited_for_shaders_us.exchange(0) / 1e3);

@@ -691,15 +691,16 @@
    pkg_check_modules(WAYLAND REQUIRED wayland-client)
 --- a/src/gpu/xenos/command_processor.cpp
 +++ b/src/gpu/xenos/command_processor.cpp
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,8 @@
  #include <rex/logging/log_category.h>
  #include <rex/chrono.h>
  #include "gpu/xenos/command_processor.h"
++#include "gpu/xenos/host/picture_counts.h"
 +#include "gpu/xenos/host/picture_limit.h"
  #include "gpu/xenos/xenos_graphics_driver_base.h"
  #include "gpu/xenos/physical_memory.h"
  #include "gpu/xenos/xenos_counters.h"
-@@ -49,6 +50,9 @@ using namespace rex::xenos;
+@@ -49,6 +51,9 @@ using namespace rex::xenos;
  namespace {
  
  ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
@@ -709,7 +710,23 @@
    if (value == "fast") {
      return ReadbackResolveMode::kFast;
    }
-@@ -440,6 +444,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
+@@ -339,6 +344,7 @@ void CommandProcessor::WorkerThreadMain() {
+       const u64 idle_start = rex::Clock::GetHostTickCount();
+ #endif
+       PrepareForWait();
++      const auto wait_from = std::chrono::steady_clock::now();
+       do {
+         const int wait_time_ms = 5;
+         rex::platform::Wait(write_ptr_index_event_.get(), true,
+@@ -346,6 +352,7 @@ void CommandProcessor::WorkerThreadMain() {
+         write_ptr_index = write_ptr_index_.load();
+       } while (worker_running_ && !HasPendingFns() &&
+                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
++      gpu::vulkan::picture_counts.had_no_work_us += gpu::vulkan::MicrosecondsSince(wait_from);
+       ReturnFromWait();
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+       REX_PERF_ADD("cp_idle_us", HostMicrosecondsSince(idle_start));
+@@ -440,6 +447,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
      if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
        u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
        u32 mem_addr = scratch_addr + (scratch_reg * 4);
@@ -717,7 +734,7 @@
        StoreReleaseHost(physical_memory_, mem_addr, value);
      }
    } else {
-@@ -715,6 +720,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
+@@ -715,6 +723,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
    } while (reader.GetReadCount());
    primary_reader_ = nullptr;
  
@@ -725,7 +742,7 @@
    OnPrimaryBufferEnd();
  
    return write_index;
-@@ -997,6 +1003,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
+@@ -997,6 +1006,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
    REX_PROFILE_SCOPE("gpu");
  
    u32 cpu_mask = reader->ReadAndSwap<u32>();
@@ -733,7 +750,7 @@
    for (int n = 0; n < 6; n++) {
      if (cpu_mask & (1 << n)) {
        if (graphics_system_) {
-@@ -1034,7 +1041,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
+@@ -1034,7 +1044,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
    u32 frontbuffer_height = reader->ReadAndSwap<u32>();
    reader->AdvanceRead((count - 4) * sizeof(u32));
  
@@ -743,7 +760,7 @@
    if (graphics_system_) {
      graphics_system_->NotifySwap();
    }
-@@ -1126,6 +1135,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1126,6 +1138,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
      if (!matched) {
        // The guest may wait for ring space before it writes what this packet waits on. A wait in an
        // indirect buffer publishes only up to the primary packet that started the buffer.
@@ -753,7 +770,7 @@
        if (attempts == 0 && primary_reader_ != nullptr) {
          PublishReadPointer(reader == primary_reader_
                                 ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
-@@ -1178,6 +1190,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
+@@ -1178,6 +1193,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
    auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
    mem_addr &= ~0x3;
    reg_val = GPUSwap(reg_val, endianness);
@@ -761,7 +778,7 @@
    StoreRelease(physical_memory_, mem_addr, reg_val);
  
    return true;
-@@ -1186,6 +1199,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
+@@ -1186,6 +1202,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
  bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
                                                      [[maybe_unused]] u32 packet, u32 count) {
    u32 write_addr = reader->ReadAndSwap<u32>();
@@ -769,7 +786,7 @@
    for (u32 i = 0; i < count - 1; i++) {
      u32 write_data = reader->ReadAndSwap<u32>();
  
-@@ -1253,6 +1267,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
+@@ -1253,6 +1270,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
        auto endianness = static_cast<xenos::Endian>(write_reg_addr & 0x3);
        write_reg_addr &= ~0x3;
        write_data = GPUSwap(write_data, endianness);
@@ -777,7 +794,7 @@
        StoreRelease(physical_memory_, write_reg_addr, write_data);
      } else {
        WriteRegister(write_reg_addr, write_data);
-@@ -1290,6 +1305,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
+@@ -1290,6 +1308,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
    auto endianness = static_cast<xenos::Endian>(address & 0x3);
    address &= ~0x3;
    data_value = GPUSwap(data_value, endianness);
@@ -785,7 +802,7 @@
    StoreRelease(physical_memory_, address, data_value);
    return true;
  }
-@@ -1312,6 +1328,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
+@@ -1312,6 +1331,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
        1,                                         // max z
    };
    REX_ASSERT(endianness == xenos::Endian::k8in16);
@@ -793,7 +810,7 @@
    u8* extents_destination = GetPhysicalForWrite(physical_memory_, address, sizeof(extents));
    if (!extents_destination) {
      return true;
-@@ -1337,6 +1354,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+@@ -1337,6 +1357,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
    u32 initiator = reader->ReadAndSwap<u32>();
    WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
  
@@ -827,7 +844,7 @@
    bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);
 --- /dev/null
 +++ b/src/gpu/xenos/host/picture_counts.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,83 @@
 +/**
 + * @file        gpu/xenos/host/picture_counts.h
 + *
@@ -839,6 +856,7 @@
 +#include <array>
 +#include <atomic>
 +#include <chrono>
++#include <ctime>
 +
 +#include <rex/types.h>
 +
@@ -857,6 +875,9 @@
 +  std::atomic<u32> longest_us = 0;
 +  std::atomic<u32> held_back = 0; /**< Not shown, because a pipeline was still being made. */
 +  std::atomic<u32> waited_us = 0; /**< Time that the thread waited for the graphics processor. */
++  std::atomic<u32> had_no_work_us = 0; /**< Time that the thread waited for work from the title. */
++  std::atomic<u32> computed_us = 0; /**< Processor time of the thread. */
++  std::atomic<u32> draws = 0;
 +  std::atomic<u32> waited_for_shaders_us = 0;
 +  std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
 +  std::atomic<u32> longest_shader_us = 0;
@@ -872,7 +893,7 @@
 +    }
 +  }
 +
-+  /** Call once per finished picture. */
++  /** Call once per finished picture, on the graphics thread. */
 +  void Finished() {
 +    constexpr std::array<u32, 5> kLimits = {20000, 28000, 38000, 55000, 100000};
 +    const auto now = std::chrono::steady_clock::now();
@@ -889,9 +910,18 @@
 +      }
 +    }
 +    last_ = now;
++    timespec used{};
++    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) == 0) {
++      const u64 used_us = u64(used.tv_sec) * 1000000 + u64(used.tv_nsec) / 1000;
++      if (last_used_us_ != 0 && used_us > last_used_us_) {
++        computed_us += static_cast<u32>(used_us - last_used_us_);
++      }
++      last_used_us_ = used_us;
++    }
 +  }
 +
 + private:
++  u64 last_used_us_ = 0;
 +  std::chrono::steady_clock::time_point last_{};
 +};
 +
@@ -1732,7 +1762,15 @@
      EndSubmission(true);
      return;
    }
-@@ -3663,14 +3654,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3420,6 +3411,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
+                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+   REX_PROFILE_SCOPE("gpu");
++  ++gpu::vulkan::picture_counts.draws;
+ 
+   const xenos::RegisterFile& regs = *register_file_;
+   (void)index_buffer_info;
+@@ -3663,14 +3655,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
    if (pipeline_is_placeholder) {
@@ -1762,7 +1800,7 @@
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
      current_guest_graphics_pipeline_ = pipeline;
      current_external_graphics_pipeline_ = VK_NULL_HANDLE;
-@@ -3917,8 +3916,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3917,8 +3917,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      }
      if (memexport_total_size) {
        if (GetXenosSettings().readback_memexport_fast.Get()) {
@@ -1773,7 +1811,7 @@
          IssueDrawMemexportReadbackFullPath(memexport_total_size);
        }
      }
-@@ -4008,126 +4008,117 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
+@@ -4008,126 +4009,117 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
    return true;
  }
  
@@ -1986,7 +2024,7 @@
  }
  
  bool VulkanCommandProcessor::IssueCopy() {
-@@ -4148,11 +4139,77 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4148,11 +4140,77 @@ bool VulkanCommandProcessor::IssueCopy() {
    return IssueCopyReadbackResolvePath();
  }
  
@@ -2068,7 +2106,7 @@
    u32 written_address, written_length;
    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                       written_address, written_length)) {
-@@ -4167,6 +4224,24 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4167,6 +4225,24 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      return true;
    }
  
@@ -2093,7 +2131,7 @@
    ReadbackResolveMode readback_mode =
        GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
    if (readback_mode == ReadbackResolveMode::kDisabled) {
-@@ -4399,7 +4474,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4399,7 +4475,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
  
    bool use_delayed_sync =
@@ -2103,7 +2141,7 @@
    u32 read_index = write_index;
    if (use_delayed_sync) {
      read_index = 1 - write_index;
-@@ -4431,6 +4507,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4431,6 +4508,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
      if (destination) {
        std::memcpy(destination, readback.mapped_data[read_index], written_length);
@@ -2111,7 +2149,7 @@
      }
    }
  
-@@ -4734,6 +4811,7 @@ u64 VulkanCommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
+@@ -4734,6 +4812,7 @@ u64 VulkanCommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
  }
  
  void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u64 samples) {
@@ -2119,7 +2157,7 @@
    auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
        physical_memory_, sample_count_address, sizeof(xenos::DepthSampleCounts));
    if (!sample_counts) {
-@@ -4791,9 +4869,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4791,9 +4870,14 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
        while (fences_awaited < fences_to_await) {
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -2134,7 +2172,7 @@
          if (wait_result != VK_SUCCESS) {
            REXGPU_ERROR("Failed to await submission completion Vulkan fences");
            if (wait_result == VK_ERROR_DEVICE_LOST) {
-@@ -4989,6 +5072,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4989,6 +5073,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    if (is_opening_frame) {
      frame_open_ = true;
      frame_used_async_placeholder_pipeline_ = false;
@@ -2143,7 +2181,7 @@
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -5042,7 +5127,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5042,7 +5128,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
      }
  
      EvictOldReadbackBuffers(readback_buffers_);
@@ -2151,7 +2189,7 @@
  
      primitive_processor_->BeginFrame();
  
-@@ -5052,6 +5136,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5052,6 +5137,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -2170,7 +2208,7 @@
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("gpu");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -5130,6 +5226,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5130,6 +5227,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
  
      EndRenderPass();
  
