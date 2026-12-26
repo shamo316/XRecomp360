@@ -86,6 +86,38 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("support/SDKs").path) == ["0.16.0-aaaaaaaa"])
     }
 
+    /// A new version of the app can carry another package of the same ReXGlue version.
+    @Test func replacesAnOlderPackageOfTheSameVersion() async throws {
+        func package(_ name: String, note: String) async throws -> SDKCatalog.Release {
+            try fakeSDK("\(name)/mac-arm64")
+            try sandbox.file("\(name)/mac-arm64/note", note)
+            let zip = sandbox.url("\(name).zip")
+            let result = try await ProcessRunner.run(ToolCommand(URL(filePath: "/usr/bin/ditto"), ["-c", "-k", "--keepParent", sandbox.url("\(name)/mac-arm64").path, zip.path], folder: sandbox.root, environment: [:])) { _ in }
+            #expect(result.succeeded)
+            return release(zip, sha256: try #require(try await FileFingerprinter.fingerprint(zip).sha256))
+        }
+        let manager = manager()
+        let old = try await package("first", note: "old"), new = try await package("second", note: "new")
+        let first = try await manager.installPackage(old) { _ in }
+        let note = first.folder.appending(path: "note")
+        #expect(try String(contentsOf: note, encoding: .utf8) == "old")
+
+        // A damaged package leaves the old one in place.
+        let damaged = release(sandbox.url("second.zip"), sha256: String(repeating: "0", count: 64))
+        await #expect(throws: AppError.self) { try await manager.installPackage(damaged) { _ in } }
+        #expect(try String(contentsOf: note, encoding: .utf8) == "old")
+
+        let second = try await manager.installPackage(new) { _ in }
+        #expect(second.folder == first.folder && second.packageSHA256 == new.packageSHA256)
+        #expect(try String(contentsOf: note, encoding: .utf8) == "new")
+        #expect(try await manager.installed() == [second])
+
+        // The same package is not unpacked again.
+        try Data("kept".utf8).write(to: note)
+        try await manager.installPackage(new) { _ in }
+        #expect(try String(contentsOf: note, encoding: .utf8) == "kept")
+    }
+
     /// The package that the app carries, when it is in ThirdParty.
     @Test(.enabled(if: FileManager.default.fileExists(atPath: LiveSDK.package.path))) func unpacksTheSDKOfTheAppOnce() async throws {
         let manager = SDKManager(libraryURL: sandbox.url("support/library.sqlite"), sdkFolder: sandbox.url("support/SDKs"), packages: LiveSDK.package.deletingLastPathComponent(),
@@ -97,6 +129,14 @@ import Testing
         #expect(first == second && first.version == SDKCatalog.current.version && first.commit == SDKCatalog.current.commit && first.kind == .prebuilt)
         #expect(try await manager.installed().count == 2)
         #expect(try await manager.current { _ in Issue.record("It is there already") } == first)
+
+        // As after an update of the app that carries another package.
+        let library = try LibraryDatabase(url: sandbox.url("support/library.sqlite"))
+        try library.put(SDKInstallation(folder: first.folder, version: first.version, commit: first.commit, kind: .prebuilt, packageSHA256: String(repeating: "0", count: 64)))
+        try Data().write(to: first.folder.appending(path: "old-file"))
+        let updated = try await manager.current { _ in }
+        #expect(updated.folder == first.folder && updated.packageSHA256 == SDKCatalog.current.packageSHA256)
+        #expect(!FileManager.default.fileExists(atPath: first.folder.appending(path: "old-file").path))
     }
 
     @Test func saysWhenTheAppHoldsNoSDK() async throws {

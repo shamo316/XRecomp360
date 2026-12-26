@@ -75,7 +75,7 @@ public actor SDKManager {
     /// The SDK that this version of the app was made for, which the PS5 version needs. Sets it up from the app when it is not there.
     public func current(onEvent: @escaping Handler) async throws -> SDKInstallation {
         let release = SDKCatalog.current
-        if let sdk = try installed().first(where: { $0.satisfies(version: release.version, commit: release.commit) }) { return sdk }
+        if let sdk = try installed().first(where: { $0.satisfies(version: release.version, commit: release.commit) }), !isOutdated(sdk, release) { return sdk }
         let task = settingUp ?? Task { try await installPackage(release, onEvent: onEvent) }
         settingUp = task
         defer { settingUp = nil }
@@ -86,6 +86,16 @@ public actor SDKManager {
     public func remove(_ id: UUID) throws {
         try library().removeSDK(id)
         logger.info("SDK", "Removed a ReXGlue SDK from the list. Its files were not changed.")
+    }
+
+    /// Whether the app unpacked this SDK from another package of the same version, and carries the package of this release.
+    private func isOutdated(_ sdk: SDKInstallation, _ release: SDKCatalog.Release) -> Bool {
+        sdk.kind == .prebuilt && sdk.packageSHA256 != release.packageSHA256 && sdk.folder.lastPathComponent == release.folderName
+            && package(of: release) != nil
+    }
+
+    private func package(of release: SDKCatalog.Release) -> URL? {
+        packages.map { $0.appending(path: release.packageName) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
     // MARK: Using an SDK that is already there
@@ -153,19 +163,21 @@ public actor SDKManager {
 
     // MARK: Prebuilt package
 
-    /// Checks the SHA-256 of the package in the app, unpacks it and adds it to the list.
+    /// Checks the SHA-256 of the package in the app, unpacks it and adds it to the list. It takes the place of an older package of the same version.
     public func installPackage(_ release: SDKCatalog.Release = SDKCatalog.current, onEvent: @escaping Handler) async throws -> SDKInstallation {
         let destination = sdkFolder.appending(path: release.folderName, directoryHint: .isDirectory)
-        if Self.looksLikeSDK(destination) {
+        let isThere = Self.looksLikeSDK(destination)
+        let known = try library().sdks().first { PathValidator.canonicalPath($0.folder) == PathValidator.canonicalPath(destination) }
+        if isThere, package(of: release) == nil || known?.packageSHA256 == release.packageSHA256 {
             onEvent(.step("Checking the SDK that is already there"))
-            return try await register(destination, kind: .prebuilt, commit: release.commit, checksum: release.packageSHA256)
+            return try await register(destination, kind: .prebuilt, commit: release.commit, checksum: known?.packageSHA256)
         }
-        try requireFree(destination)
+        if !isThere { try requireFree(destination) }
         let work = try workFolder()
         defer { try? FileManager.default.removeItem(at: work) }
 
         onEvent(.step("Checking the SHA-256"))
-        guard let package = packages?.appending(path: release.packageName), FileManager.default.fileExists(atPath: package.path) else {
+        guard let package = package(of: release) else {
             throw AppError(title: "ReXGlue is not in this copy of the app", explanation: "\(release.packageName) is missing.", suggestion: "Install XRecomp360 again from its .dmg.")
         }
         let checksum = try await FileFingerprinter.fingerprint(package).sha256
@@ -190,7 +202,12 @@ public actor SDKManager {
         onEvent(.step("Starting ReXGlue once"))
         _ = try await readVersion(root)
         try Task.checkCancellation()
-        try FileManager.default.moveItem(at: root, to: destination)
+        if isThere {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: root)
+            logger.info("SDK", "Replaced an older package of ReXGlue \(release.version).")
+        } else {
+            try FileManager.default.moveItem(at: root, to: destination)
+        }
         return try await register(destination, kind: .prebuilt, commit: release.commit, checksum: release.packageSHA256)
     }
 
