@@ -1,0 +1,109 @@
+diff -u -r a/src/kernel/xboxkrnl/xboxkrnl_io.cpp b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
+--- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 21:07:48
++++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 22:31:28
+@@ -867,18 +867,61 @@
+  * @param out_struct Receives the guest address of the device structure.
+  * @return X_STATUS_SUCCESS.
+  */
+-u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
+-                         [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
+-                         MappedU32 out_struct) {
+-  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x24);
++/** The device type of an STFS volume, which a title passes from its own copy of the STFS driver. */
++constexpr u32 kSTFSDeviceType = 0x3D;
+ 
+-  auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
+-  memset(out, 0, 0x24);
++/**
++ * Creates a device object with its extension. The title's own STFS driver creates its cache drive
++ * here and not with StfsCreateDevice, so a named STFS device gets a memory mount at its name. The
++ * files of the drive are then opened there, and the driver of the title is never called for them.
++ *
++ * @param driver_object The driver object of the title.
++ * @param extension_size The size of the device extension in bytes.
++ * @param device_name The name of the device, or null.
++ * @param device_type The device type.
++ * @param characteristics The characteristics of the device.
++ * @param out_struct Receives the guest address of the device object.
++ * \return The status. A name that is mounted already keeps its mount and its files.
++ */
++u32 IoCreateDevice_entry([[maybe_unused]] u32 driver_object, u32 extension_size,
++                         GuestPtrT<X_ANSI_STRING> device_name, u32 device_type,
++                         [[maybe_unused]] u32 characteristics, MappedU32 out_struct) {
++  constexpr u32 kDeviceSize = 0x40;
++  constexpr u32 kMinimumExtensionSize = 0x1000;
++  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+ 
+-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
+-  memory::store<be_u32>(out + 0x18, out_guest2);
++  if (device_name && device_type == kSTFSDeviceType) {
++    const std::string name = rex::string::utf8_canonicalize_guest_path(
++        kernel::TranslateAnsiPath(memory, device_name));
++    if (!name.empty()) {
++      auto mounted = kernel::GetCurrentState().GetFileSystem()->Mount(
++          {name,
++           filesystem::ProviderType::kMemory,
++           {},
++           filesystem::MountFlags::kWritable | filesystem::MountFlags::kSTFS,
++           {},
++           {},
++           {},
++           {}});
++      if (!mounted &&
++          filesystem::CodeOf(mounted.error()) != filesystem::FileSystemError::kMountExists) {
++        return ToXStatus(mounted.error());
++      }
++    }
++  }
+ 
+-  *out_struct = out_guest;
++  const u32 extension_bytes = std::max(extension_size, kMinimumExtensionSize);
++  const u32 device = memory->SystemHeapAlloc(kDeviceSize);
++  const u32 extension = memory->SystemHeapAlloc(extension_bytes);
++  if (!device || !extension) {
++    return X_STATUS_NO_MEMORY;
++  }
++  auto* out = memory->TranslateVirtual<u8*>(device);
++  std::memset(out, 0, kDeviceSize);
++  std::memset(memory->TranslateVirtual<u8*>(extension), 0, extension_bytes);
++  memory::store<be_u32>(out + 0x18, extension);
++
++  *out_struct = device;
+   return X_STATUS_SUCCESS;
+ }
+ 
+diff -u -r a/tests/unit/kernel/files_test.cpp b/tests/unit/kernel/files_test.cpp
+--- a/tests/unit/kernel/files_test.cpp	2026-12-25 21:07:49
++++ b/tests/unit/kernel/files_test.cpp	2026-12-25 22:31:56
+@@ -1396,6 +1396,31 @@
+   });
+ }
+ 
++REX_TEST_CASE("files: a named STFS device of IoCreateDevice holds files", "[kernel][files]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 out = c.Alloc(4);
++    const u32 name = AllocAnsi(c, "\\Device\\cache1");
++    REQUIRE(c.Kernel("IoCreateDevice", {0, 0x2100, name, 0x3D, 0, out}) == 0);
++    const u32 device = c.Load32(out);
++    REQUIRE(device != 0);
++    const u32 extension = c.Load32(device + 0x18);
++    REQUIRE(extension != 0);
++    CHECK(c.Load32(extension + 0x20FC) == 0);
++
++    CHECK(c.Kernel("ObCreateSymbolicLink",
++                   {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache1")}) == 0);
++    const u32 bytes = FillBytes(c, 16, 0x40);
++    WriteCacheFile(c, "cache:\\replay.bin", bytes);
++    CheckCacheFile(c, "cache:\\replay.bin", bytes);
++
++    CHECK(c.Kernel("IoCreateDevice", {0, 0x10, name, 0x3D, 0, out}) == 0);
++    CHECK(CacheFileExists(c, "cache:\\replay.bin"));
++    CHECK(c.Kernel("IoCreateDevice", {0, 0x10, 0, 0x3D, 0, out}) == 0);
++    CHECK(c.Load32(out) != 0);
++  });
++}
++
+ REX_TEST_CASE("files: StfsCreateDevice refuses a length, a handle and a volume it does not serve",
+               "[kernel][files]") {
+   KernelFixture fixture([](const std::filesystem::path& root) {
