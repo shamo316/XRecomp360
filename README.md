@@ -52,7 +52,7 @@ Played on one jailbroken PS5 with system 13.60. Each result is from the version 
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
 | N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
 
-Every game that was made with version 0.5.3 so far installed and played without a crash. No game was played to its end. The tiny stutter in most games and the flicker in Forza Motorsport 3 are worked on for the next version.
+Every game that was made with version 0.5.3 so far installed and played without a crash. No game was played to its end. Version 0.5.4 has repairs for the drops below 30 pictures a second and for the flicker in Forza Motorsport 3. They were not run on a PS5 yet.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
