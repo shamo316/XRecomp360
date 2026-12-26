@@ -230,6 +230,20 @@ public struct AutomaticPackager: Sendable {
 
     private func generate(_ project: Project, _ modules: [GameModule], sdk: SDKInstallation, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
         var repairs: [String] = []  // told only when they turned out to be right
+        var notCode: [Int64: Set<UInt32>] = [:], usesPointers = true
+        /// A pointer is only a sign of a function. When the code does not work out with these hints, it is made without them, as before.
+        func dropPointers() async throws -> Bool {
+            var found = false
+            for module in modules {
+                for hint in try await store.hints(module: module.id, for: project.id) where hint.reason == Self.pointerReason {
+                    try await store.removeHint(hint.address, module: module.id, for: project.id)
+                    found = true
+                }
+            }
+            usesPointers = false
+            repairs.removeAll { $0.contains(Self.pointerNote) }
+            return found
+        }
         func place(_ module: GameModule) -> String { module.isDLL ? " in \(module.filePath ?? module.name)" : "" }
         // ReXGlue stops at the first executable with a mistake, so each one can need its own rounds.
         for _ in 0..<Self.mostRounds * max(modules.count, 1) {
@@ -248,13 +262,23 @@ public struct AutomaticPackager: Sendable {
                     try await store.saveHints(new, module: module.id, for: project.id)
                     repairs.append("ReXGlue had missed \(Self.count(new.count, "function"))\(place(module)): \(Self.list(new.map(\.address.hexAddress))).")
                 }
-                guard isNew else { throw try await failure(run, project.id) }
+                if !isNew {
+                    let problem = try await failure(run, project.id)
+                    guard try await dropPointers() else { throw problem }
+                }
                 continue
             }
             var isRight = true, untranslated = 0
             for module in modules {
                 let known = hints[module.id, default: [:]], folder = project.rexFolder.appending(path: "generated/\(module.name)", directoryHint: .isDirectory)
                 let check = try await FunctionImporter.check(folder)
+                let doubtful = check.empty.filter { known[$0]?.reason == Self.pointerReason }
+                if !doubtful.isEmpty {
+                    for address in doubtful { try await store.removeHint(address, module: module.id, for: project.id) }
+                    notCode[module.id, default: []].formUnion(doubtful)
+                    isRight = false
+                    continue
+                }
                 let wrong = check.empty.filter { known[$0]?.reason.hasPrefix(Self.ownReason) == true }.sorted()
                 if !wrong.isEmpty {
                     for address in wrong { try await store.removeHint(address, module: module.id, for: project.id) }
@@ -263,9 +287,21 @@ public struct AutomaticPackager: Sendable {
                     throw AppError(title: "The code calls places that hold no code", explanation: "There is nothing to translate at \(Self.list(wrong.map(\.hexAddress)))\(place(module)).", suggestion: "The executable may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
                 }
                 untranslated += check.untranslated
-                if check.broken.isEmpty { continue }
+                if check.broken.isEmpty {
+                    guard usesPointers else { continue }
+                    let new = Self.pointedStarts(module.info, starts: check.starts, without: notCode[module.id, default: []].union(known.keys))
+                    if new.isEmpty { continue }
+                    isRight = false
+                    try await store.saveHints(new, module: module.id, for: project.id)
+                    repairs.append("ReXGlue had missed \(Self.count(new.count, "function")) \(Self.pointerNote)\(place(module)): \(Self.list(new.map(\.address.hexAddress))).")
+                    continue
+                }
                 isRight = false
-                let longer = try Self.longerFunctions(check, hints: known)
+                let longer: [FunctionHint]
+                do { longer = try Self.longerFunctions(check, hints: known) } catch {
+                    guard try await dropPointers() else { throw error }
+                    break
+                }
                 try await store.saveHints(longer, module: module.id, for: project.id)
                 repairs.append("ReXGlue had ended \(Self.count(longer.count, "function")) too early\(place(module)): \(Self.list(longer.map(\.address.hexAddress))).")
             }
@@ -293,6 +329,16 @@ public struct AutomaticPackager: Sendable {
             found[address] = FunctionHint(address: address, reason: "\(ownReason): a branch\(problem.callSite.map { " at \($0)" } ?? "") leads to it")
         }
         return found.values.sorted { $0.address < $1.address }
+    }
+
+    static let pointerNote = "that only a pointer leads to"
+    static let pointerReason = "\(ownReason): a pointer leads to it"
+
+    /// Hints for small functions that ReXGlue took for a part of another one. It stops the game when the game calls one of them.
+    static func pointedStarts(_ info: ExecutableInfo?, starts: [UInt32], without known: Set<UInt32>) -> [FunctionHint] {
+        guard let info, let pointed = info.pointedCode else { return [] }
+        let all = Set(starts).union(info.fiberFunctions?.values.map { $0 } ?? []).union(known)
+        return pointed.filter { !all.contains($0) && isCode($0, info) }.map { FunctionHint(address: $0, reason: pointerReason) }
     }
 
     static func isCode(_ address: UInt32, _ info: ExecutableInfo) -> Bool {

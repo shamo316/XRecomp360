@@ -14,6 +14,7 @@ The buttons for this are on the page **Make .pkg**, on which the app opens. The 
 | A game in the list of known problems (`SDKData/known-problems.json`) | Writes the setting that helps to `settings.txt`, or warns about Kinect and an installation on the hard disk. See below |
 | A game changes between fibers, which are several stacks in one thread | Finds the game's own functions for that and tells ReXGlue to use its versions, in `[shim]`. The game's SwitchToFiber cannot be recompiled, and the game would stop there |
 | ReXGlue reports a branch to a place in no function | Adds a function start there and generates again. If there turns out to be no code, it takes the hint back and stops |
+| ReXGlue takes a small function for a part of the one in front of it, and only a pointer leads to it. It does not report this, and the game stops when it calls the function | Looks for pointers to such places in the executable and compares them with ReXGlue's functions. It adds the missing ones and generates again. If the code does not work out with them, it is made without them |
 | ReXGlue ends a function too early. It does not report this, and the compiler fails much later | Finds jumps out of a function right after code generation, and lets the function go on to the start of the next one |
 | The build stops without an error in the code | Tries once more. What was compiled is kept |
 | Another build uses the Linux system | Waits for it, and leaves the system on for it afterwards |
@@ -87,7 +88,7 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more.
 
-A game can reach a function through a pointer only. ReXGlue notices when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
+A game can reach a function through a pointer only. The app finds most of these when it makes the package. ReXGlue notices a missed one when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
 It also looks for problems that a setting of ReXGlue helps with, and writes the setting to `settings.txt`:
 

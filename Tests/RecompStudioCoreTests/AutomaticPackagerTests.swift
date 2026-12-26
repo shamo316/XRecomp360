@@ -211,6 +211,25 @@ import Testing
         #expect(output.discs == both, "The added disc is remembered, so nobody is asked again")
     }
 
+    /// ReXGlue takes the small function for a part of the one in front of it, and the game would stop when it calls it.
+    @Test func findsAFunctionThatOnlyAPointerLeadsTo() async throws {
+        let project = try await project("pointer"), events = Events()
+        try await recompiler.createProject(project, sdk: LiveSDK.sdk) { _ in }
+        try await recompiler.generate(project, sdk: LiveSDK.sdk) { _ in }
+        let folder = project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory)
+        #expect(try await !FunctionImporter.check(folder).starts.contains(0x82001070), "ReXGlue misses it without help")
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: events.handler)
+        #expect(try await FunctionImporter.check(folder).starts.contains(0x82001070))
+        #expect(events.notes.contains { $0.kind == .fixed && $0.text == "ReXGlue had missed 1 function that only a pointer leads to: 0x82001070." }, "\(events.notes)")
+        let module = try #require(try await store.releases(for: project.id).first?.modules.first)
+        #expect(module.info?.pointedCode == [0x82001070])
+        #expect(try await store.hints(module: module.id, for: project.id).map(\.address) == [0x82001070])
+        #expect(try await recompiler.build(project, sdk: LiveSDK.sdk) { _ in }.isCleanSuccess)
+        let again = Events()
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: again.handler)
+        #expect(!again.notes.contains { $0.kind == .fixed }, "The hint stays, so there is nothing new to tell")
+    }
+
     @Test func doesNotInventCodeForACallIntoNothing() async throws {
         let project = try await project("bad"), events = Events(), kit = try kit()
         await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "The code calls places that hold no code" }

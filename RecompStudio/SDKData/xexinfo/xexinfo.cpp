@@ -18,12 +18,14 @@
 #include <CommonCrypto/CommonDigest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <map>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -302,6 +304,55 @@ std::map<std::string, u32> Fibers(const IXEXImage& xex, const Memory& memory, co
   return found;
 }
 
+/**
+ * Places that a pointer leads to and that look like the start of a small function, which `.pdata` does not list. ReXGlue knows most of them, because the
+ * code calls them or their pointers are easy to find. It can take one for a part of the function in front of it, so the app compares this list with its functions.
+ */
+std::vector<u32> PointedCode(const Memory& memory, const PEInfo& pe) {
+  constexpr u32 kReturn = 0x4E800020, kJump = 0x4E800420, kNothing = 0x60000000;
+  const auto word = [&](rex::u64 address) { return memory.Big32(address).value_or(0); };
+  const auto is_code = [](const PESection& s) { return (s.flags & (kPESectionMemoryExecute | kPESectionContainsCode)) != 0; };
+  const auto in_code = [&](u32 address) {
+    return address % 4 == 0 && std::ranges::any_of(pe.sections, [&](const PESection& s) { return is_code(s) && address >= memory.base + s.address && address - memory.base - s.address < s.size; });
+  };
+  std::map<u32, u32> listed;  // where a function of .pdata starts and ends
+  for (const PESection& s : pe.sections) {
+    if (std::string_view(s.name) != ".pdata") continue;
+    for (u32 at = memory.base + s.address; at + 8 <= memory.base + s.address + s.size; at += 8) {
+      if (const u32 start = word(at); in_code(start)) listed[start] = start + 4 * (word(at + 4) >> 8 & 0x3FFFFF);
+    }
+  }
+  std::set<u32> found;
+  const auto look = [&](u32 address, bool from_code) {
+    if (!in_code(address)) return;
+    const u32 first = word(address), before = word(rex::u64{address} - 4);
+    if (first == 0 || in_code(first)) return;             // padding, or a table of places in the code
+    if (from_code && before == kJump) return;             // the table of a switch lies behind its jump
+    const auto next = listed.upper_bound(address);
+    const u32 end = next == listed.begin() ? 0 : std::prev(next)->second;
+    if (address < end) return;                            // in the middle of a function, such as a handler for exceptions
+    const bool is_branch = before >> 26 == 18 && (before & 1) == 0;
+    if (address == end || before == 0 || before == kReturn || before == kJump || before == kNothing || is_branch) found.insert(address);
+  };
+  for (const PESection& s : pe.sections) {
+    const u32 start = memory.base + s.address & ~3u, end = memory.base + s.address + s.size;
+    if (!is_code(s)) {
+      if (const std::string_view name = s.name; name == ".pdata" || name == ".reloc" || name == ".idata") continue;
+      for (u32 at = start; at < end; at += 4) look(word(at), false);
+      continue;
+    }
+    std::array<std::pair<u32, u32>, 32> upper{};  // what lis put into each register, and where
+    for (u32 at = start; at < end; at += 4) {
+      const u32 code = word(at), to = code >> 21 & 31, from = code >> 16 & 31, low = code & 0xFFFF;
+      const auto is_near = [&](u32 r) { return upper[r].second != 0 && at - upper[r].second <= 64; };
+      if (code >> 26 == 15 && from == 0) upper[to] = {low << 16, at};
+      else if (code >> 26 == 14 && is_near(from)) look(upper[from].first + static_cast<u32>(static_cast<rex::i16>(low)), true);  // addi
+      else if (code >> 26 == 24 && is_near(to)) look(upper[to].first | low, true);                                              // ori
+    }
+  }
+  return {found.begin(), found.end()};
+}
+
 std::string Join(const std::vector<std::string>& items) {
   std::string out = "[";
   for (const auto& item : items) out += (out.size() > 1 ? ",\n" : "") + item;
@@ -361,6 +412,11 @@ std::string Describe(const Source& source, const std::string& path) {
   std::string fibers;
   for (const auto& [name, address] : Fibers(xex, memory, *pe, warnings)) fibers += std::format("{}{}:{}", fibers.empty() ? "" : ",", Quoted(name), address);
 
+  // The app cuts a line that is too long.
+  std::string pointed;
+  int count = 0;
+  for (const u32 address : PointedCode(memory, *pe)) pointed += std::format("{}{}{}", count ? "," : "", count % 100 == 99 ? "\n" : "", address), ++count;
+
   std::string identity = R"("title_id":null,"media_id":null,"version":null,"base_version":null)";
   if (const auto* info = xex.GetOptHeader<XEXOptExecutionInfo>(kXEXHeaderExecutionInfo)) {
     identity = std::format(R"("title_id":"{:08X}","media_id":"{:08X}","version":"{}","base_version":"{}","disc":{},"disc_count":{})", static_cast<u32>(info->title_id), static_cast<u32>(info->media_id),
@@ -378,8 +434,9 @@ std::string Describe(const Source& source, const std::string& path) {
 "imports":{},
 "exports":{},
 "fiber_functions":{{{}}},
+"pointed_code":[{}],
 "warnings":{})", Quoted(path), file.size(), SHA256(file), identity, original ? Quoted(original->name) : "null", (flags & kXEXModuleTitle) != 0, (flags & kXEXModuleDLLModule) != 0, memory.base, xex.GetImageSize(),
-                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), fibers, Join(quoted));
+                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), fibers, pointed, Join(quoted));
 }
 
 /** Bytes in hex, as a list of strings. The app reads the output by lines, and cuts a line that is too long. */

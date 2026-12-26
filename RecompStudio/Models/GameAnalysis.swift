@@ -71,12 +71,15 @@ public struct ExecutableInfo: Codable, Sendable, Equatable {
     public var exports: [Export]
     /// The game's copies of the console's fiber functions, by the names of ReXGlue's replacements.
     public var fiberFunctions: [String: UInt32]?
+    /// Places that a pointer leads to and that look like small functions. ReXGlue knows most of them.
+    public var pointedCode: [UInt32]?
     public var warnings: [String]
 
     enum CodingKeys: String, CodingKey {
         case format, path, sha256, version, disc, sections, imports, exports, warnings
         case discCount = "disc_count"
         case fiberFunctions = "fiber_functions"
+        case pointedCode = "pointed_code"
         case sdkVersion = "sdk_version"
         case byteCount = "byte_count"
         case titleID = "title_id"
