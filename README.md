@@ -14,7 +14,7 @@ You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not w
 2. Open it and drag **XRecomp360** to **Applications**.
 3. Open the app. It has no Apple signature, so macOS blocks the first start. Allow it with **Open Anyway** under **System Settings > Privacy & Security**.
 
-It was built and tested only on macOS 27.3, and not tried on a second Mac yet.
+It was built and tested on macOS 27.3, M2 Pro and M5.
 
 From version 0.3.0 on, the app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates** has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
 
