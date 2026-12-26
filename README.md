@@ -173,3 +173,36 @@ To set up the PS5 tools in a new folder and make a package with them as on a Mac
 | `recompstudio-ps5-runtime` | Separate GPL-3.0 folder for PS5 code. Holds two console test programs |
 | `docs` | [Design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |
+
+## Credits
+
+XRecomp360 stands on the work of many others. Thank you.
+
+**Inside the app**
+
+- [ReXGlue](https://github.com/rexglue/rexglue-sdk) by Tom Clay and contributors turns the Xbox 360 game into a new program and runs it. BSD-3-Clause, its tool `rexglue` GPL-2.0-or-later.
+- [Xenia](https://github.com/xenia-project/xenia) by Ben Vanik and contributors is the emulator that ReXGlue builds on. BSD-3-Clause.
+- [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly are the PS5 buttons shown in games. Licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed for this app.
+- [Sparkle](https://github.com/sparkle-project/Sparkle) by Andy Matuschak and contributors updates the app. MIT.
+- [N3 Recompiled](https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp) by Tzeentchnet is the source of known fixes for N3. BSD-3-Clause.
+- [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. BSD-3-Clause.
+
+The licence texts are in [`RecompStudio/SDKData/licences`](RecompStudio/SDKData/licences) and in the app.
+
+**Downloaded by Set Up**
+
+- [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom and contributors builds PS5 programs. GPL-3.0-or-later. One changed file of it is in `recompstudio-ps5-runtime`.
+- [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) by Mihawk-99, based on [Mesa](https://mesa3d.org), is the graphics driver. Mostly MIT.
+- [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by Mihawk-99 turns a program into the form that the PS5 starts. GPL-3.0-or-later.
+- [PS5 UltraPack](https://github.com/knutwurst/ps5-ultrapack) by knutwurst makes the `.pkg`. GPL-3.0-or-later.
+- [Packwright](https://github.com/itsmemac/Packwright) by itsmemac checks the `.pkg`. GPL-3.0.
+- [LLVM](https://github.com/llvm/llvm-project), [Lima](https://github.com/lima-vm/lima), [Meson](https://github.com/mesonbuild/meson) and [Ubuntu](https://ubuntu.com) are the build tools.
+
+**Read for facts and ideas, no code copied**
+
+- [SDL for PS5](https://github.com/ps5-payload-dev/SDL): sound and controller.
+- [AnyPS5](https://github.com/boykopovar/AnyPS5), [SharpEmu](https://github.com/sharpemu/sharpemu) and [KytyPS5](https://github.com/KytyPS5/KytyPS5): PS5 saves.
+- [XPS360](https://github.com/ZiZc3/XPS360), [TrinityX360](https://github.com/grzegorz2047/TrinityX360) and [XeniOS](https://github.com/xenios-jp/XeniOS): graphics and speed.
+- [gta4-ps5](https://github.com/elripalda/gta4-ps5) by elripalda and [mp3-ps5](https://github.com/ChaosTheory1075/mp3-ps5) by ChaosTheory1075: how recompiled games run on a PS5.
+
+None of these projects made or endorses XRecomp360.
