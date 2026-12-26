@@ -9,7 +9,8 @@
     "section_digest": "13a3034b7316f2f3e1945fcde19822557c5c1406"
   },
   "tested_with_sdk": [
-    "0.12.0"
+    "0.12.0",
+    "0.16.0"
   ],
   "functions": [
     {
@@ -76,7 +77,8 @@
       ],
       "reason": "Without it the game runs too fast",
       "tested_with_sdk": [
-        "0.15.0"
+        "0.15.0",
+        "0.16.0"
       ],
       "source": "recompforge"
     }
