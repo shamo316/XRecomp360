@@ -17,7 +17,7 @@ python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -femulated-tls "$HERE/tests/thread_variables.cpp" "$HERE/src/thread_variables_ps5.cpp" -o "$WORK/tv" -lpthread
 "$WORK/tv"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/remove_folder.cpp" "$HERE/src/remove_folder_ps5.cpp" -o "$WORK/rf"
-clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/save_copies.cpp" "$HERE/app/save_copies.cpp" -o "$WORK/sc"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/save_copies.cpp" "$HERE/tests/fake_save_data.cpp" "$HERE/app/save_copies.cpp" "$HERE/app/saved_data_place.cpp" -o "$WORK/sc" -lpthread
 "$WORK/sc"
 "$WORK/rf"
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \

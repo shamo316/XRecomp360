@@ -34,13 +34,21 @@
 #include <rex/string/text.h>
 #include <rex/xam/content_manager.h>
 
+#include "save_copies.h"
+#include "saved_data_place.h"
+
 #include GAME_INIT_HEADER
+#if __has_include("app_title.h")
+#include "app_title.h"  // from ../build.sh
+#else
+#define APP_TITLE GAME_NAME
+#endif
 
 #ifdef __PROSPERO__
 #include "base/signal_registers_ps5.h"
 // The program is an installed app. It sees its own folder as /app0, and the system keeps /download0 for it.
 #define DATA_FOLDER "/download0"
-#define COPIES_FOLDER "/data/xrecomp360/saves/" APP_ID  // stays when the app is deleted, see save_copies.h
+#define COPIES_FOLDER "/data/xrecomp360/saves"  // stays when the app is deleted, see save_copies.h
 extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, size_t size, int wait);
 extern "C" int sceSystemServiceHideSplashScreen();
 extern "C" int sceKernelAvailableFlexibleMemorySize(size_t* size);
@@ -49,7 +57,7 @@ extern "C" size_t sceKernelGetDirectMemorySize();
 extern "C" int sceKernelAvailableDirectMemorySize(int64_t first, int64_t end, size_t alignment, int64_t* physical, size_t* size);
 #else
 #define DATA_FOLDER "/tmp/recompforge/rexglue"
-#define COPIES_FOLDER "/tmp/recompforge-saves/" APP_ID
+#define COPIES_FOLDER "/tmp/recompforge-saves"
 #endif
 
 // REX_DECLARE_MODULE's function, once per module, renamed by CMakeLists.txt.
@@ -273,6 +281,31 @@ std::filesystem::path FindProgramFolder(const char* argument) {
   return {};
 }
 
+
+/// The places for copies of the saves. In /data they lie under the title id of the Xbox 360 game and then under the app id, so that a game
+/// finds its saves when it was made again with another app id, and two games never share a folder.
+[[maybe_unused]] SaveCopies MakeSaveCopies(const std::filesystem::path& folder, const SaveReport& report) {
+  namespace fs = std::filesystem;
+  const fs::path all = COPIES_FOLDER, own = APP_ID;
+  std::error_code error;
+  uint32_t title = 0;
+  for (const auto& entry : fs::directory_iterator(folder / "game", error)) {
+    if (strcasecmp(entry.path().filename().c_str(), "default.xex") == 0) title = ReadTitleId(entry.path());
+  }
+  fs::path place = all / own;
+  std::vector<fs::path> older;
+  if (title != 0) {
+    char name[9];
+    std::snprintf(name, sizeof name, "%08X", unsigned(title));
+    older.push_back(place);  // where the first version with copies put them
+    place = all / name / own;
+    for (const auto& entry : fs::directory_iterator(all / name, error)) {
+      if (entry.path().filename() != own) older.push_back(entry.path());
+    }
+  }
+  report("Saves: this is title " + (title ? place.parent_path().filename().string() : std::string("unknown")) + ", other installations: " + std::to_string(older.size() - (title != 0)));
+  return SaveCopies(DATA_FOLDER, {std::make_shared<SavedDataPlace>(APP_TITLE, report), std::make_shared<FolderPlace>(place, report)}, older, report);
+}
 
 /// Runs ReXGlue with the console's drivers until the program ends. more_words are settings such as --runtime.protect_zero=false.
 int RunReXGlue(const std::filesystem::path& folder, const char* log_level, const std::vector<std::string>& more_words = {}) {

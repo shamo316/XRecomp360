@@ -36,29 +36,32 @@ uint64_t Hash(const void* data, size_t size, uint64_t hash = 1469598103934665603
 uint64_t OwnChecksum(const Header& header) { return Hash(&header, offsetof(Header, own_checksum)); }
 
 /// Reads or writes everything, also when a call handles only a part.
-bool ReadAll(int file, void* data, size_t size) {
+using Progress = std::function<void()>;
+bool ReadAll(int file, void* data, size_t size, const Progress& progress = {}) {
   for (auto* at = static_cast<uint8_t*>(data); size;) {
     const ssize_t done = read(file, at, std::min<size_t>(size, 1 << 20));
     if (done < 0 && errno == EINTR) continue;
     if (done <= 0) return false;
     at += done, size -= static_cast<size_t>(done);
+    if (progress) progress();
   }
   return true;
 }
-bool WriteAll(int file, const void* data, size_t size) {
+bool WriteAll(int file, const void* data, size_t size, const Progress& progress = {}) {
   for (auto* at = static_cast<const uint8_t*>(data); size;) {
     const ssize_t done = write(file, at, std::min<size_t>(size, 1 << 20));
     if (done < 0 && errno == EINTR) continue;
     if (done <= 0) return false;
     at += done, size -= static_cast<size_t>(done);
+    if (progress) progress();
   }
   return true;
 }
-bool WriteFile(const fs::path& path, std::initializer_list<std::pair<const void*, size_t>> parts) {
+bool WriteFile(const fs::path& path, std::initializer_list<std::pair<const void*, size_t>> parts, const Progress& progress = {}) {
   const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (file < 0) return false;
   bool good = true;
-  for (const auto& [data, size] : parts) good = good && WriteAll(file, data, size);
+  for (const auto& [data, size] : parts) good = good && WriteAll(file, data, size, progress);
   int error = errno;
   if (good && fsync(file) != 0 && errno != EINVAL && errno != ENOTSUP) good = false, error = errno;
   if (close(file) != 0 && good) good = false, error = errno;
@@ -75,12 +78,12 @@ bool IsLeftOut(const fs::path& path) {
 }
 
 template <typename T>
-void Add(std::vector<uint8_t>& body, const T& value) {
+void Add(SaveBytes& body, const T& value) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
   body.insert(body.end(), bytes, bytes + sizeof value);
 }
 template <typename T>
-bool Take(const std::vector<uint8_t>& body, size_t& at, T& value) {
+bool Take(const SaveBytes& body, size_t& at, T& value) {
   if (body.size() - at < sizeof value) return false;
   std::memcpy(&value, body.data() + at, sizeof value);
   at += sizeof value;
@@ -93,12 +96,14 @@ void OpenToAll(const fs::path& path, mode_t mode) {
   if (change) [[maybe_unused]] const int result = change(path.c_str(), mode);
 }
 
-bool Step() { return !SaveCopies::test_step || SaveCopies::test_step() || (errno = EIO, false); }
+bool Step() { return !FolderPlace::test_step || FolderPlace::test_step() || (errno = EIO, false); }
 
 }  // namespace
 
-SaveCopies::SaveCopies(fs::path root, fs::path copies, Report report)
-    : root_(std::move(root)), saves_(root_ / "user"), copies_(std::move(copies)), report_(std::move(report)) {}
+SaveCopies::SaveCopies(fs::path root, std::vector<std::shared_ptr<SavePlace>> places, std::vector<fs::path> older, SaveReport report)
+    : root_(std::move(root)), saves_(root_ / "user"), stores_(places.size()), older_(std::move(older)), report_(std::move(report)) {
+  for (size_t i = 0; i < places.size(); ++i) stores_[i].place = std::move(places[i]);
+}
 
 void SaveCopies::Say(const char* format, ...) const {
   char text[300];
@@ -162,7 +167,7 @@ bool SaveCopies::HasSaves() const {
 }
 
 /// Each entry is the length of its path, its size, the path and the contents.
-bool SaveCopies::Pack(std::vector<uint8_t>& body, bool& empty) const {
+bool SaveCopies::Pack(SaveBytes& body, bool& empty) const {
   uint64_t before = 0, after = 0;
   bool good = false;
   body.clear();
@@ -195,7 +200,7 @@ bool SaveCopies::Pack(std::vector<uint8_t>& body, bool& empty) const {
   return good && before == after;  // the game wrote in between
 }
 
-bool SaveCopies::Unpack(const std::vector<uint8_t>& body) const {
+bool SaveCopies::Unpack(const SaveBytes& body) const {
   // Checked to the end first, so that nothing is written from a copy that this version cannot read.
   for (const bool write : {false, true}) {
     for (size_t at = 0; at < body.size();) {
@@ -232,122 +237,199 @@ bool SaveCopies::WriteOwner(uint64_t owner) const {
 
 // ---- The copies
 
-fs::path SaveCopies::PathOf(int entry, const char* ending) const { return copies_ / ("copy" + std::to_string(entry + 1) + ending); }
+uint64_t SizeOfCopy(const SaveBytes& body) { return sizeof(Header) + body.size(); }
 
-SaveCopies::Entry SaveCopies::Read(int entry, std::vector<uint8_t>* body) const { return ReadFrom(PathOf(entry), body); }
-
-SaveCopies::Entry SaveCopies::ReadFrom(const fs::path& path, std::vector<uint8_t>* body) const {
-  const std::string name = path.filename().string();
-  const int file = Step() ? open(path.c_str(), O_RDONLY) : -1;
-  if (file < 0 && errno == ENOENT) return {State::kMissing, {}};
-  if (file < 0) return Say("Saves: %s cannot be opened, %s", name.c_str(), std::strerror(errno)), Entry{};
-  Entry found{State::kDamaged, {}};
+SaveEntry ReadCopy(const fs::path& path, SaveBytes* body, const Progress& progress) {
+  const int file = open(path.c_str(), O_RDONLY);
+  if (file < 0) return {errno == ENOENT ? SaveState::kMissing : SaveState::kRefused, {}};
+  SaveEntry found{SaveState::kDamaged, {}};
   Header header;
-  struct stat about{};
-  std::vector<uint8_t> own;
-  std::vector<uint8_t>& data = body ? *body : own;
+  SaveBytes own;
+  SaveBytes& data = body ? *body : own;
   errno = 0;
-  if (!Step() || fstat(file, &about) != 0) {
-    found.state = State::kRefused;
-  } else if (ReadAll(file, &header, sizeof header) && std::memcmp(header.magic, kMagic, sizeof kMagic) == 0 && header.own_checksum == OwnChecksum(header)) {
-    if (header.version != kVersion) {
-      found.state = State::kRefused;  // from a later version of XRecomp360
-      Say("Saves: %s is from another version of XRecomp360", name.c_str());
-    } else if (header.size == static_cast<uint64_t>(about.st_size) - sizeof header) {
+  if (ReadAll(file, &header, sizeof header, progress) && std::memcmp(header.magic, kMagic, sizeof kMagic) == 0 && header.own_checksum == OwnChecksum(header)) {
+    if (header.version != kVersion || header.size > 2 * kMostBytes) {
+      errno = ENOTSUP;  // from a later version of XRecomp360
+    } else {
       data.resize(header.size);
-      if (ReadAll(file, data.data(), data.size()) && Hash(data.data(), data.size()) == header.checksum) {
-        found = {State::kGood, {header.owner, header.number, header.time, header.checksum}};
+      if (ReadAll(file, data.data(), data.size(), progress) && Hash(data.data(), data.size()) == header.checksum) {
+        found = {SaveState::kGood, {header.owner, header.number, header.time, header.checksum}};
       }
     }
   }
   // ReadAll leaves errno at 0 when a file is only too short.
-  if (found.state != State::kGood && errno != 0) found.state = State::kRefused, Say("Saves: %s cannot be read, %s", name.c_str(), std::strerror(errno));
-  if (found.state == State::kDamaged) Say("Saves: %s is damaged", name.c_str());
+  if (found.state != SaveState::kGood && errno != 0) found.state = SaveState::kRefused;
+  const int error = errno;
   close(file);
+  errno = error;
+  return found;
+}
+
+bool WriteCopy(const fs::path& path, const SaveInfo& info, const SaveBytes& body, const Progress& progress) {
+  Header header{{}, kVersion, info.owner, info.number, info.time, body.size(), info.checksum, 0};
+  std::memcpy(header.magic, kMagic, sizeof kMagic);
+  header.own_checksum = OwnChecksum(header);
+  return WriteFile(path, {{&header, sizeof header}, {body.data(), body.size()}}, progress);
+}
+
+fs::path FolderPlace::PathOf(int entry, const char* ending) const { return folder_ / ("copy" + std::to_string(entry + 1) + ending); }
+
+bool FolderPlace::Open() {
+  std::error_code made;
+  if (Step()) fs::create_directories(folder_, made);
+  else made = std::make_error_code(std::errc::io_error);
+  if (made) return report_("Saves: the folder " + folder_.string() + " cannot be used, " + made.message()), false;
+  // Up to the folder that all games share.
+  for (fs::path folder = folder_; folder.has_relative_path() && folder != "/tmp" && folder != "/data"; folder = folder.parent_path()) {
+    OpenToAll(folder, 0777);
+    if (folder.filename().string().starts_with("xrecomp360") || folder.filename().string().starts_with("recompforge")) break;
+  }
+  return true;
+}
+
+SaveEntry FolderPlace::Read(int entry, SaveBytes* body) {
+  const SaveEntry found = Step() ? ReadCopy(PathOf(entry), body) : SaveEntry{};
+  if (found.state == SaveState::kRefused) report_("Saves: " + PathOf(entry).string() + " cannot be read, " + std::strerror(errno));
+  if (found.state == SaveState::kDamaged) report_("Saves: " + PathOf(entry).string() + " is damaged");
   return found;
 }
 
 /// The new copy is complete and was read again before it replaces the older one of the two.
-bool SaveCopies::Write(int entry, const Info& info, const std::vector<uint8_t>& body) {
+bool FolderPlace::Write(int entry, const SaveInfo& info, const std::shared_ptr<const SaveBytes>& body) {
   const fs::path next = PathOf(entry, ".new");
-  Header header{{}, kVersion, info.owner, info.number, info.time, body.size(), info.checksum, 0};
-  std::memcpy(header.magic, kMagic, sizeof kMagic);
-  header.own_checksum = OwnChecksum(header);
-  if (!Step() || !WriteFile(next, {{&header, sizeof header}, {body.data(), body.size()}}) || !Step()) {
-    return Say("Saves: copy %d is not written, %s", entry + 1, std::strerror(errno)), false;
+  const char* step = "written";
+  bool good = Step() && WriteCopy(next, info, *body) && Step();
+  if (good) {
+    step = "complete after writing";
+    const SaveEntry found = Step() ? ReadCopy(next, nullptr) : SaveEntry{};
+    good = found.state == SaveState::kGood && found.info == info;
   }
-  const Entry found = ReadFrom(next, nullptr);
-  if (found.state != State::kGood || found.info.number != info.number || found.info.owner != info.owner || found.info.checksum != info.checksum) {
-    return Say("Saves: copy %d was not complete after writing", entry + 1), false;
-  }
-  if (!Step() || rename(next.c_str(), PathOf(entry).c_str()) != 0) return Say("Saves: copy %d does not take its place, %s", entry + 1, std::strerror(errno)), false;
+  if (good) step = "put in its place", good = Step() && rename(next.c_str(), PathOf(entry).c_str()) == 0;
+  if (!good) return report_("Saves: " + PathOf(entry).string() + " is not " + step + ", " + std::strerror(errno)), false;
   OpenToAll(PathOf(entry), 0666);
-  entries_[entry] = found;
   return true;
+}
+
+uint32_t ReadTitleId(const fs::path& xex) {
+  const int file = open(xex.c_str(), O_RDONLY);
+  if (file < 0) return 0;
+  uint32_t title = 0;
+  const auto number_at = [&](off_t at, uint32_t& number) {
+    uint8_t bytes[4];
+    if (lseek(file, at, SEEK_SET) != at || !ReadAll(file, bytes, sizeof bytes)) return false;
+    number = uint32_t{bytes[0]} << 24 | uint32_t{bytes[1]} << 16 | uint32_t{bytes[2]} << 8 | bytes[3];
+    return true;
+  };
+  uint32_t magic = 0, count = 0;
+  if (number_at(0, magic) && magic == 0x58455832 && number_at(0x14, count)) {  // XEX2
+    for (uint32_t i = 0; i < std::min(count, 256u); ++i) {
+      uint32_t key = 0, place = 0;
+      if (!number_at(0x18 + 8 * off_t{i}, key) || !number_at(0x1C + 8 * off_t{i}, place)) break;
+      if (key != 0x00040006) continue;  // media id, version, base version, title id
+      if (!number_at(off_t{place} + 12, title)) title = 0;
+      break;
+    }
+  }
+  close(file);
+  return title;
 }
 
 // ---- When
 
 /// Two entries that belong to these saves, or two that nobody uses.
-bool SaveCopies::ChoosePair() {
-  const auto is_ours = [&](int entry) { return entries_[entry].state == State::kGood && entries_[entry].info.owner == owner_; };
-  const auto is_free = [&](int entry) { return entries_[entry].state == State::kMissing || entries_[entry].state == State::kDamaged; };
-  pair_ = -1;
-  for (int pair = 0; pair < kPairs && pair_ < 0; ++pair) {
-    if (is_ours(2 * pair) || is_ours(2 * pair + 1)) pair_ = pair;
-  }
-  if (pair_ >= 0) {
-    const Entry &first = entries_[2 * pair_], &second = entries_[2 * pair_ + 1];
-    newest_ = is_ours(2 * pair_ + 1) && (!is_ours(2 * pair_) || second.info.number > first.info.number);
-    number_ = entries_[2 * pair_ + newest_].info.number, checksum_ = entries_[2 * pair_ + newest_].info.checksum;
+bool SaveCopies::ChoosePair(Store& store) const {
+  const auto& entries = store.entries;
+  const auto is_ours = [&](int entry) { return entries[entry].state == SaveState::kGood && entries[entry].info.owner == owner_; };
+  const auto is_free = [&](int entry) { return entries[entry].state == SaveState::kMissing || entries[entry].state == SaveState::kDamaged; };
+  store.pair = -1, store.newest = 1, store.number = 0, store.checksum = 0;
+  for (int pair = 0; pair < kPairs; ++pair) {
+    if (!is_ours(2 * pair) && !is_ours(2 * pair + 1)) continue;
+    const SaveEntry &first = entries[2 * pair], &second = entries[2 * pair + 1];
+    store.pair = pair;
+    store.newest = is_ours(2 * pair + 1) && (!is_ours(2 * pair) || second.info.number > first.info.number);
+    store.number = entries[2 * pair + store.newest].info.number, store.checksum = entries[2 * pair + store.newest].info.checksum;
     return true;
   }
-  for (int pair = 0; pair < kPairs && pair_ < 0; ++pair) {
-    if (is_free(2 * pair) && is_free(2 * pair + 1)) pair_ = pair;
+  for (int pair = 0; pair < kPairs; ++pair) {
+    if (is_free(2 * pair) && is_free(2 * pair + 1)) return store.pair = pair, true;
   }
-  newest_ = 1, number_ = 0, checksum_ = 0;
-  return pair_ >= 0;
+  return false;
+}
+
+/// The file saves-unfinished is there meanwhile, so that an interrupted return is done again.
+bool SaveCopies::PutBack(const SaveBytes& body, uint64_t owner) {
+  if (!WriteFile(root_ / "saves-unfinished", {}) || !Unpack(body) || (owner && !WriteOwner(owner))) return false;
+  owner_ = owner;
+  return true;
+}
+
+SaveCopies::Start SaveCopies::PutBackNewest() {
+  struct Found {
+    Store* store;
+    int entry;
+    SaveInfo info;
+  };
+  bool refused = false;
+  std::vector<Found> found;
+  for (Store& store : stores_) {
+    for (int entry = 0; store.on && entry < 2 * kPairs; ++entry) {
+      refused |= store.entries[entry].state == SaveState::kRefused;
+      if (store.entries[entry].state == SaveState::kGood) found.push_back({&store, entry, store.entries[entry].info});
+    }
+  }
+  // Of one installation the highest number is the newest. Between installations the time decides, which a wrong clock can only confuse there.
+  if (!found.empty()) {
+    const uint64_t owner = std::max_element(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.info.time < b.info.time; })->info.owner;
+    std::stable_sort(found.begin(), found.end(), [&](const Found& a, const Found& b) {
+      if ((a.info.owner == owner) != (b.info.owner == owner)) return a.info.owner == owner;
+      return a.info.owner == b.info.owner ? a.info.number > b.info.number : a.info.time > b.info.time;
+    });
+    // Only those of the same installation: older saves of another one would look like a loss.
+    std::erase_if(found, [&](const Found& one) { return one.info.owner != owner; });
+  }
+  for (const Found& one : found) {
+    SaveBytes body;
+    if (one.store->place->Read(one.entry, &body).state != SaveState::kGood || !PutBack(body, one.info.owner)) continue;
+    Say("Saves: put back from copy %d in %s, number %llu", one.entry + 1, one.store->place->name(), static_cast<unsigned long long>(one.info.number));
+    return Start::kRestored;
+  }
+  if (refused || !found.empty()) return Start::kFailed;
+
+  // The same game was installed with another app id before.
+  std::vector<std::pair<uint64_t, fs::path>> others;
+  for (const fs::path& folder : older_) {
+    for (int entry = 0; entry < 2 * kPairs; ++entry) {
+      const fs::path path = folder / ("copy" + std::to_string(entry + 1) + ".sav");
+      const SaveEntry one = ReadCopy(path, nullptr);
+      if (one.state == SaveState::kGood) others.emplace_back(one.info.time, path);
+      refused |= one.state == SaveState::kRefused;
+    }
+  }
+  std::sort(others.rbegin(), others.rend());
+  for (const auto& [time, path] : others) {
+    SaveBytes body;
+    // These saves get an owner of their own: the other installation may still be there.
+    if (ReadCopy(path, &body).state != SaveState::kGood || !PutBack(body, 0)) continue;
+    Say("Saves: put back from %s, which is from the same game with another app id", path.c_str());
+    return Start::kRestored;
+  }
+  return refused || !others.empty() ? Start::kFailed : Start::kNothing;
 }
 
 SaveCopies::Start SaveCopies::Begin() {
-  std::error_code made;
-  if (Step()) fs::create_directories(copies_, made);
-  else made = std::make_error_code(std::errc::io_error);
-  if (made) return Say("Saves: the folder %s cannot be used, %s", copies_.c_str(), made.message().c_str()), Start::kOff;
-  for (const fs::path& folder : {copies_, copies_.parent_path(), copies_.parent_path().parent_path()}) {
-    if (folder != "/tmp" && folder != "/data") OpenToAll(folder, 0777);
-  }
+  bool any = false;
+  for (Store& store : stores_) any |= store.on = store.place->Open();
+  if (!any) return Start::kOff;
   // A second pair is only used when the first one was left alone, so most consoles have none of the later entries.
-  bool refused = false;
-  int best = -1;
-  for (int entry = 0; entry < 2 * kPairs; ++entry) {
-    entries_[entry] = Read(entry);
-    refused |= entries_[entry].state == State::kRefused;
-    if (entries_[entry].state != State::kGood) continue;
-    const auto &found = entries_[entry].info, &other = entries_[std::max(best, 0)].info;
-    const bool newer = best < 0 || (found.owner == other.owner ? found.number > other.number : found.time > other.time);
-    if (newer) best = entry;
+  for (Store& store : stores_) {
+    for (int entry = 0; store.on && entry < 2 * kPairs; ++entry) store.entries[entry] = store.place->Read(entry, nullptr);
   }
-  const fs::path unfinished = root_ / "saves-unfinished";  // is there while a copy is put back
+  const fs::path unfinished = root_ / "saves-unfinished";
   std::error_code ignored;
-  Start result = Start::kNothing;
+  Start result = Start::kKept;
   owner_ = ReadOwner();
-  if (!fs::exists(unfinished, ignored) && HasSaves()) {
-    result = Start::kKept;
-  } else {
-    // The newest copy may turn out to be unreadable now, then the other one of its pair is as good as the last save but one.
-    std::vector<int> order;
-    if (best >= 0) order.push_back(best);
-    if (best >= 0 && entries_[best ^ 1].state == State::kGood) order.push_back(best ^ 1);
-    if (refused || best >= 0) result = Start::kFailed;
-    for (const int entry : order) {
-      std::vector<uint8_t> body;
-      if (Read(entry, &body).state != State::kGood || !WriteFile(unfinished, {}) || !Unpack(body) || !WriteOwner(entries_[entry].info.owner)) continue;
-      owner_ = entries_[entry].info.owner;
-      Say("Saves: put back from copy %d, number %llu", entry + 1, static_cast<unsigned long long>(entries_[entry].info.number));
-      result = Start::kRestored;
-      break;
-    }
+  if (fs::exists(unfinished, ignored) || !HasSaves()) {
+    result = PutBackNewest();
     // The game starts now in any case. If that failed, its new saves get an owner of their own, so the old copies are not written over.
     if (result == Start::kFailed) owner_ = 0, Say("Saves: earlier copies could not be put back, and they stay as they are");
     fs::remove(unfinished, ignored);
@@ -356,44 +438,63 @@ SaveCopies::Start SaveCopies::Begin() {
     const auto now = std::chrono::system_clock::now().time_since_epoch().count();
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     owner_ = Hash(&ticks, sizeof ticks, Hash(&now, sizeof now)) | 1;
-    if (!WriteOwner(owner_)) return Say("Saves: the app's folder cannot be written, %s", std::strerror(errno)), Start::kFailed;
+    if (!WriteOwner(owner_)) {
+      Say("Saves: the app's folder cannot be written, %s", std::strerror(errno));
+      for (Store& store : stores_) store.on = false;
+      return Start::kFailed;
+    }
   }
-  on_ = ChoosePair();
-  if (on_) Say("Saves: copies %d and %d, the newest has number %llu", 2 * pair_ + 1, 2 * pair_ + 2, static_cast<unsigned long long>(number_));
-  else Say("Saves: all places for copies are taken, so none is written");
+  for (Store& store : stores_) {
+    if (!store.on) continue;
+    store.on = ChoosePair(store);
+    number_ = std::max(number_, store.number);
+    if (store.on) Say("Saves: copies %d and %d in %s, the newest has number %llu", 2 * store.pair + 1, 2 * store.pair + 2, store.place->name(), static_cast<unsigned long long>(store.number));
+    else Say("Saves: all entries in %s are taken, so none is written there", store.place->name());
+  }
   return result;
 }
 
 SaveCopies::Result SaveCopies::Update(bool now) {
-  if (!on_) return Result::kFailed;
-  if (pause_ > 0 && !now) return --pause_, Result::kWaiting;
-  bool good = false;
+  bool on = false, good = false;
+  for (Store& store : stores_) {
+    on |= store.on;
+    if (store.pause > 0) --store.pause;
+  }
+  if (!on) return Result::kFailed;
   uint64_t fingerprint = 0;
   List(good, &fingerprint);
   if (!good) return Result::kWaiting;
-  if (fingerprint == written_) return seen_ = fingerprint, Result::kUnchanged;
-  if (fingerprint != seen_ && !now) return seen_ = fingerprint, Result::kWaiting;
-  std::vector<uint8_t> body;
-  bool empty = true;
-  bool written = false;
-  if (Pack(body, empty)) {
-    const uint64_t checksum = Hash(body.data(), body.size());
-    // No saves is never a reason to write over a copy.
-    if (empty || (number_ > 0 && checksum == checksum_)) return written_ = fingerprint, Result::kUnchanged;
-    const Info info{owner_, number_ + 1, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()), checksum};
-    const int target = 1 - newest_;
-    written = Write(2 * pair_ + target, info, body);
-    if (written) {
-      newest_ = target, number_ = info.number, checksum_ = checksum, written_ = fingerprint, failures_ = 0;
-      Say("Saves: copy %d written, number %llu, %zu KB", 2 * pair_ + target + 1, static_cast<unsigned long long>(number_), body.size() / 1024 + 1);
-      return Result::kWritten;
-    }
-  } else if (errno == EAGAIN || errno == ENOENT) {
-    return Result::kWaiting;  // the game is writing
-  } else {
-    Say("Saves: they cannot be read, %s", std::strerror(errno));
+  const auto is_due = [&](const Store& store) { return store.on && store.written != fingerprint && (store.pause == 0 || now); };
+  if (std::none_of(stores_.begin(), stores_.end(), is_due)) {
+    seen_ = fingerprint;
+    const bool all = std::all_of(stores_.begin(), stores_.end(), [&](const Store& store) { return !store.on || store.written == fingerprint; });
+    return all ? Result::kUnchanged : Result::kWaiting;
   }
-  // Tried again after a while, and less and less often, so that it never holds up a game.
-  pause_ = 20 << std::min(failures_++, 5);
-  return Result::kFailed;
+  if (fingerprint != seen_ && !now) return seen_ = fingerprint, Result::kWaiting;
+  const auto body = std::make_shared<SaveBytes>();
+  bool empty = true, written = false;
+  const bool packed = Pack(*body, empty);
+  if (!packed && (errno == EAGAIN || errno == ENOENT)) return Result::kWaiting;  // the game is writing
+  if (!packed) Say("Saves: they cannot be read, %s", std::strerror(errno));
+  const uint64_t checksum = Hash(body->data(), body->size());
+  const SaveInfo info{owner_, number_ + 1, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()), checksum};
+  for (Store& store : stores_) {
+    if (!is_due(store)) continue;
+    // No saves is never a reason to write over a copy.
+    if (packed && (empty || (store.number > 0 && checksum == store.checksum))) {
+      store.written = fingerprint;
+      continue;
+    }
+    const int target = 1 - store.newest;
+    if (packed && store.place->Write(2 * store.pair + target, info, body)) {
+      store.newest = target, store.number = info.number, store.checksum = checksum, store.written = fingerprint, store.failures = 0, written = true;
+      Say("Saves: copy %d in %s written, number %llu, %zu KB", 2 * store.pair + target + 1, store.place->name(), static_cast<unsigned long long>(info.number), body->size() / 1024 + 1);
+    } else {
+      // Tried again after a while, and less and less often, so that it never holds up a game.
+      store.pause = 20 << std::min(store.failures++, 5);
+    }
+  }
+  if (written) number_ = info.number;
+  if (written) return Result::kWritten;
+  return std::any_of(stores_.begin(), stores_.end(), [&](const Store& store) { return store.on && store.written == fingerprint; }) ? Result::kUnchanged : Result::kFailed;
 }

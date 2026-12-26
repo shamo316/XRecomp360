@@ -43,7 +43,7 @@ If the screen stays black, press the PS button and close the app. The time limit
 | `rexglue/rexglue-0.15.0-whole-numbers-and-large-packages.patch` | Copies pictures as whole numbers when a game asks for it, reads packages of any size, and repairs a crash while a thread starts |
 | `rexglue/src/` | New files for its `src/base` |
 | `rexglue/app/` | The program, its build file and the linker script |
-| `rexglue/app/saves_main.cpp` | A small app that checks on a console whether saves survive deleting the app. `MAIN=saves_main.cpp APP_ID=PPSA99876 rexglue/build-on-mac.sh` builds it |
+| `rexglue/app/saves_main.cpp` | A small app that checks on a console, with the same code as a game, whether saves survive deleting the app. `MAIN=saves_main.cpp APP_ID=PPSA99876 rexglue/build-on-mac.sh` builds it |
 | `rexglue/build-on-mac.sh` | Builds the app into `rexglue/out/PPSA99872`. Run `graphics/build-on-mac.sh` first, which makes the driver. With `test` it runs the program on Linux instead |
 | `rexglue/tools/` | Writes the made-up Xbox 360 program and the patch file |
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Tests app/save_copies.cpp on a Mac or on Linux with a pretended console: a game is deleted and installed again, calls fail, and the
+// Tests app/save_copies.cpp and app/saved_data_place.cpp on a Mac or on Linux with a pretended console: a game is deleted and installed again, calls fail, and the
 // program ends at every possible moment.
 #include "../app/save_copies.h"
+#include "../app/saved_data_place.h"
+#include "fake_save_data.h"
 
 #include <cstdio>
 #include <fstream>
@@ -10,19 +12,8 @@
 #include <string>
 
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
-
-/// Stands between the program and the folder of the copies.
-namespace fake {
-static std::string folder;
-static int calls, die_at;           // the program ends at this step, as when the console loses power
-static int refuse_from, refuse_to;  // these steps fail
-static bool Step() {
-  ++calls;
-  if (die_at && calls == die_at) _exit(9);
-  return calls < refuse_from || calls >= refuse_to;
-}
-}  // namespace fake
 
 namespace fs = std::filesystem;
 using Start = SaveCopies::Start;
@@ -57,17 +48,43 @@ static Files Saves() {
   }
   return files;
 }
+/// Everything is tested with the folder alone, with the saved data alone and with both, as in a game.
+enum Kind { kFolder, kSavedData, kBoth };
+static Kind kind;
+static const fs::path data = root / "data";
+static fs::path own = data / "4D5307DB/PPSA90001";
+static std::vector<fs::path> older;
 static SaveCopies Make() {
-  messages.clear();
-  return SaveCopies(app, fake::folder, [](const std::string& text) { messages += "  " + text + "\n"; });
+  messages.clear(), fake::Restart();
+  const SaveReport report = [](const std::string& text) { messages += "  " + text + "\n"; };
+  std::vector<std::shared_ptr<SavePlace>> places;
+  if (kind != kFolder) places.push_back(std::make_shared<SavedDataPlace>("Test", report));
+  if (kind != kSavedData) places.push_back(std::make_shared<FolderPlace>(own, report));
+  return SaveCopies(app, places, older, report);
+}
+/// The files of a copy, counted from 1, in all places.
+static std::vector<fs::path> CopyFiles(int copy) {
+  std::vector<fs::path> files;
+  const std::string number = std::to_string(copy);
+  if (kind != kFolder) files.push_back(fs::path(fake::folder) / ("SAVES" + number) / "saves.bin");
+  if (kind != kSavedData) files.push_back(own / ("copy" + number + ".sav"));
+  return files;
+}
+static bool HasCopy(int copy) {
+  for (const fs::path& file : CopyFiles(copy)) {
+    if (!fs::exists(file)) return false;
+  }
+  return true;
 }
 static void DeleteApp() {
   fs::remove_all(app);
   fs::create_directories(app);
 }
 static void NewConsole() {
-  fs::remove_all(fake::folder);
-  fake::calls = fake::die_at = fake::refuse_from = fake::refuse_to = 0;
+  fs::remove_all(fake::folder), fs::remove_all(data);
+  own = data / "4D5307DB/PPSA90001", older.clear();
+  fake::hang_at = 0, fake::refuse_mount = 0, fake::full = false;
+  fake::calls = 0, fake::die_at = fake::refuse_from = fake::refuse_to = 0;
   DeleteApp();
 }
 static void PutFirstSaves() {
@@ -79,10 +96,7 @@ static void PutFirstSaves() {
   Put("user/0000000000000000/4D5307DB/00000002/DLC/data", "from the disc");
 }
 
-int main() {
-  fake::folder = (root / "console").string();
-  SaveCopies::test_step = fake::Step;
-
+static void TestPlaces() {
   NewConsole();
   {
     SaveCopies copies = Make();
@@ -128,8 +142,10 @@ int main() {
   Check(Make().Begin() == Start::kRestored && Saves() == third, "an interrupted return is done again");
 
   // The newest copy is damaged.
-  for (const char* name : {"copy1.sav", "copy2.sav"}) {
-    std::fstream file(fs::path(fake::folder) / name, std::ios::in | std::ios::out | std::ios::binary);
+  std::vector<fs::path> pair = CopyFiles(1);
+  for (const fs::path& path : CopyFiles(2)) pair.push_back(path);
+  for (const fs::path& path : pair) {
+    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
     char number = 0;
     file.seekg(24), file.get(number);
     if (number == 3) file.seekp(200), file.put('!');
@@ -150,7 +166,7 @@ int main() {
 
   // The copies cannot be opened at the start, and the player begins a new game.
   DeleteApp();
-  fake::refuse_from = fake::calls + 2, fake::refuse_to = fake::refuse_from + 8;  // all but the folder
+  fake::refuse_from = fake::calls + (kind == kBoth ? 3 : 2), fake::refuse_to = 1000000;  // all but opening the places
   {
     SaveCopies copies = Make();
     Check(copies.Begin() == Start::kFailed, "copies that cannot be opened are reported");
@@ -162,7 +178,7 @@ int main() {
   {
     SaveCopies copies = Make();
     Check(copies.Begin() == Start::kKept && Saves() == new_game, "the new game stays");
-    Check(copies.Update(true) == Result::kWritten && fs::exists(fs::path(fake::folder) / "copy1.sav") && fs::exists(fs::path(fake::folder) / "copy3.sav"),
+    Check(copies.Update(true) == Result::kWritten && HasCopy(1) && HasCopy(3),
           "its copy goes to another place, and the old one stays");
   }
 
@@ -184,12 +200,12 @@ int main() {
   NewConsole();
   fake::refuse_from = 1, fake::refuse_to = 1000000;
   PutFirstSaves();
-  Check(Make().Begin() == Start::kOff && Saves() == old, "a console with a closed folder leaves the saves alone");
+  Check(Make().Begin() == Start::kOff && Saves() == old, "a console that refuses everything leaves the saves alone");
 
   // The program ends, or a call fails, at every single step of writing the third copy. The second or the third must come back.
   int deaths = 0, refusals = 0, returns = 0;
   for (const bool die : {true, false}) {
-    for (int step = 1; step < 200; ++step) {
+    for (int step = 1; step < 400; ++step) {
       NewConsole();
       PutFirstSaves();
       Files before, after;
@@ -233,7 +249,7 @@ int main() {
   }
 
   // One call fails while the copies are put back. Whatever the player does then, the old saves came back or are still in the console.
-  for (int step = 1; step < 200; ++step) {
+  for (int step = 1; step < 400; ++step) {
     NewConsole();
     PutFirstSaves();
     {
@@ -261,13 +277,131 @@ int main() {
       Put(kProfile + "00000001/ONE/save.dat", "new game " + std::to_string(i));
       copies.Update(true);
     }
-    std::ostringstream first;
-    first << std::ifstream(fs::path(fake::folder) / "copy1.sav", std::ios::binary).rdbuf();
-    Check(back || first.str().find(std::string("first\0save", 10)) != std::string::npos, "old saves after a refusal at step " + std::to_string(step) + " of putting back");
+    bool kept = back;
+    for (const fs::path& file : CopyFiles(1)) {
+      std::ostringstream first;
+      first << std::ifstream(file, std::ios::binary).rdbuf();
+      kept |= first.str().find(std::string("first\0save", 10)) != std::string::npos;
+    }
+    Check(kept, "old saves after a refusal at step " + std::to_string(step) + " of putting back");
   }
-  Check(deaths >= 5 && refusals >= 5 && returns >= 8, "enough steps");
+  Check(deaths >= 4 && refusals >= 4 && returns >= 8, "enough steps");
+  std::printf("%s: ended at %d steps, refused at %d and %d\n", kind == kFolder ? "folder" : kind == kSavedData ? "saved data" : "both", deaths, refusals, returns);
+}
 
+static void Play(const std::string& text) {
+  SaveCopies copies = Make();
+  copies.Begin();
+  Put(kProfile + "00000001/ONE/save.dat", text);
+  copies.Update(true);
+}
+
+/// What only happens with two places, as in a game.
+static void TestBoth() {
+  kind = kBoth;
+  // A PS5 that refuses its saved data: the folder does it all, and nothing is lost later.
+  NewConsole();
+  fake::refuse_mount = 0x809F0000;
+  PutFirstSaves();
+  {
+    SaveCopies copies = Make();
+    Check(copies.Begin() == Start::kKept && copies.Update(true) == Result::kWritten && copies.Failing(0) && !copies.Failing(1), "without saved data the folder has the copy");
+  }
+  const Files old = Saves();
+  DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves() == old, "and it comes back from there");
+  fake::refuse_mount = 0;
+  {
+    SaveCopies copies = Make();
+    Check(copies.Begin() == Start::kKept && copies.Update(true) == Result::kWritten && !copies.Failing(0) && HasCopy(1), "when the saved data works later, it gets the saves without a new save");
+  }
+
+  // Saves only in /data, from the version before, in its folder without the title id.
+  NewConsole();
+  kind = kFolder, own = data / "PPSA90001";
+  Play("old place");
+  DeleteApp();
+  kind = kBoth, older = {own}, own = data / "4D5307DB/PPSA90001";
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "old place", "saves from the old folder come back");
+  Play("goes on");
+  Check(HasCopy(1), "and go into both new places");
+
+  // The console has no room, then a call hangs. The newest saves come back from the folder, not older ones from the saved data.
+  NewConsole();
+  Play("one"), Play("two");
+  fake::full = true;
+  Play("three");
+  DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "three", "the place with the newest saves counts");
+  fake::full = false;
+  Play("four");
+  fs::remove_all(data), DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "four", "the saved data alone is enough");
+  Play("five");
+  fs::remove_all(fake::folder), DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "five", "the folder alone is enough");
+
+  // The saved data does not answer any more, at every one of its calls.
+  SavedDataPlace::patience_ms = 200;
+  int hangs = 0;
+  for (int call = 1;; ++call) {
+    NewConsole();
+    PutFirstSaves();
+    fake::hang_at = call;
+    {
+      SaveCopies copies = Make();
+      copies.Begin();
+      const Result result = copies.Update(true);
+      if (fake::console_calls < call) break;
+      ++hangs;
+      Check(result == Result::kWritten && copies.Failing(0) && !copies.Failing(1), "the folder has the copy when call " + std::to_string(call) + " hangs");
+    }
+    fake::hang_at = 0;
+    DeleteApp();
+    kind = kFolder;
+    Check(Make().Begin() == Start::kRestored && Saves() == old, "and it comes back");
+    kind = kBoth;
+  }
+  SavedDataPlace::patience_ms = 30000, fake::hang_at = 0;
+  Check(hangs >= 18, "enough calls that hang");
+
+  // The same game again with another app id: it finds the saves, and the two stay apart after that.
+  NewConsole();
+  Play("first project");
+  const fs::path first = own;
+  const auto other_console = root / "console2";  // the console's saved data belongs to one app id
+  const std::string first_console = fake::folder;
+  DeleteApp();
+  fake::folder = other_console.string(), older = {first}, own = data / "4D5307DB/PPSA90002";
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "first project", "another app id finds the saves of the same game");
+  Play("second project");
+  DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "second project", "then it has its own");
+  fake::folder = first_console, older = {own}, own = first;
+  DeleteApp();
+  Check(Make().Begin() == Start::kRestored && Saves()[kProfile + "00000001/ONE/save.dat"] == "first project", "and the first one keeps its own");
+  fs::remove_all(other_console);
+
+  // The title id.
+  std::string xex(0x60, '\0');
+  const auto put = [&](size_t at, uint32_t number) {
+    for (int i = 0; i < 4; ++i) xex[at + size_t(i)] = char(number >> (24 - 8 * i));
+  };
+  put(0, 0x58455832), put(0x14, 2), put(0x18, 0x00010100), put(0x1C, 5), put(0x20, 0x00040006), put(0x24, 0x40), put(0x4C, 0x4D5307E6);
+  const fs::path file = root / "default.xex";
+  std::ofstream(file, std::ios::binary) << xex;
+  Check(ReadTitleId(file) == 0x4D5307E6, "the title id is found");
+  std::ofstream(file, std::ios::binary) << xex.substr(0, 0x44);
+  Check(ReadTitleId(file) == 0 && ReadTitleId(root / "none") == 0, "a cut or missing program has none");
+}
+
+int main() {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  fake::folder = (root / "console").string();
+  FolderPlace::test_step = [] { return !fake::Refused(); };
+  for (const Kind one : {kFolder, kSavedData, kBoth}) kind = one, TestPlaces();
+  TestBoth();
   fs::remove_all(root);
-  std::printf("save_copies: %d checks, %d failed, ended at %d steps, refused at %d and %d\n", checks, failed, deaths, refusals, returns);
+  std::printf("save_copies: %d checks, %d failed\n", checks, failed);
   return failed != 0;
 }

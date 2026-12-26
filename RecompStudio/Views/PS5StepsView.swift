@@ -43,7 +43,7 @@ struct PS5StepsView: View {
             HStack(alignment: .firstTextBaseline) {
                 TextField("Name on the PS5", text: $title).accessibilityIdentifier("ps5.name")
                 TextField("App id", text: $appID).frame(width: 110).monospaced().accessibilityIdentifier("ps5.appID")
-                    .help("PPSA and five digits. Each game on your console needs its own. Another id starts with empty folders and without the old saves.")
+                    .help("PPSA and five digits. Each game on your console needs its own. A game with another id is another app for the console. It takes over the saves of the same game at its first start and then keeps its own.")
                 Button("Save") { recompiler.setPS5(title: title, appID: appID) }.disabled(title == output.title && appID == output.appID)
                 Divider().frame(height: 16)
                 Button(state.hasIcon ? "Change Icon…" : "Choose Icon…") { recompiler.choosePS5Icon() }

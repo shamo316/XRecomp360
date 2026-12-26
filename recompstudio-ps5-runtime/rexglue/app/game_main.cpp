@@ -6,7 +6,6 @@
 
 #include "console_drivers.h"
 #include "console_screen.h"
-#include "save_copies.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shell.h"
 
@@ -127,7 +126,7 @@ void ChooseButtonIcons(std::vector<std::string>& words) {
 /// Keeps copies of the saves until the game ends. The game never waits for this, except for putting saves back before it starts.
 class SaveKeeper {
  public:
-  SaveKeeper() {
+  explicit SaveKeeper(const std::filesystem::path& folder) : copies_(MakeSaveCopies(folder, [](const std::string& text) { Say("%s", text.c_str()); })) {
     using Start = SaveCopies::Start;
     const Start start = copies_.Begin();
     if (start == Start::kRestored) Notify("your saves from before are back");
@@ -136,13 +135,19 @@ class SaveKeeper {
       Notify(kNotCopied);
       return;
     }
-    thread_ = std::thread([this] {
+    if (copies_.Failing(0)) Notify(kNotListed);
+    thread_ = std::thread([this, listed = !copies_.Failing(0)]() mutable {
       bool told = false;
       for (int tenths = 1; !ended_; ++tenths) {
         std::this_thread::sleep_for(100ms);
-        if (tenths % 20 || copies_.Update() != SaveCopies::Result::kFailed || told) continue;
-        Notify(kNotCopied);
-        told = true;
+        if (tenths % 20) continue;
+        if (copies_.Update() == SaveCopies::Result::kFailed) {
+          if (!told) Notify(kNotCopied);
+          told = true;
+        } else if (listed && !told && copies_.Failing(0)) {
+          Notify(kNotListed);
+          listed = false;
+        }
       }
     });
   }
@@ -153,7 +158,8 @@ class SaveKeeper {
 
  private:
   static constexpr const char* kNotCopied = "saves work, but they would be gone when the game is deleted, see game.log";
-  SaveCopies copies_{DATA_FOLDER, COPIES_FOLDER, [](const std::string& text) { Say("%s", text.c_str()); }};
+  static constexpr const char* kNotListed = "saves are kept, but not in the PS5's list of saved games, see game.log";
+  SaveCopies copies_;
   std::atomic<bool> ended_ = false;
   std::thread thread_;
 };
@@ -186,7 +192,7 @@ void RunGame(const char* argument) {
   LetScreenSetPace();
   int code = -1;
   {
-    const SaveKeeper keeper;
+    const SaveKeeper keeper(folder);
     const auto guard = rex::GetLogger().AddSink(log_copy);
     code = RunReXGlue(folder, "info", settings);
   }

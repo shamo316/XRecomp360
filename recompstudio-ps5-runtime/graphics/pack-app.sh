@@ -8,8 +8,11 @@ HERE=$(cd "$(dirname "$0")" && pwd); T=$1; VULKAN=$2; PROGRAM=$3; PARAM=$4; APP=
 LIB=${PS5_PAYLOAD_SDK:?Set PS5_PAYLOAD_SDK to the folder of ps5-payload-sdk}/target/lib
 (cd "$T" && sha256sum --check --quiet "$VULKAN/runtime/libc.prx.sha256")
 STUBS=""; for name in libkernel libSceLibcInternal libSceAgc libSceAgcDriver libSceVideoOut libSceSystemService libSceAudioOut libScePad libSceUserService; do STUBS="$STUBS --stub $LIB/$name.so"; done
+for stub in $MORE_STUBS; do STUBS="$STUBS --stub $stub"; done
 rm -rf "$APP"; mkdir -p "$APP/sce_sys" "$APP/sce_module"
 "$T/tool" link --in "$PROGRAM" --out "$PROGRAM.converted" $STUBS --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name eboot.elf
+# The console's file is libSceSaveData.native.prx and the library in it libSceSaveData_native. The converter would shorten the second name.
+LC_ALL=C sed -i 's/libSceSaveData_native\.\(s\{0,1\}prx\)/libSceSaveData.native.\1/g' "$PROGRAM.converted"
 "$T/tool" self --sign --in "$PROGRAM.converted" --out "$APP/eboot.bin" --magic 0x1D3D154F
 rm "$PROGRAM.converted"
 cp "$T/libc.prx" "$APP/sce_module/"; cp "$PARAM" "$APP/sce_sys/param.json"; cp "$HERE/../selftest/icon0.png" "$APP/sce_sys/"
