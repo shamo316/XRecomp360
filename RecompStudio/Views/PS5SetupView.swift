@@ -14,6 +14,9 @@ struct PS5SetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text("It needs \(PS5Installer.spaceNeeded.formatted(.byteCount(style: .file))) of free space and an internet connection, and uses the Mac fully while it builds. That took 25 minutes on an M2 Pro. You can cancel at any time and go on later. macOS may ask to install Rosetta, which the compiler needs.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if setup.hasStarted, !setup.isRunning {
+                    Text("If an older version of the app set up the tools, only the new parts are added. That is much shorter.").fixedSize(horizontal: false, vertical: true)
+                }
                 DisclosureGroup("What it downloads") { parts.padding(.top, 6) }
                 if setup.isRunning { progress } else {
                     if let error = setup.error {

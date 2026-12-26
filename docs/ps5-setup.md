@@ -27,7 +27,7 @@ UltraPack holds keys from Sony's package formats, see [dependencies.md](dependen
 | `rexglue` | The source of ReXGlue, by commit. It is last, so that a new version of ReXGlue does not build the tools again |
 | `finish` | Deletes the downloads and stops Linux |
 
-`setup.json` in the folder says which steps are done. After a cancel or an error, **Continue** starts at the step that was not finished. When a newer app changes a step, that step and all later ones run again.
+`setup.json` in the folder says which steps are done. After a cancel or an error, **Continue** starts at the step that was not finished. When a newer app changes a step, that step and all later ones run again. The page then shows **Continue Setup**, and games wait until it is done.
 
 The path is short and has no space because the socket of Lima allows 103 bytes.
 

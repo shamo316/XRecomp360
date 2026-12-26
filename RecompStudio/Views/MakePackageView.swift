@@ -56,7 +56,7 @@ struct AutomaticPackageView: View {
                     }
                     .disabled(needsSetup)
                     .controlSize(.large)
-                    Text("\(recompiler.isBusy ? "A game you add now is made only after you press Add to Queue." : "Nothing is made before you press Start.") Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
+                    Text("\(recompiler.isBusy ? "A game you add now is made only after you press Add to Queue." : "Nothing is made before you press Start.") Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. ReXGlue comes with the app and is unpacked the first time.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     // Chosen games have their own switches in the list.
                     if !hasChosen, let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
