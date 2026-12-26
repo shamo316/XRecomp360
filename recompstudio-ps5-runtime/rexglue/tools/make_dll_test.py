@@ -4,7 +4,8 @@
 default.xex imports a function from adder.dll by number, as games do. Then it loads first.dll and second.dll by name, one after the
 other, twice. Both have the same address, so each must be gone before the other comes. All DLL files have functions with the same names
 once they are recompiled. first.dll also imports from adder.dll. The start code of each DLL leaves a number in its memory that the
-results need. The program prints "dlls: ..." lines, which ../tests/run-dlls.sh compares.
+results need. That of first.dll also reads the address of adder.dll's function from its import table, which is read-only as in real games.
+The program prints "dlls: ..." lines, which ../tests/run-dlls.sh compares.
 
 usage: make_dll_test.py <folder>
 """
@@ -14,7 +15,7 @@ import sys
 
 KERNEL = {"DbgPrint": 0x3, "HalReturnToFirmware": 0x28, "XexGetProcedureAddress": 0x197, "XexLoadImage": 0x199, "XexUnloadImage": 0x1A1}
 BASE = 0x82000000
-CODE, PDATA, DATA, EXPORTS, VARIABLES, SIZE = 0x1000, 0x3000, 0x4000, 0x5000, 0x10000, 0x20000
+CODE, PDATA, SLOTS, DATA, EXPORTS, VARIABLES, SIZE = 0x1000, 0x3000, 0x3800, 0x4000, 0x5000, 0x10000, 0x20000
 
 
 def d(op, rt, ra, imm): return op << 26 | rt << 21 | ra << 16 | imm & 0xFFFF
@@ -24,6 +25,7 @@ def lwz(r, off, base): return [d(32, r, base, off)]
 def stw(r, off, base): return [d(36, r, base, off)]
 def mr(r, s): return [31 << 26 | s << 21 | r << 16 | s << 11 | 444 << 1]
 def add(r, a, b): return [31 << 26 | r << 21 | a << 16 | b << 11 | 266 << 1]
+def sub(r, a, b): return [31 << 26 | r << 21 | b << 16 | a << 11 | 40 << 1]
 def mulli(r, a, v): return [d(7, r, a, v)]
 def bl(target): return [("bl", target)]
 
@@ -68,11 +70,18 @@ def build(path, base, functions, imports, strings=(), exports=(), dll=False, dis
         struct.pack_into(">11I", image, EXPORTS, 0x48000000, 0x00485645, 0x48000000, 0, 0, 0, 0, 0, base >> 16, len(exports), 1)
         struct.pack_into(f">{len(exports)}I", image, EXPORTS + 0x2C, *(CODE + 4 * symbols[name] for name in exports))
 
-    names, tables = b"", b""
+    names, tables, slot = b"", b"", SLOTS
     for index, (library, functions_) in enumerate(imports.items()):
         names += library.encode() + bytes(4 - len(library) % 4)
-        tables += (struct.pack(">I", 0x28 + 4 * len(functions_)) + bytes(0x20) + struct.pack(">HH", index, len(functions_))
-                   + b"".join(struct.pack(">I", base + CODE + 4 * symbols[f]) for f in functions_))
+        places = []
+        for name, ordinal in functions_.items():
+            if library.endswith(".dll"):  # the loader writes the function's address here
+                struct.pack_into(">I", image, slot, ordinal)
+                places.append(base + slot)
+                slot += 4
+            places.append(base + CODE + 4 * symbols[name])
+        tables += (struct.pack(">I", 0x28 + 4 * len(places)) + bytes(0x20) + struct.pack(">HH", index, len(places))
+                   + b"".join(struct.pack(">I", place) for place in places))
     execution = bytearray(0x18)
     struct.pack_into(">II", execution, 0, 0x11223344, 3)
     struct.pack_into(">I", execution, 0xC, 0x4D5307E8)
@@ -103,9 +112,11 @@ def build(path, base, functions, imports, strings=(), exports=(), dll=False, dis
     path.write_bytes(header + image)
 
 
-def dll(path, base, start_number, work, imports):
-    """The start code keeps start_number when it is called for the loading. work gets its argument in r31 and leaves the result in r3."""
-    start = ENTER + la(9, base + VARIABLES) + li(8, start_number) + stw(8, 0, 9) + li(3, 1) + LEAVE
+def dll(path, base, start_number, work, imports, imported=0):
+    """The start code keeps start_number when it is called for the loading. work gets its argument in r31 and leaves the result in r3.
+    imported: the address that the first place of the import table must hold by then. Any other changes the number."""
+    check = la(9, base + SLOTS) + lwz(10, 0, 9) + la(11, imported) + sub(10, 10, 11) + add(8, 8, 10) if imported else []
+    start = ENTER + li(8, start_number) + check + la(9, base + VARIABLES) + stw(8, 0, 9) + li(3, 1) + LEAVE
     main = (ENTER + stw(31, 0x80, 1) + stw(4, 0x84, 1) + mr(31, 3) + work + la(9, base + VARIABLES) + lwz(8, 0, 9) + add(3, 3, 8)
             + lwz(31, 0x80, 1) + LEAVE)
     build(path, base, {"start": start, "work": main}, imports, exports=["work"], dll=True)
@@ -114,7 +125,8 @@ def dll(path, base, start_number, work, imports):
 def write_game(folder):
     folder.mkdir(parents=True, exist_ok=True)
     dll(folder / "adder.dll", 0x88000000, 1000, mr(3, 31) + lwz(4, 0x84, 1) + add(3, 3, 4), {})                     # a + b + 1000
-    dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}})   # x + 100 + 1000 + 20000
+    dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}},
+        imported=0x88000000 + CODE + 4 * 13)  # adder.dll's work comes after 12 words of start code and one more. x + 100 + 1000 + 20000
     dll(folder / "second.dll", 0x8A000000, 30000, mulli(3, 31, 3), {})                                            # 3 x + 30000
 
     strings, place = {}, BASE + DATA

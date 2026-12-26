@@ -111,6 +111,7 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 - If the main program needs a DLL that is not in the chosen files, the copy of the game is not complete. The app says so before the long build.
 - ReXGlue puts a table for calls behind each program in the game's memory. When another DLL lies there, the app chooses a free place and writes it to the manifest as `function_table_base`.
 - ReXGlue 0.15.0 does not load the DLL files that the main program names. `rexglue-0.15.0-linked-modules.patch` adds that, and the table of linked DLL files.
+- When ReXGlue writes an address into a DLL's import table, it gives the page its old protection back. The PS5's memory code could not tell the old one, so up to version 0.4.4 the page became unreadable and the game crashed when the DLL started. Halo 3 did so on Linux and, with the PS5's answer copied, on a Mac. With the repair it reaches its main menu on the Mac. Not seen on a PS5 yet.
 - `rexglue/tests/run-dlls.sh` builds and runs a made-up game with three DLL files on Linux.
 
 ## Games on several discs

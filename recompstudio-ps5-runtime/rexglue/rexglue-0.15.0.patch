@@ -3321,7 +3321,43 @@
  u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
    bool is_physical = !!(system_heap_flags & kernel::kSystemHeapPhysical);
    auto heap = LookupHeapByType(is_physical, 4096);
-@@ -2229,6 +2256,7 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+@@ -1721,15 +1748,12 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protect) {
+     };
+     // Coalesce host pages with equal access into one Protect call.
+     u8* const heap_host_base = membase_ + heap_base_;
+-    memory::PageAccess old_protect_access;
+     u32 run_first = host_page_first;
+     rex::memory::PageAccess run_access = host_access(run_first);
+     const auto flush_run = [&](u32 run_end) {
+-      const bool first_run = run_first == host_page_first;
+       if (!rex::memory::Protect(heap_host_base + static_cast<size_t>(run_first) * host_page_size,
+                                 static_cast<size_t>(run_end - run_first) * host_page_size,
+-                                run_access,
+-                                old_protect && first_run ? &old_protect_access : nullptr)) {
++                                run_access, nullptr)) {
+         DeferLog(rex::log::Level::kError,
+                  "BaseHeap::Protect failed due to host VirtualProtect failure");
+         return false;
+@@ -1751,13 +1775,10 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protect) {
+       return false;
+     }
+-
+-    if (old_protect) {
+-      *old_protect = FromPageAccess(old_protect_access);
+-    }
+-  } else {
+-    if (old_protect) {
+-      *old_protect = page_table_[start_page_number].current_protect;
+-    }
++  }
++
++  // The page table knows it on every system. The PS5 cannot be asked, and "no access" would then be put back.
++  if (old_protect) {
++    *old_protect = page_table_[start_page_number].current_protect;
+   }
+ 
+   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
+@@ -2229,6 +2250,7 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
                                                 : rex::memory::PageAccess::kReadOnly;
    u8* protect_base = membase_ + heap_base_;
    u32 protect_system_page_first = UINT32_MAX;
@@ -3329,7 +3365,7 @@
    const DeferredLogScope deferred_logs;
    std::lock_guard lock(memory_->watch_mutex_);
    for (u32 i = system_page_first; i <= system_page_last; ++i) {
-@@ -2261,24 +2289,77 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+@@ -2261,24 +2283,77 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
          page_flags_block.notify_on_write_enable |= page_flags_bit;
        }
      }
@@ -3419,7 +3455,7 @@
    }
  }
  
-@@ -2376,7 +2457,8 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
+@@ -2376,7 +2451,8 @@ void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_pa
              page_size_ < system_page_size_
                  ? GetHostPageGuestAccess(i)
                  : ToPageAccess(page_table_[guest_page_number].current_protect);
