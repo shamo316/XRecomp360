@@ -185,9 +185,9 @@ XRecomp360 stands on the work of many others. Thank you.
 - [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly are the PS5 buttons shown in games. Licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed for this app.
 - [Sparkle](https://github.com/sparkle-project/Sparkle) by Andy Matuschak and contributors updates the app. MIT.
 - [N3 Recompiled](https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp) by Tzeentchnet is the source of known fixes for N3. BSD-3-Clause.
-- [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. BSD-3-Clause.
+- [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. Only facts were taken. BSD-3-Clause.
 
-The licence texts are in [`RecompStudio/SDKData/licences`](RecompStudio/SDKData/licences) and in the app.
+The licence texts of the first five (Xenia's is in the one of ReXGlue) are in [`RecompStudio/SDKData/licences`](RecompStudio/SDKData/licences) and in the app.
 
 **Downloaded by Set Up**
 
