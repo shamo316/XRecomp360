@@ -1,6 +1,6 @@
 #!/bin/bash
 # The steps of the setup inside the Linux virtual machine. Each can run again after it was stopped half way. usage: linux.sh <step>
-# "base" runs in the machine's own system, and the others in the x86-64 system that it unpacks.
+# "base" and "compiler" run in the machine's own system, and the others in the x86-64 system that it unpacks.
 set -eo pipefail
 export DEBIAN_FRONTEND=noninteractive LLVM_VERSION=20.1.8
 
@@ -75,4 +75,13 @@ rexglue() { # The scripts of the PS5 runtime look in /root/sdk-<version>.
   for old in /root/sdk /root/sdk-*; do [ "$old" = "$folder" ] || [ ! -f "$old.commit" ] || rm -rf "$old" "$old.commit"; done
 }
 
-case "$1" in base|packages|sources|toolkit|cxx|rexglue) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac
+compiler() { # The same Clang for ARM in the machine's own system. It needs no translation. start.sh shows it to the x86-64 system, which compiles the games with it.
+  local folder=/usr/lib/llvm-20 name
+  dpkg --configure -a
+  apt-get update -q
+  apt-get install -y -q -o Acquire::Retries=5 --no-install-recommends clang-20 lld-20 llvm-20
+  apt-get clean
+  for name in clang ld.lld llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-config; do [ -x "$folder/bin/$name" ] || { echo "$name for ARM was not installed"; exit 1; }; done
+}
+
+case "$1" in base|packages|sources|toolkit|cxx|rexglue|compiler) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac

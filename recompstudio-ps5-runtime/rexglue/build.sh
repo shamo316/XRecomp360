@@ -11,7 +11,28 @@ APP_ID=${APP_ID:-PPSA99872}; APP_TITLE=${APP_TITLE:-RecompForge picture test}
 TOOLS=${PS5_PAYLOAD_SDK:?Set PS5_PAYLOAD_SDK to the folder of ps5-payload-sdk}
 VERSION=${REXGLUE_VERSION:-0.16.0}; mkdir -p "$WORK"
 # The program is linked with every library in sdk/out, so none of another version of ReXGlue may be left there. Up to V0.4.5 no version was written down.
-if [ "$(cat "$WORK/version" 2>/dev/null)" != "$VERSION" ]; then rm -rf "$WORK/sdk" "$WORK/build"; echo "$VERSION" > "$WORK/version"; fi
+# The same goes for a change of the compiler, because Clang cannot load a header that another one compiled.
+# The setup adds the same Clang for ARM. The toolkit's programs ask llvm-config where Clang is.
+MADE=$VERSION; ARM=/usr/lib/llvm-20-arm64/bin; HOST_C=clang-20; HOST_CXX=clang++-20; COMPILERS=""
+if [ -z "$INTEL_COMPILER" ] && "$ARM/clang" --version > /dev/null 2>&1; then
+  export LLVM_CONFIG=$ARM/llvm-config; MADE="$VERSION arm64"; HOST_C="$ARM/clang --target=x86_64-linux-gnu"; HOST_CXX="$ARM/clang++ --target=x86_64-linux-gnu"
+  # The toolkit's prospero-clang starts a dozen Intel programs for each file, which takes longer than most files. These start only Clang, with the same
+  # options as prospero-clang for a file that is only compiled. Everything else still goes to prospero-clang.
+  mkdir -p "$WORK/bin"
+  for name in clang clang++; do
+    if [ $name = clang ]; then SDK_DIR=$TOOLS; MORE="-isystem $TOOLS/target/include"; LANGUAGE=""; else SDK_DIR=$TOOLS/; MORE="-stdlib++-isystem $TOOLS/target/include/c++/v1"; LANGUAGE="-frtti -fexceptions"; fi
+    cat > "$WORK/bin/$name" <<SCRIPT
+#!/bin/sh
+case " \$* " in *" -c "*) ;; *) exec $TOOLS/bin/prospero-$name "\$@" ;; esac
+export SCE_PROSPERO_SDK_DIR=$SDK_DIR
+exec $ARM/$name --start-no-unused-arguments -target x86_64-sie-ps5 -fvisibility-nodllstorageclass=default -isysroot $TOOLS $MORE \\
+  -fno-stack-protector -fno-plt -femulated-tls $LANGUAGE --end-no-unused-arguments "\$@" --start-no-unused-arguments --sysroot $TOOLS --end-no-unused-arguments
+SCRIPT
+    chmod +x "$WORK/bin/$name"
+  done
+  COMPILERS="-DCMAKE_C_COMPILER=$WORK/bin/clang -DCMAKE_CXX_COMPILER=$WORK/bin/clang++"
+fi
+if [ "$(cat "$WORK/version" 2>/dev/null)" != "$MADE" ]; then rm -rf "$WORK/sdk" "$WORK/build"; echo "$MADE" > "$WORK/version"; fi
 # The source is copied, so the original stays as it is. Only changed files are replaced, which keeps later builds short.
 rm -rf "$WORK/new"; mkdir "$WORK/new"
 (cd "$SOURCE" && tar cf - --exclude=./out --exclude=./.git .) | tar xf - -C "$WORK/new"
@@ -25,9 +46,9 @@ cmp -s "$WORK/title/new" "$WORK/title/app_title.h" || cp "$WORK/title/new" "$WOR
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLS/toolchain/prospero.cmake" -DCMAKE_C_FLAGS="-march=znver2" -DCMAKE_CXX_FLAGS="-march=znver2 -fexperimental-library -faligned-new=16" \
   -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DAPP_ID="$APP_ID" -DTITLE_DIR="$WORK/title" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
-  -DLD_LLD="$TOOLS/bin/ld.lld" -DLLVM_NM="$TOOLS/bin/llvm-nm" -DLLVM_OBJCOPY="$TOOLS/bin/llvm-objcopy" $CMAKE_EXTRA
+  -DLD_LLD="$TOOLS/bin/ld.lld" -DLLVM_NM="$TOOLS/bin/llvm-nm" -DLLVM_OBJCOPY="$TOOLS/bin/llvm-objcopy" $COMPILERS $CMAKE_EXTRA
 # ReXGlue compiles its shaders with a program that it builds for this machine first.
-CC=clang-20 CXX=clang++-20 ninja -C "$WORK/build" $NINJA_EXTRA eboot
+CC=$HOST_C CXX=$HOST_CXX ninja -C "$WORK/build" $NINJA_EXTRA eboot
 LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash
 mkdir -p "$WORK/symbols"
 for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do

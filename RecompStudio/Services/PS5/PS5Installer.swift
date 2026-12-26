@@ -4,7 +4,7 @@ import os
 import Virtualization
 
 public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
-    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, rexglue, finish
+    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, rexglue, compiler, finish
 
     public var id: String { rawValue }
 
@@ -19,6 +19,7 @@ public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
         case .cxx: "Build the C++ library"
         case .graphics: "Build the graphics driver"
         case .rexglue: "Get the source code of ReXGlue"
+        case .compiler: "Install the compiler for Apple chips"
         case .finish: "Check the result"
         }
     }
@@ -104,6 +105,7 @@ public actor PS5Installer {
             .cxx: "1 \(Catalog.llvm.sha256)",
             .graphics: "1 " + driver.finalize().map { String(format: "%02x", $0) }.joined(),
             .rexglue: "1 \(SDKCatalog.current.commit)",
+            .compiler: "1",
         ]
         return Dictionary(uniqueKeysWithValues: made.map { ($0.key.rawValue, $0.value) })
     }
@@ -270,6 +272,12 @@ public actor PS5Installer {
             try place(try await fetch(PS5SetupCatalog.llvm, onEvent), "llvm.tar.xz")
             try await inLinux("cxx", onEvent)
         case .rexglue: try await inLinux("rexglue", onEvent)
+        case .compiler:
+            try await startLinux(onEvent)
+            try await tool(toolchain.appending(path: "vm.sh"), ["bash", "/shared/setup/linux.sh", "compiler"], onEvent)
+            // This shows it to the x86-64 system, where it then has to start.
+            try await tool(kit.startScript, [], onEvent)
+            try await tool(toolchain.appending(path: "vm.sh"), ["x64", "env", "LLVM_CONFIG=/usr/lib/llvm-20-arm64/bin/llvm-config", "/root/ps5sdk/bin/prospero-clang", "--version"], onEvent)
         case .graphics:
             try await startLinux(onEvent)
             try await tool(kit.backend.appending(path: "graphics/build-on-mac.sh"), [], extra: ["OUT": "none"], onEvent)

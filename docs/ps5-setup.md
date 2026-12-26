@@ -24,7 +24,8 @@ UltraPack holds keys from Sony's package formats, see [dependencies.md](dependen
 | `sources` | The source of the PS5 toolkit, graphics driver and converter, by commit |
 | `toolkit`, `cxx` | Builds the PS5 toolkit and the C++ library |
 | `graphics` | Builds the graphics driver |
-| `rexglue` | The source of ReXGlue, by commit. It is last, so that a new version of ReXGlue does not build the tools again |
+| `rexglue` | The source of ReXGlue, by commit. It comes after the tools, so that a new version of ReXGlue does not build them again |
+| `compiler` | The same Clang 20 for ARM, in the Linux system itself. Games are compiled with it, because it needs no translation by Rosetta. It is last, so that an older setup only adds this step |
 | `finish` | Deletes the downloads and stops Linux |
 
 `setup.json` in the folder says which steps are done. After a cancel or an error, **Continue** starts at the step that was not finished. When a newer app changes a step, that step and all later ones run again. The page then shows **Continue Setup**, and games wait until it is done.
@@ -52,5 +53,14 @@ PS5_SETUP_ROOT=/short/folder FRESH_APP=/path/XRecomp360.app FRESH_GAME=/path/gam
 `PS5_SETUP_STOP=sources` cancels in that step, to test that it continues.
 
 Result on 24 December 2026, Apple silicon, macOS 27.3: the setup finished, also after a cancel in `sources`. Its C++ library, C library, start code and graphics driver are the same files as those of the older setup by hand. With it, the made-up test program and N3 became checked packages. The generated N3 code and the size of its program are the same as before. These packages were not run on a console.
+
+Result of the step `compiler` on 26 December 2026, M2 Pro, in the tools that V0.5.2 had set up: 30 seconds for this step alone, and no other step ran. The compiler has the same version as the Intel one, 20.1.2. Halo 3's program, built by both with the same build time, is the same file. `build.sh` also skips the start scripts of the toolkit for files that are only compiled, because those start a dozen Intel programs for each file.
+
+| Halo 3's PS5 program | Intel compiler | ARM compiler |
+|---|---|---|
+| The first game after the setup or an update of ReXGlue | 9:33 | 2:39 |
+| A game after another one | 3:04 | 1:19 |
+
+Without the ARM compiler, `build.sh` uses the Intel one. `INTEL_COMPILER=1` does the same for a comparison, and `SOURCE_DATE_EPOCH` sets the build time.
 
 Not tested: another Mac, a Mac without Rosetta, and macOS older than 27.3. For another person the app also needs a Developer ID signature and Apple's notarization, or macOS blocks it at the first start.

@@ -58,6 +58,7 @@ public struct PS5Toolchain: Sendable {
     static let probe = """
         S=/root/ps5sdk; T=$S/target
         echo "clang=$(clang-20 --version 2>/dev/null | head -1)"; echo "lld=$(ld.lld-20 --version 2>/dev/null)"
+        echo "arm=$(/usr/lib/llvm-20-arm64/bin/clang --version 2>/dev/null | head -1)"
         [ -x $S/bin/prospero-clang ] && [ -f $T/lib/crt1.o ] && echo toolkit=yes
         [ -f $T/lib/libc++.a ] && echo "cxx=$(sed -n 's/^#.*define _LIBCPP_VERSION \\([0-9]*\\).*/\\1/p' $T/include/c++/v1/__config | head -1)"
         R=/root/radv/work; [ -f $R/test/libradv.a ] && [ -x $R/app/tool ] && echo driver=yes
@@ -116,7 +117,7 @@ public struct PS5Toolchain: Sendable {
         func value(_ key: String) -> String? { values[key].flatMap { $0.isEmpty ? nil : $0 } }
 
         let compiler = [value("clang"), value("lld")].compactMap(\.self)
-        var reports = [PS5ToolReport(part: .compiler, state: compiler.count == 2 ? .present : .missing, detail: compiler.isEmpty ? "Neither clang-20 nor ld.lld-20 was found." : compiler.joined(separator: "\n"))]
+        var reports = [PS5ToolReport(part: .compiler, state: compiler.count == 2 ? .present : .missing, detail: compiler.isEmpty ? "Neither clang-20 nor ld.lld-20 was found." : (compiler + [value("arm").map { "For Apple chips: \($0)" } ?? "Games are compiled with the Intel one, which is slower."]).joined(separator: "\n"))]
         reports.append(PS5ToolReport(part: .toolkit, state: value("toolkit") == nil ? .missing : .present, detail: value("toolkit") == nil ? "Not found in /root/ps5sdk." : "/root/ps5sdk in the Linux build system"))
         if let number = value("cxx").flatMap(Int.init) {
             let major = number / 10_000

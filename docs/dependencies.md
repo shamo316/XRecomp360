@@ -45,6 +45,7 @@ In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudi
 |---|---|---|---|
 | Lima | 2.3.1 | https://github.com/lima-vm/lima | Apache-2.0 |
 | Ubuntu | 24.04 cloud image and 24.04.5 base archive | https://ubuntu.com | Mixed |
+| Clang, lld and the LLVM tools | 20.1.2, the packages `clang-20`, `lld-20` and `llvm-20` of Ubuntu, once for Intel and once for ARM | https://ubuntu.com | Apache-2.0 with LLVM exception |
 | LLVM source | 20.1.8 | https://github.com/llvm/llvm-project | Apache-2.0 with LLVM exception |
 | PS5 payload SDK | commit `dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0` | https://github.com/ps5-payload-dev/sdk | GPL-3.0-or-later, FreeBSD headers BSD |
 

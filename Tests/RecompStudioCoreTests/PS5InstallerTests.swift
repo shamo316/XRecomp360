@@ -50,6 +50,7 @@ import Testing
         #expect(stamps["rexglue"]?.contains(SDKCatalog.current.commit) == true)
         let steps = PS5SetupStep.allCases
         #expect(steps.firstIndex(of: .rexglue)! > steps.firstIndex(of: .graphics)!, "Every step after a changed one runs again")
+        #expect(steps.firstIndex(of: .compiler) == steps.count - 2, "A setup of V0.5.2 only adds this step")
     }
 
     @Test func removesOnlyItsOwnFolders() async throws {

@@ -13,6 +13,9 @@ struct PS5ToolchainTests {
         #expect(state(reports, .graphics) == .missing)
         #expect(state(reports, .rexglueSource) == .present)
         #expect(state(PS5Toolchain.parse("driver=yes"), .graphics) == .present)
+        func compiler(_ more: String) -> PS5ToolReport? { PS5Toolchain.parse("clang=x\nlld=y\n" + more).first { $0.part == .compiler } }
+        #expect(compiler("arm=z")?.detail == "x\ny\nFor Apple chips: z")
+        #expect(compiler("arm=")?.state == .present, "Games can also be compiled with the Intel one")
     }
 
     @Test func reportsWhatIsMissingOrTooOld() {
