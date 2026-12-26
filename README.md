@@ -14,15 +14,15 @@ You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not w
 2. Open it and drag **XRecomp360** to **Applications**.
 3. Open the app. It has no Apple signature, so macOS blocks the first start. Allow it with **Open Anyway** under **System Settings > Privacy & Security**.
 
-It was built and tested only on macOS 27.3, and not tried on a second Mac yet.
+It was built and tested on macOS 27.3. It also runs on a second Mac.
 
 From version 0.3.0 on, the app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates** has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
 
 ## Make a .pkg
 
-1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal.
+1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal. After some updates the page shows **Continue Setup**, which adds only what is new.
 2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The games move to the **Queue** page. The app does the rest there, one game after another, and shows each step.
-3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
+3. When a step cannot be done, it stops and says why. The next run goes on with what is there. **Cancel** stops the present game, and the ones that wait go on after **Continue**.
 4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
@@ -40,16 +40,25 @@ More about this:
 
 ## Games
 
-Played on one PS5 with system 13.60:
+Played on one jailbroken PS5 with system 13.60. Each result is from the version in the table:
 
-| Game | Result | Fixes in the app |
+| Game | Result | Version |
 |---|---|---|
-| Batman: Arkham Asylum | Runs without problems | Light and shadows, stutter, PS5 button icons |
-| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | Game speed |
+| Halo 3 | Plays without crashes, also after a skipped cutscene. A tiny stutter is left | 0.5.3 |
+| Assassin's Creed II | Plays without crashes. Its lights are right. A tiny stutter is left | 0.5.3 |
+| Splinter Cell: Blacklist, two discs | Plays without crashes. A tiny stutter is left. It changed its disc with 0.4.4, but disc 2 in the middle of the game was not reached | 0.5.3 |
+| Forza Motorsport 3 | Races without crashes, but the textures of the track flicker | 0.5.3 |
+| Rainbow Six: Vegas | Runs without problems | 0.5.0 |
+| Batman: Arkham Asylum | Runs without problems | 0.4.2 |
+| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
 
-The app adds these fixes by itself, for exactly the tested release of each game. They were played in packages made while the app was being built. A package from the present version was not played yet. Missing light and shadows, and old data that replaces a new picture, are now repaired for every game. Both were only seen on a Mac so far.
+Every game that was made with version 0.5.3 so far installed and played without a crash. No game was played to its end. The tiny stutter in most games and the flicker in Forza Motorsport 3 are worked on for the next version.
 
-Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. For about 100 games it knows a reported problem, and sets what helps or warns. Splinter Cell: Blacklist, on two discs, changes its disc and runs its first mission smoothly on a PS5 with version 0.4.4. Its PS5 button icons are right there, and nothing disappears any more since version 0.4.3. Its lights are right since version 0.4.4. The change to disc 2 in the middle of the game was not reached. Assassin's Creed II runs there too, and its lights are right since version 0.4.4. With version 0.5.1 it stutters. Rainbow Six: Vegas, a game with DLL files, works there with version 0.5.0, the first one with ReXGlue 0.16.0. Halo 3 works there with version 0.5.1, also after a skipped cutscene, but it stutters. Forza Motorsport 3 still crashed there with version 0.5.1, just before the first race. With version 0.5.2 all three hold 30 pictures a second most of the time, but show wrong graphics and end by themselves. Version 0.5.3 repairs the cause. It was not run on a PS5 yet. Games keep their saves when they are deleted and installed again, since version 0.4.5. Projects with several releases are refused for now.
+The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
+
+Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. For about 100 games it knows a reported problem, and sets what helps or warns. Projects with several releases are refused for now.
+
+A game keeps its saves when it is deleted and installed again. They are in the PS5's own saved data and in `/data/xrecomp360/saves`. When a game stops or stutters, its `game.log` helps to find the cause.
 
 ## From a game to a Mac program
 
