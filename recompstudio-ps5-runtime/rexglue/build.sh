@@ -1,22 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds ReXGlue 0.15.0 with the PS5 changes and one recompiled executable into a program for a jailbroken PS5.
+# Builds ReXGlue with the PS5 changes and one recompiled executable into a program for a jailbroken PS5.
 # Runs inside Linux with ps5-payload-sdk, after ../graphics/build-app.sh, which leaves the driver and the converter in its work folder.
 # The app is fake-signed: only a console that was opened for homebrew accepts it. Nothing is sent to a console.
-# usage: build.sh <rexglue 0.15.0 source> <generated folder> <game name> <folder with default.xex> <work folder> <output folder> <work folder of the driver> <PS5_Vulkan source>
+# REXGLUE_VERSION picks the patches, 0.15.0 or 0.16.0. usage: build.sh <rexglue source of that version> <generated folder> <game name> <folder with default.xex> <work folder> <output folder> <work folder of the driver> <PS5_Vulkan source>
 set -e
 # For a game, set MAIN=game_main.cpp, HOOKS, APP_ID and APP_TITLE. The folder with default.xex may then be "none": the game's files are added later.
 HERE=$(cd "$(dirname "$0")" && pwd); SOURCE=$1; GENERATED=$2; GAME=$3; FILES=$4; WORK=$5; OUT=$6; DRIVER=$7; VULKAN=$8
 APP_ID=${APP_ID:-PPSA99872}; APP_TITLE=${APP_TITLE:-RecompForge picture test}
 TOOLS=${PS5_PAYLOAD_SDK:?Set PS5_PAYLOAD_SDK to the folder of ps5-payload-sdk}
-mkdir -p "$WORK"
+VERSION=${REXGLUE_VERSION:-0.15.0}; mkdir -p "$WORK"
 # The source is copied, so the original stays as it is. Only changed files are replaced, which keeps later builds short.
 rm -rf "$WORK/new"; mkdir "$WORK/new"
 (cd "$SOURCE" && tar cf - --exclude=./out --exclude=./.git .) | tar xf - -C "$WORK/new"
-for change in "$HERE"/rexglue-0.15.0*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
+for change in "$HERE"/rexglue-$VERSION*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
 cp "$HERE"/src/* "$WORK/new/src/base/"
 python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
-ID=$(cat "$HERE"/rexglue-0.15.0*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
+ID=$(cat "$HERE"/rexglue-$VERSION*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
 mkdir -p "$WORK/title"; APP_TITLE=$APP_TITLE python3 -I -c 'import json, os; print("#define APP_TITLE " + json.dumps(os.environ["APP_TITLE"], ensure_ascii=False))' > "$WORK/title/new"
 cmp -s "$WORK/title/new" "$WORK/title/app_title.h" || cp "$WORK/title/new" "$WORK/title/app_title.h"
 # The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.
@@ -24,7 +24,8 @@ cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLS/toolchain/prospero.cmake" -DCMAKE_C_FLAGS="-march=znver2" -DCMAKE_CXX_FLAGS="-march=znver2 -fexperimental-library -faligned-new=16" \
   -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DAPP_ID="$APP_ID" -DTITLE_DIR="$WORK/title" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
   -DLD_LLD="$TOOLS/bin/ld.lld" -DLLVM_NM="$TOOLS/bin/llvm-nm" -DLLVM_OBJCOPY="$TOOLS/bin/llvm-objcopy" $CMAKE_EXTRA
-ninja -C "$WORK/build" $NINJA_EXTRA eboot
+# 0.16.0 compiles its shaders with a program that it builds for this machine first.
+CC=clang-20 CXX=clang++-20 ninja -C "$WORK/build" $NINJA_EXTRA eboot
 LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash
 mkdir -p "$WORK/symbols"; rm -f "$WORK"/symbols/*.elf
 for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do
