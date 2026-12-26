@@ -9,7 +9,8 @@
 static int file = -1;
 static intptr_t end = 0x10000000;  // Nothing begins at 0, so a mixed up offset shows.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-int getpagesize(void) { return 0x4000; }
+// Only for our own code. LLVM in the software renderer asked it too, and then took the right to write from the 4 KB pages next to its own.
+__attribute__((visibility("hidden"))) int getpagesize(void) { return 0x4000; }
 int sceKernelAllocateMainDirectMemory(size_t size, size_t alignment, int type, intptr_t* physical) {
   if (type != 0 || (size | alignment) & 0x3FFF) return (int)0x80020016;
   pthread_mutex_lock(&lock);
