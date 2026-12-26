@@ -29,7 +29,7 @@ cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 # ReXGlue compiles its shaders with a program that it builds for this machine first.
 CC=clang-20 CXX=clang++-20 ninja -C "$WORK/build" $NINJA_EXTRA eboot
 LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash
-mkdir -p "$WORK/symbols"; rm -f "$WORK"/symbols/*.elf
+mkdir -p "$WORK/symbols"
 for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do
   "$TOOLS/bin/prospero-clang" -O2 -g1 -march=znver2 -I"$HERE/../graphics/include" -Wall -Wextra -fno-builtin -c "$HERE/../graphics/src/$name.c" -o "$WORK/$name.o"
 done
@@ -53,5 +53,8 @@ app["localizedParameters"]["en-US"]["titleName"] = os.environ["APP_TITLE"]
 json.dump(app, sys.stdout, indent=2)
 PYTHON
 MORE_STUBS=$STUB.so sh "$HERE/../graphics/pack-app.sh" "$T" "$VULKAN" "$PROGRAM" "$WORK/param.json" "$OUT/$APP_ID"
+# A crash of an earlier game or build is looked up here too, so its names stay. Without the code they take about 8 MB instead of 140. The last 100 are kept.
+"$TOOLS/bin/llvm-objcopy" --only-keep-debug "$PROGRAM" "$PROGRAM.new"; mv "$PROGRAM.new" "$PROGRAM"
+ls -t "$WORK"/symbols/*.elf | tail -n +101 | while IFS= read -r old; do rm -f "$old"; done
 if [ "$FILES" != none ]; then mkdir "$OUT/$APP_ID/game"; cp "$FILES"/* "$OUT/$APP_ID/game/"; fi
 echo "$APP_TITLE $ID"

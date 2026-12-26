@@ -72,6 +72,15 @@ foreach(entry IN ITEMS
   list(APPEND module_targets ${target})
 endforeach()
 
+# Every generated file starts with the same large header, so it is compiled once and then only loaded.
+function(use_generated_header target folder)
+  file(GLOB header "${folder}/*_pch.h")
+  list(LENGTH header count)
+  if(count EQUAL 1)
+    target_precompile_headers(${target} PRIVATE "${header}")
+  endif()
+endfunction()
+
 include("${GENERATED_DIR}/sources.cmake")
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -97,6 +106,11 @@ set_property(SOURCE ${MAIN} APPEND PROPERTY COMPILE_DEFINITIONS APP_ID="${APP_ID
 if(TITLE_DIR)
   set_property(SOURCE ${MAIN} APPEND PROPERTY INCLUDE_DIRECTORIES "${TITLE_DIR}")
 endif()
+# Our own files must not get the header of the generated code.
+get_target_property(own_files eboot SOURCES)
+list(REMOVE_ITEM own_files ${GENERATED_SOURCES})
+set_source_files_properties(${own_files} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+use_generated_header(eboot "${GENERATED_DIR}")
 rexglue_apply_target_settings(eboot)
 rexglue_link_host_allocator(eboot)
 
@@ -126,12 +140,15 @@ if(dll_names)
     add_library(dll_${id} OBJECT ${GENERATED_SOURCES})
     target_include_directories(dll_${id} PRIVATE "${REXSDK_DIR}/src" "${folder}")
     target_compile_definitions(dll_${id} PRIVATE ReXRegisterModule=ReXRegisterModule_${id} ReXGetModuleImage=ReXGetModuleImage_${id})
+    use_generated_header(dll_${id} "${folder}")
     rexglue_apply_target_settings(dll_${id})
     target_link_libraries(dll_${id} PRIVATE rexbase rexppc rexkernel)
+    # CMake lists the compiled header with the objects, and the linker cannot read it.
+    set(objects "$<FILTER:$<TARGET_OBJECTS:dll_${id}>,EXCLUDE,cmake_pch[.]hxx[.]pch>")
     add_custom_command(OUTPUT dll_${id}.o
       COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/hide-names.sh" "${LD_LLD}" "${LLVM_NM}" "${LLVM_OBJCOPY}" "${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o"
-              ReXRegisterModule_${id},ReXGetModuleImage_${id} "$<TARGET_OBJECTS:dll_${id}>"
-      DEPENDS "$<TARGET_OBJECTS:dll_${id}>" hide-names.sh COMMAND_EXPAND_LISTS VERBATIM)
+              ReXRegisterModule_${id},ReXGetModuleImage_${id} "${objects}"
+      DEPENDS "${objects}" hide-names.sh COMMAND_EXPAND_LISTS VERBATIM)
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o" PROPERTIES EXTERNAL_OBJECT ON GENERATED ON)
     target_sources(eboot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dll_${id}.o")
     string(APPEND declarations "extern \"C\" void ReXRegisterModule_${id}(rex::kernel::IFunctionRegistrar*);\nextern \"C\" const rex::ppc::PPCImage* ReXGetModuleImage_${id}();\n")
@@ -146,6 +163,7 @@ static constexpr rex::kernel::LinkedModule kModules[] = {
 [[maybe_unused]] static const bool kSet = (rex::kernel::linked_modules = kModules, true);
 ]=])
   target_sources(eboot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/linked_modules.cpp")
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/linked_modules.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 endif()
 
 # Export tables register themselves from static constructors, so every library is linked whole.

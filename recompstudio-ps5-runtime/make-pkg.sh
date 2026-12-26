@@ -19,7 +19,11 @@ cp -cR "$APP" "$WORK/app"; find "$WORK/app" -name .DS_Store -delete; mkdir -p "$
 [ -f "$WORK/app/sce_sys/about/right.sprx" ] || echo "Made with PS5 RecompForge. No Sony module is included." > "$WORK/app/sce_sys/about/right.sprx"
 ultrapkg build "$WORK/app" "$WORK/pkg" --content-id "$ID" --title-id "$TITLE_ID" --title "$TITLE" --version "$VERSION" --level "${LEVEL:-4}" --temp "$WORK/temp" > "$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log"; exit 1; }
 set -- "$WORK"/pkg/*.pkg; [ $# = 1 ] && [ -f "$1" ] || { echo "No package was made"; exit 1; }
-echo "=== Checks of PS5 UltraPack"; ultrapkg validate "$1" --temp "$WORK/temp"; ultrapkg verify-blocks "$1" | grep -v "^\[blocks\]"
+echo "=== Checks of PS5 UltraPack"; ultrapkg validate "$1" --temp "$WORK/temp"
+# Not through a pipe, because the script would then not see that the check failed.
+BLOCKS=0; ultrapkg verify-blocks "$1" > "$WORK/blocks.log" 2>&1 || BLOCKS=$?
+grep -v "^\[blocks\]" "$WORK/blocks.log" || true
+[ $BLOCKS = 0 ] && grep -q '"bad":0,' "$WORK/blocks.log" || { echo "The check of the package's blocks failed"; exit 1; }
 echo "=== Check of Packwright"; "$PACKWRIGHT" verify "$1"
 echo "=== Unpacked again and compared"; ultrapkg extract-inner "$1" "$WORK/back" > "$WORK/back.log" 2>&1 || { tail -5 "$WORK/back.log"; exit 1; }
 (cd "$APP" && find . -type f ! -path './sce_sys/*' ! -name .DS_Store | sort) > "$WORK/files"

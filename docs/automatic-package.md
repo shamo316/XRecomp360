@@ -43,7 +43,7 @@ The unpacked game is about as large as the package, and larger than everything e
 | PS5 program | 126 to 189 MB | Stays, so that a new name, icon or setting needs no build |
 | Settings, logs, history | Under 1 MB | Stay |
 
-The compiled code and the program with its symbols, which a crash is looked up in, are in the Linux system and not in the project.
+The compiled code and the program with its symbols, which a crash is looked up in, are in the Linux system and not in the project. The names of the last 100 builds stay there, so a crash of an earlier game can still be looked up.
 
 The unpacked game stays when:
 
