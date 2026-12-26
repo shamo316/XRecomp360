@@ -546,3 +546,27 @@
  REX_TEST_CASE("files: StfsCreateDevice refuses a length, a handle and a volume it does not serve",
                "[kernel][files]") {
    KernelFixture fixture([](const std::filesystem::path& root) {
+--- a/src/codegen/builder/system.cpp
++++ b/src/codegen/builder/system.cpp
+@@ -89,8 +89,8 @@
+ 
+ template <>
+ bool Build<PPC_INST_DB16CYC>(BuilderContext& ctx) {
+-  // Xenon 16 cycle delay hint, no effect in recompiled code
+-  (void)ctx;
++  // A title waits in a loop with this. The pause leaves the core to its other hardware thread.
++  ctx.Println("\tsimde_mm_pause();");
+   return true;
+ }
+ 
+--- a/src/codegen/output_stamp.cpp
++++ b/src/codegen/output_stamp.cpp
+@@ -60,6 +60,8 @@
+   accumulator += "sdk=";
+   accumulator += sdk_version;
+   accumulator += '\n';
++  // The version stays the same when only this package changes the translation. A higher number makes every title's code again.
++  accumulator += "translation=2\n";
+ 
+   for (const auto& flag : flag_values) {
+     accumulator += "flag=";
