@@ -1,0 +1,1537 @@
+--- a/include/rex/kernel/heap.h
++++ b/include/rex/kernel/heap.h
+@@ -550,7 +550,7 @@
+    */
+   void EnableAccessCallbacks(u32 physical_address, u32 length,
+                              bool enable_invalidation_notifications, bool enable_data_providers);
+-  /** Takes the host access from the writable pages of a physical range. */
++  /** Takes the host access from the pages of a physical range that the title can use. */
+   void WatchReads(u32 physical_address, u32 length);
+ 
+   /** Ends the wait for a read of one host page. The caller holds watch_mutex_. */
+--- a/src/gpu/xenos/CMakeLists.txt
++++ b/src/gpu/xenos/CMakeLists.txt
+@@ -34,6 +34,7 @@
+     vulkan/vulkan_xenos_graphics_driver.cpp
+     vulkan/vulkan_xenos_provider.cpp
+     vulkan/builtin_geometry_shader.cpp
++    vulkan/command_recorder.cpp
+     vulkan/deferred_command_buffer.cpp
+     vulkan/command_processor.cpp
+     vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -760,6 +760,7 @@
+     REXGPU_ERROR("indirect buffer is outside physical memory");
+     return;
+   }
++  OnHostRead(ptr, count * sizeof(u32));
+   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
+   reader.SetWriteOffset(count * sizeof(u32));
+   do {
+@@ -1178,6 +1179,9 @@
+   REX_PROFILE_SCOPE("Wait for register or memory");
+   do {
+     if (attempts == 0) {
++      if (is_memory) {
++        OnHostRead(poll_reg_addr & ~u32(3), sizeof(u32));
++      }
+       DeliverReadbacks();
+     }
+     // The guest may wait for ring space before it writes what this packet waits on. A wait in an
+@@ -1260,6 +1264,7 @@
+   u32 write_data = reader->ReadAndSwap<u32>();
+   u32 value;
+   if (wait_info & 0x10) {
++    OnHostRead(poll_reg_addr & ~u32(3), sizeof(u32));
+     value = LoadAcquireSwapped(physical_memory_, poll_reg_addr);
+   } else {
+     value = ReadRegisterValue(poll_reg_addr);
+@@ -1561,6 +1566,7 @@
+   if (!xlat_address) {
+     return true;
+   }
++  OnHostRead(address, size_dwords * sizeof(u32));
+   switch (type) {
+     case 0:
+       WriteALURangeFromMem(index, xlat_address, size_dwords);
+@@ -1609,6 +1615,7 @@
+   if (!shader_ucode) {
+     return true;
+   }
++  OnHostRead(addr, size_dwords * sizeof(u32));
+   auto shader = LoadShader(shader_type, addr, shader_ucode, size_dwords);
+   switch (shader_type) {
+     case xenos::ShaderType::kVertex:
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -316,6 +316,9 @@
+    */
+   virtual void DeliverReadbacks() {}
+ 
++  /** Tells that this thread reads guest memory itself, which no read watch sees. */
++  virtual void OnHostRead([[maybe_unused]] u32 address, [[maybe_unused]] u32 length) {}
++
+   /**
+    * Gives the title the occlusion query results that are there, without waiting for the GPU. The
+    * title sees by its own mark in the memory which ones are missing.
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -30,12 +30,15 @@
+   std::atomic<u32> waited_us = 0; /**< Time that the thread waited for the graphics processor. */
+   std::atomic<u32> had_no_work_us = 0; /**< Time that the thread waited for work from the title. */
+   std::atomic<u32> computed_us = 0; /**< Processor time of the thread. */
++  std::atomic<u32> recorded_us = 0; /**< Time of the thread that writes the driver's commands. */
+   std::atomic<u32> draws = 0;
+   std::atomic<u32> waited_for_shaders_us = 0;
+   std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
+   std::atomic<u32> longest_shader_us = 0;
+   std::atomic<u32> all_shaders_us = 0;
+   std::atomic<u32> shaders_improved = 0; /**< Optimized pipelines that replaced quickly made ones. */
++  std::atomic<u32> waits_for_results = 0; /**< The thread waited, because the title reads what a shader wrote. */
++  std::atomic<u32> waited_for_results_us = 0;
+   std::atomic<u32> results_read = 0; /**< Parts of pictures that the title reads. */
+ 
+   /** Call on a creation thread after each pipeline. */
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -38,6 +38,9 @@
+   REX_SETTING(bool, quick_pipelines, false,
+               "Create the pipelines that a draw waits for without the driver's optimizations, and "
+               "replace them with optimized ones created in the background");
++  REX_SETTING(bool, recording_thread, false,
++              "Write the commands for the driver on a thread of their own, while the next draws are "
++              "prepared", kRequiresRestart);
+   REX_SETTING(bool, submit_on_primary_buffer_end, true,
+               "Submit command buffer when PM4 primary buffer ends");
+   REX_SETTING(bool, dynamic_rendering, true,
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -124,17 +124,23 @@
+     if (kept.title_data.empty()) {
+       kept.title_data.resize(page_size);
+     }
+-    for (u32 i = 0; i < page_size / kGuestPageSize; ++i) {
++    for (u32 i = 0; i < std::min(page_size / kGuestPageSize, kMostKeptBlocks); ++i) {
+       const u32 at = page_start + i * kGuestPageSize;
+-      if (at >= start && at + kGuestPageSize <= end) {
+-        kept.blocks |= 1 << i;
+-        std::memcpy(kept.title_data.data() + i * kGuestPageSize, memory + i * kGuestPageSize,
+-                    kGuestPageSize);
++      const u32 from = std::max(at, start), to = std::min(at + kGuestPageSize, end);
++      if (from >= to) {
++        continue;
+       }
++      KeptPart& part = kept.parts[i];
++      const KeptPart added = {static_cast<u16>(from - at), static_cast<u16>(to - at)};
++      // Only one part of a block is remembered, so one that does not touch it takes its place.
++      if (part.end && added.start <= part.end && part.start <= added.end) {
++        part = {std::min(part.start, added.start), std::max(part.end, added.end)};
++      } else {
++        part = added;
++      }
++      std::memcpy(kept.title_data.data() + (from - page_start), memory + (from - page_start),
++                  to - from);
+     }
+-    if (!kept.blocks) {
+-      kept_pages_.erase(page);
+-    }
+   };
+   const u32 page_first = start >> page_size_log2_, page_last = (end - 1) >> page_size_log2_;
+   if (!kept_pages_.empty() && page_last - page_first > 1) {
+@@ -148,24 +154,51 @@
+   }
+ }
+ 
+-u32 SharedMemory::GetKeptBlocks(u32 page, const u8* title_data) {
++const std::array<SharedMemory::KeptPart, SharedMemory::kMostKeptBlocks>* SharedMemory::GetKeptParts(
++    u32 page, const u8* title_data) {
+   const auto found = kept_pages_.find(page);
+   if (found == kept_pages_.end()) {
+-    return 0;
++    return nullptr;
+   }
+   KeptPage& kept = found->second;
+-  for (u32 i = 0; i < 32; ++i) {
+-    const u32 at = i * kGuestPageSize;
+-    if ((kept.blocks >> i & 1) &&
+-        std::memcmp(kept.title_data.data() + at, title_data + at, kGuestPageSize) != 0) {
+-      kept.blocks &= ~(static_cast<u32>(1) << i);
++  bool is_any_kept = false;
++  for (u32 i = 0; i < kMostKeptBlocks; ++i) {
++    KeptPart& part = kept.parts[i];
++    const u32 at = i * kGuestPageSize + part.start;
++    if (part.end && std::memcmp(kept.title_data.data() + at, title_data + at,
++                                part.end - part.start) != 0) {
++      part = {};
+     }
++    is_any_kept = is_any_kept || part.end;
+   }
+-  const u32 blocks = kept.blocks;
+-  if (!blocks) {
++  if (!is_any_kept) {
+     kept_pages_.erase(found);
++    return nullptr;
+   }
+-  return blocks;
++  return &kept.parts;
++}
++
++void SharedMemory::GiveBackWhereWrittenByGPU(u32 start, std::span<const u8> data,
++                                             IPhysicalWriteListener* listener) {
++  const u32 length = static_cast<u32>(data.size());
++  if (length == 0 || start >= kBufferSize || length > kBufferSize - start) {
++    return;
++  }
++  // A write by the title to such a page waits for the lock, so its data comes after this.
++  auto lock = AcquireLock();
++  for (u32 at = start; at < start + length;) {
++    const u32 page = at >> page_size_log2_;
++    const u32 end = std::min(start + length, (page + 1) << page_size_log2_);
++    if (system_page_flags_valid_[page >> 6] & system_page_flags_valid_and_gpu_written_[page >> 6] &
++        (u64{1} << (page & 63))) {
++      if (u8* destination =
++              GetPhysicalForWriteback(physical_memory_, listener, at, end - at)) {
++        std::memcpy(destination, data.data() + (at - start), end - at);
++        KeepResultsInSharedPages(at, end - at);
++      }
++    }
++    at = end;
++  }
+ }
+ 
+ void SharedMemory::InvalidateAllPages() {
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -11,10 +11,12 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <cstdint>
+ #include <memory>
+ #include <mutex>
++#include <span>
+ #include <utility>
+ #include <unordered_map>
+ #include <vector>
+@@ -183,10 +185,26 @@
+    */
+   void KeepResultsInSharedPages(u32 start, u32 length);
+ 
++  /**
++   * Copies an older GPU result to the title's memory, only to pages where the newest data is still
++   * from the GPU. The title can already use the others for something else.
++   */
++  void GiveBackWhereWrittenByGPU(u32 start, std::span<const u8> data,
++                                 IPhysicalWriteListener* listener);
++
+  protected:
+   static constexpr u32 kGuestPageSize = 4096;
+-  /** The 4 KiB blocks of a host page, one bit each, in which the GPU result is still the newest. */
+-  u32 GetKeptBlocks(u32 page, const u8* title_data);
++  /** A part of a 4 KiB block, empty when end is 0. */
++  struct KeptPart {
++    u16 start = 0;
++    u16 end = 0;
++  };
++  static constexpr u32 kMostKeptBlocks = 32;
++  /**
++   * The parts of the 4 KiB blocks of a host page in which the GPU result is still the newest, or
++   * null without any.
++   */
++  const std::array<KeptPart, kMostKeptBlocks>* GetKeptParts(u32 page, const u8* title_data);
+   bool HasKeptPages() const { return !kept_pages_.empty(); }
+ 
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+@@ -235,7 +253,7 @@
+ 
+  private:
+   struct KeptPage {
+-    u32 blocks = 0;
++    std::array<KeptPart, kMostKeptBlocks> parts;
+     std::vector<u8> title_data;
+   };
+   std::unordered_map<u32, KeptPage> kept_pages_;  // used by the GPU thread only
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1424,6 +1424,11 @@
+   }
+ 
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
++#ifndef REXGLUE_ENABLE_PROFILING  // its zones are places in the commands of a whole submission
++  if (GetVulkanSettings().recording_thread.Get() && !command_recorder_.Initialize()) {
++    REXGPU_WARN("No thread for writing the driver's commands, they are written in between");
++  }
++#endif
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   InitializeGPUTiming();
+ #endif
+@@ -1439,6 +1444,9 @@
+ 
+ void VulkanCommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
++  command_recorder_.Shutdown();
++  is_recording_ = false;
++  is_recorder_used_ = false;
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+@@ -1469,8 +1477,12 @@
+     }
+   }
+   readback_buffers_.clear();
+-  memexport_pending_.clear();
+-  DestroyMemexportReadbackBuffer();
++  results_to_copy_.clear();
++  late_results_to_copy_.clear();
++  DestroyMemexportReadback(memexport_readback_);
++  for (MemexportReadback& readback : late_memexport_readbacks_) {
++    DestroyMemexportReadback(readback);
++  }
+ 
+   resolve_downscale_buffer_size_ = 0;
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+@@ -1846,6 +1858,7 @@
+   REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
+ 
+   gpu::vulkan::picture_counts.Finished();
++  CopyLateMemexports();
+   AwaitLatePipelines();
+   // A driver can take minutes for a pipeline, or never finish it. A picture without its draws is
+   // better than none for that long.
+@@ -3108,6 +3121,8 @@
+ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
+                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+   ++gpu::vulkan::picture_counts.draws;
++  HandOverCommands();
++  SubmitEarly();
+ 
+   const xenos::RegisterFile& regs = *register_file_;
+   auto draw_fail = [&](const char* stage) {
+@@ -3234,6 +3249,11 @@
+             index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
+       return draw_fail("primitive_processing");
+     }
++    if (primitive_processing_result.index_buffer_type ==
++            PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted &&
++        regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().source_select == xenos::SourceSelect::kDMA) {
++      NoteHostRead(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)], index_count * 4);
++    }
+     if (!primitive_processing_result.host_draw_vertex_count) {
+       return true;
+     }
+@@ -3669,7 +3689,7 @@
+     }
+     if (memexport_total_size) {
+       if (GetXenosSettings().readback_memexport_fast.Get()) {
+-        IssueDrawMemexportReadbackDeferred(memexport_total_size);
++        NoteMemexportsForReadback();
+       } else {
+         DeliverReadbacks();
+         IssueDrawMemexportReadbackFullPath(memexport_total_size);
+@@ -3761,7 +3781,12 @@
+   return true;
+ }
+ 
+-bool VulkanCommandProcessor::CreateMemexportReadbackBuffer(u32 size) {
++bool VulkanCommandProcessor::EnsureMemexportReadback(MemexportReadback& readback, u32 size) {
++  constexpr u32 kSmallest = 1024 * 1024;
++  if (size <= readback.size) {
++    return true;
++  }
++  size = std::max(kSmallest, std::bit_ceil(size));
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+@@ -3779,101 +3804,285 @@
+     dfn.vkFreeMemory(device, memory, nullptr);
+     return false;
+   }
+-  DestroyMemexportReadbackBuffer();
+-  memexport_readback_buffer_ = buffer;
+-  memexport_readback_memory_ = memory;
+-  memexport_readback_mapping_ = static_cast<u8*>(mapping);
+-  memexport_readback_size_ = size;
++  DestroyMemexportReadback(readback);
++  readback.buffer = buffer;
++  readback.memory = memory;
++  readback.mapping = static_cast<u8*>(mapping);
++  readback.size = size;
+   return true;
+ }
+ 
+-void VulkanCommandProcessor::DestroyMemexportReadbackBuffer() {
++void VulkanCommandProcessor::DestroyMemexportReadback(MemexportReadback& readback) {
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+-  if (memexport_readback_mapping_) {
+-    dfn.vkUnmapMemory(device, memexport_readback_memory_);
++  if (readback.mapping) {
++    dfn.vkUnmapMemory(device, readback.memory);
+   }
+-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+-                                             memexport_readback_buffer_);
+-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, memexport_readback_memory_);
+-  memexport_readback_mapping_ = nullptr;
+-  memexport_readback_size_ = 0;
+-  memexport_readback_used_ = 0;
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, readback.buffer);
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, readback.memory);
++  readback = {};
+ }
+ 
+-// A title can write other results to the same memory several times in a frame, such as what each view
+-// of the scene can see. It has to get those of the last draw and not those of an earlier one.
+-bool VulkanCommandProcessor::IssueDrawMemexportReadbackDeferred(u32 total_size) {
+-  if (!total_size || memexport_ranges_.empty()) {
+-    return true;
++void VulkanCommandProcessor::CopyMemexports(MemexportReadback& readback,
++                                            std::vector<PhysicalRange>& ranges) {
++  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
++  SubmitBarriers(true);
++  size_t copied = 0;
++  for (PhysicalRange& range : ranges) {
++    const u32 length = std::min(range.length, readback.size - readback.used);
++    if (length == 0) {
++      break;
++    }
++    VkBufferCopy region = {};
++    region.srcOffset = range.address;
++    region.dstOffset = readback.used;
++    region.size = length;
++    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback.buffer, 1,
++                                             &region);
++    readback.pending.push_back({range.address, length, readback.used});
++    readback.used += length;
++    if (length < range.length) {
++      range.address += length;
++      range.length -= length;
++      break;
++    }
++    ++copied;
+   }
++  ranges.erase(ranges.begin(), ranges.begin() + static_cast<ptrdiff_t>(copied));
++  PushBufferMemoryBarrier(readback.buffer, 0, readback.used, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                          VK_ACCESS_HOST_READ_BIT);
++  readback.submission = GetCurrentSubmission();
++}
+ 
+-  constexpr u32 kSmallestBuffer = 1024 * 1024;
+-  constexpr u32 kLargestBuffer = 64 * 1024 * 1024;
+-  if (total_size > memexport_readback_size_ - memexport_readback_used_) {
+-    // Nothing uses the buffer after this.
++void VulkanCommandProcessor::InvalidateMemexportReadback(const MemexportReadback& readback) {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  VkMappedMemoryRange range = {};
++  range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++  range.memory = readback.memory;
++  range.offset = 0;
++  range.size = VK_WHOLE_SIZE;
++  vulkan_device->GetFunctions().vkInvalidateMappedMemoryRanges(vulkan_device->GetDevice(), 1,
++                                                               &range);
++}
++
++static u32 GetTotalLength(const std::vector<PhysicalRange>& ranges, u32 most) {
++  u64 total = 0;
++  for (const PhysicalRange& range : ranges) {
++    total += range.length;
++  }
++  return static_cast<u32>(std::min<u64>(total, most));
++}
++
++/** Returns true when a part of the range was not on the list before. */
++static bool AddRangeOnce(std::vector<PhysicalRange>& ranges, PhysicalRange added) {
++  const auto is_within = [](const PhysicalRange& inner, const PhysicalRange& outer) {
++    return inner.address >= outer.address &&
++           u64{inner.address} + inner.length <= u64{outer.address} + outer.length;
++  };
++  if (std::ranges::any_of(ranges, [&](const auto& range) { return is_within(added, range); })) {
++    return false;
++  }
++  std::erase_if(ranges, [&](const auto& range) { return is_within(range, added); });
++  ranges.push_back(added);
++  return true;
++}
++
++bool VulkanCommandProcessor::DoesTitleReadMemexport(u32 address, u32 length) {
++  // The title gets a new result in time until it had the chance to read it in some frames.
++  constexpr u32 kFirstFrames = 8;
++  // Titles use memory again for something else, so a read does not count forever.
++  constexpr u32 kFramesAfterRead = 60;
++  constexpr u64 kFramesBetweenWatches = 30;
++  ResolveWatch& watch = resolve_watches_[BuildReadbackResolveKey(address, length)];
++  if (!watch.is_memexport) {
++    watch.is_memexport = true;
++    watch.frames_in_time = kFirstFrames;
++    watch.frame = frame_current_ - 1;
++  }
++  if (watch.is_read) {
++    watch.is_read = false;
++    watch.frames_in_time = kFramesAfterRead;
++  }
++  if (frame_current_ - watch.frame >= (watch.frames_in_time ? 1 : kFramesBetweenWatches)) {
++    watch.frame = frame_current_;
++    write_watch_.WatchPhysicalReads({address, length});
++    if (watch.frames_in_time) {
++      --watch.frames_in_time;
++    }
++  }
++  return watch.frames_in_time != 0;
++}
++
++void VulkanCommandProcessor::NoteMemexportsForReadback() {
++  const bool is_late_allowed = GetXenosSettings().readback_memexport_late.Get();
++  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
++    const PhysicalRange range = {memexport_range.base_address_dwords << 2,
++                                 memexport_range.size_bytes};
++    if (range.length &&
++        AddRangeOnce(is_late_allowed && !DoesTitleReadMemexport(range.address, range.length)
++                         ? late_results_to_copy_
++                         : results_to_copy_,
++                     range)) {
++      // Until the title has the result, a write next to it must not bring back what was there.
++      shared_memory_->KeepResultsInSharedPages(range.address, range.length);
++    }
++  }
++}
++
++void VulkanCommandProcessor::OnHostRead(u32 address, u32 length) {
++  NoteHostRead(address, length);
++  address &= kPhysicalAddressMask;
++  if (std::ranges::any_of(results_to_copy_, [&](const PhysicalRange& range) {
++        return range.address < u64{address} + length && address < u64{range.address} + range.length;
++      })) {
+     DeliverReadbacks();
+-    if (total_size > memexport_readback_size_ &&
+-        (total_size > kLargestBuffer ||
+-         !CreateMemexportReadbackBuffer(std::max(kSmallestBuffer, std::bit_ceil(total_size))))) {
+-      return IssueDrawMemexportReadbackFullPath(total_size);
++  }
++}
++
++void VulkanCommandProcessor::NoteHostRead(u32 address, u32 length) {
++  address &= kPhysicalAddressMask;
++  const auto note = [&](u32 start, u32 size) {
++    if (start < u64{address} + length && address < u64{start} + size) {
++      const auto found = resolve_watches_.find(BuildReadbackResolveKey(start, size));
++      if (found != resolve_watches_.end()) {
++        found->second.is_read = true;
++      }
++      return true;
+     }
++    return false;
++  };
++  std::erase_if(late_results_to_copy_, [&](const PhysicalRange& range) {
++    if (!note(range.address, range.length)) {
++      return false;
++    }
++    AddRangeOnce(results_to_copy_, range);
++    return true;
++  });
++  for (const MemexportReadback& readback : late_memexport_readbacks_) {
++    for (const PendingReadback& pending : readback.pending) {
++      note(pending.address, pending.length);
++    }
+   }
++}
+ 
+-  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+-  SubmitBarriers(true);
++void VulkanCommandProcessor::CopyLateMemexports() {
++  if (late_results_to_copy_.empty()) {
++    return;
++  }
++  const auto free = std::ranges::find_if(late_memexport_readbacks_, [](const auto& readback) {
++    return readback.pending.empty();
++  });
++  if (free == late_memexport_readbacks_.end()) {
++    return;  // the next frame copies them
++  }
++  if (!EnsureMemexportReadback(
++          *free, GetTotalLength(late_results_to_copy_, kLargestMemexportReadback))) {
++    REXGPU_ERROR("Failed to create a Vulkan memexport readback buffer");
++    late_results_to_copy_.clear();
++    return;
++  }
++  CopyMemexports(*free, late_results_to_copy_);
++}
+ 
+-  const u32 first_offset = memexport_readback_used_;
+-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+-    VkBufferCopy readback_region = {};
+-    readback_region.srcOffset = memexport_range.base_address_dwords << 2;
+-    readback_region.dstOffset = memexport_readback_used_;
+-    readback_region.size = memexport_range.size_bytes;
+-    if (!readback_region.size) {
+-      continue;
++void VulkanCommandProcessor::DeliverLateMemexports() {
++  while (true) {
++    // The oldest first, a later result can be for the same memory.
++    MemexportReadback* oldest = nullptr;
++    for (MemexportReadback& readback : late_memexport_readbacks_) {
++      if (!readback.pending.empty() && readback.submission <= submission_completed_ &&
++          (!oldest || readback.submission < oldest->submission)) {
++        oldest = &readback;
++      }
+     }
+-    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(),
+-                                             memexport_readback_buffer_, 1, &readback_region);
+-    memexport_pending_.push_back({memexport_range.base_address_dwords << 2,
+-                                  memexport_range.size_bytes, memexport_readback_used_});
+-    memexport_readback_used_ += memexport_range.size_bytes;
++    if (!oldest) {
++      return;
++    }
++    InvalidateMemexportReadback(*oldest);
++    for (const PendingReadback& pending : oldest->pending) {
++      shared_memory_->GiveBackWhereWrittenByGPU(
++          pending.address, {oldest->mapping + pending.offset, pending.length},
++          primitive_processor_.get());
++    }
++    oldest->pending.clear();
++    oldest->used = 0;
+   }
+-  PushBufferMemoryBarrier(memexport_readback_buffer_, first_offset, total_size,
+-                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+-                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+-  memexport_readback_submission_ = GetCurrentSubmission();
+-  return true;
+ }
+ 
++void VulkanCommandProcessor::ForgetLateMemexports(u32 address, u32 length) {
++  const u64 end = u64{address} + length;
++  for (MemexportReadback& readback : late_memexport_readbacks_) {
++    for (size_t i = 0; i < readback.pending.size();) {
++      const PendingReadback pending = readback.pending[i];
++      const u64 pending_end = u64{pending.address} + pending.length;
++      if (pending.address >= end || pending_end <= address) {
++        ++i;
++        continue;
++      }
++      readback.pending.erase(readback.pending.begin() + static_cast<ptrdiff_t>(i));
++      if (pending.address < address) {
++        readback.pending.insert(readback.pending.begin() + static_cast<ptrdiff_t>(i++),
++                                {pending.address, address - pending.address, pending.offset});
++      }
++      if (pending_end > end) {
++        const u32 cut = static_cast<u32>(end - pending.address);
++        readback.pending.insert(readback.pending.begin() + static_cast<ptrdiff_t>(i++),
++                                {static_cast<u32>(end), static_cast<u32>(pending_end - end),
++                                 pending.offset + cut});
++      }
++    }
++    if (readback.pending.empty()) {
++      readback.used = 0;
++    }
++  }
++}
++
++// A title can write other results to the same memory several times in a frame, such as what each view
++// of the scene can see. It has to get those of the last draw and not those of an earlier one.
+ void VulkanCommandProcessor::DeliverReadbacks() {
+   PollOcclusionResults(false);
+-  if (memexport_pending_.empty()) {
++  DeliverLateMemexports();
++  if (GetXenosSettings().readback_memexport_late.Get()) {
++    TakeTitleReads();
++  }
++  if (results_to_copy_.empty()) {
+     return;
+   }
+ 
+-  CheckSubmissionFenceAndDeviceLoss(memexport_readback_submission_);
+-  if (submission_completed_ >= memexport_readback_submission_) {
+-    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+-    VkMappedMemoryRange readback_memory_range = {};
+-    readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+-    readback_memory_range.memory = memexport_readback_memory_;
+-    readback_memory_range.offset = 0;
+-    readback_memory_range.size = VK_WHOLE_SIZE;
+-    vulkan_device->GetFunctions().vkInvalidateMappedMemoryRanges(vulkan_device->GetDevice(), 1,
+-                                                                 &readback_memory_range);
+-    for (const PendingReadback& pending : memexport_pending_) {
+-      if (u8* destination =
+-              GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+-                                      pending.address, pending.length)) {
+-        std::memcpy(destination, memexport_readback_mapping_ + pending.offset, pending.length);
++  const auto from = std::chrono::steady_clock::now();
++  ++gpu::vulkan::picture_counts.waits_for_results;
++  last_frame_with_wait_ = frame_current_;
++  MemexportReadback& readback = memexport_readback_;
++  while (!results_to_copy_.empty()) {
++    if (!BeginSubmission(true) ||
++        !EnsureMemexportReadback(
++            readback, GetTotalLength(results_to_copy_, kLargestMemexportReadback))) {
++      REXGPU_ERROR("Failed to begin a Vulkan memexport readback");
++      results_to_copy_.clear();
++      break;
++    }
++    CopyMemexports(readback, results_to_copy_);
++    CheckSubmissionFenceAndDeviceLoss(readback.submission);
++    if (submission_completed_ >= readback.submission) {
++      InvalidateMemexportReadback(readback);
++      for (const PendingReadback& pending : readback.pending) {
++        ForgetLateMemexports(pending.address, pending.length);
++        if (u8* destination =
++                GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
++                                        pending.address, pending.length)) {
++          std::memcpy(destination, readback.mapping + pending.offset, pending.length);
++          shared_memory_->KeepResultsInSharedPages(pending.address, pending.length);
++        }
+       }
++    } else {
++      REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
++      results_to_copy_.clear();
+     }
+-  } else {
+-    REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
++    readback.pending.clear();
++    readback.used = 0;
+   }
+-  memexport_pending_.clear();
+-  memexport_readback_used_ = 0;
++  gpu::vulkan::picture_counts.waited_for_results_us += gpu::vulkan::MicrosecondsSince(from);
+ }
+ 
+ void VulkanCommandProcessor::PushDebugMarker(std::string_view label) {
+@@ -3934,19 +4143,16 @@
+   return IssueCopyReadbackResolvePath();
+ }
+ 
+-// Only the first access to a host page is seen, and the title can have other data next to a result in
+-// the same page. A small result is then given back whole. Of a large one the title gets the shared
+-// page, and the rest once it reads there.
+-u32 VulkanCommandProcessor::GetResolvePartsThatTitleReads(u32 address, u32 length,
+-                                                          std::array<PhysicalRange, 2>& parts) {
+-  constexpr u32 kFirstWatches = 4;
+-  constexpr u64 kFramesBetweenWatches = 60;
++// Bytes around a result that lie in the same host pages. The heap at 0xE0000000 begins 4 KB into one.
++static u32 GetReadWatchMargin() {
++  static const u32 margin = static_cast<u32>(rex::memory::GetPageSize()) + 4096;
++  return margin;
++}
++
++void VulkanCommandProcessor::TakeTitleReads() {
+   constexpr size_t kMostResults = 4096;
+   constexpr u32 kSmallResult = 64 * 1024;
+-  static const u32 page_size = static_cast<u32>(rex::memory::GetPageSize());
+-  // The heap at 0xE0000000 begins 4 KB into a host page.
+-  const u32 near = page_size + 4096;
+-
++  const u32 near = GetReadWatchMargin();
+   std::array<u32, 64> reads;
+   const u32 read_count = write_watch_.TakePhysicalReads(reads);
+   for (u32 i = 0; i < read_count; ++i) {
+@@ -3971,16 +4177,35 @@
+         }
+       }
+       watch.is_read = true;
++      const auto late = std::ranges::find_if(late_results_to_copy_, [&](const auto& range) {
++        return range.address == start && range.length == size;
++      });
++      if (late != late_results_to_copy_.end()) {
++        AddRangeOnce(results_to_copy_, *late);
++        late_results_to_copy_.erase(late);
++      }
+       if (++gpu::vulkan::picture_counts.results_read <= 50) {
+-        REXGPU_INFO("The title reads the picture part at {:08X}, {} KB, so it gets it back", start,
+-                    size >> 10);
++        REXGPU_INFO("The title reads the {} at {:08X}, {} KB, so it gets it back",
++                    watch.is_memexport ? "shader result" : "picture part", start, size >> 10);
+       }
+     }
+   }
+-
+   if (resolve_watches_.size() >= kMostResults) {
+     resolve_watches_.clear();
+   }
++}
++
++// Only the first access to a host page is seen, and the title can have other data next to a result in
++// the same page. A small result is then given back whole. Of a large one the title gets the shared
++// page, and the rest once it reads there.
++u32 VulkanCommandProcessor::GetResolvePartsThatTitleReads(u32 address, u32 length,
++                                                          std::array<PhysicalRange, 2>& parts) {
++  constexpr u32 kFirstWatches = 4;
++  constexpr u64 kFramesBetweenWatches = 60;
++  const u32 near = GetReadWatchMargin();
++
++  TakeTitleReads();
++
+   ResolveWatch& watch = resolve_watches_[BuildReadbackResolveKey(address, length)];
+   if (watch.is_read) {
+     parts[0] = {address, length};
+@@ -4023,6 +4248,12 @@
+     std::array<PhysicalRange, 2> parts;
+     const u32 count = GetResolvePartsThatTitleReads(written_address, written_length, parts);
+     for (u32 i = 0; i < count; ++i) {
++      // The title can look there after the next fence, so one wait is enough for all parts until then.
++      if (GetXenosSettings().readback_memexport_late.Get() &&
++          !texture_cache_->IsDrawResolutionScaled()) {
++        AddRangeOnce(results_to_copy_, parts[i]);
++        continue;
++      }
+       if (!ReadBackResolve(parts[i].address, parts[i].length)) {
+         return false;
+       }
+@@ -4294,6 +4525,7 @@
+ 
+     u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+                                               written_address, written_length);
++    ForgetLateMemexports(written_address, written_length);
+     if (destination) {
+       std::memcpy(destination, readback.mapped_data[read_index], written_length);
+       shared_memory_->KeepResultsInSharedPages(written_address, written_length);
+@@ -4834,6 +5066,7 @@
+ 
+   if (!submission_open_) {
+     submission_open_ = true;
++    draws_in_submission_ = 0;
+     pipeline_cache_->UseImprovedPipelines(GetCurrentSubmission(), submission_completed_);
+ 
+     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
+@@ -4954,6 +5187,87 @@
+       std::chrono::steady_clock::now() - from);
+ }
+ 
++bool VulkanCommandProcessor::BeginRecording() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++
++  if (command_buffers_writable_.empty()) {
++    CommandBuffer command_buffer;
++    VkCommandPoolCreateInfo command_pool_create_info;
++    command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
++    command_pool_create_info.pNext = nullptr;
++    command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
++    command_pool_create_info.queueFamilyIndex = vulkan_device->GetQueueFamilyGraphicsCompute();
++    if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
++                                &command_buffer.pool) != VK_SUCCESS) {
++      REXGPU_FAIL(false, "Failed to create a Vulkan command pool");
++    }
++    VkCommandBufferAllocateInfo command_buffer_allocate_info;
++    command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
++    command_buffer_allocate_info.pNext = nullptr;
++    command_buffer_allocate_info.commandPool = command_buffer.pool;
++    command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++    command_buffer_allocate_info.commandBufferCount = 1;
++    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
++                                     &command_buffer.buffer) != VK_SUCCESS) {
++      REXGPU_ERROR("Failed to allocate a Vulkan command buffer");
++      dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
++      return false;
++    }
++    command_buffers_writable_.push_back(command_buffer);
++  }
++  const CommandBuffer command_buffer = command_buffers_writable_.back();
++  if (dfn.vkResetCommandPool(device, command_buffer.pool, 0) != VK_SUCCESS) {
++    REXGPU_FAIL(false, "Failed to reset a Vulkan command pool");
++  }
++  VkCommandBufferBeginInfo command_buffer_begin_info;
++  command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++  command_buffer_begin_info.pNext = nullptr;
++  command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++  command_buffer_begin_info.pInheritanceInfo = nullptr;
++  if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
++    REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
++  }
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS
++  recording_timestamp_slot_ = gpu_timing_
++                                  ? gpu_timestamp_ring_.BeginSubmission(GetCurrentSubmission())
++                                  : GPUTimestampRing::kNoSlot;
++  if (recording_timestamp_slot_ != GPUTimestampRing::kNoSlot) {
++    dfn.vkCmdResetQueryPool(command_buffer.buffer, gpu_timestamp_pool_, 2 * recording_timestamp_slot_, 2);
++    dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                            gpu_timestamp_pool_, 2 * recording_timestamp_slot_);
++  }
++#endif
++  is_recording_ = true;
++  return true;
++}
++
++void VulkanCommandProcessor::SubmitEarly() {
++  constexpr u32 kDrawsPerSubmission = 400;
++  constexpr u64 kFramesAfterWait = 10;
++  if (!submission_open_ || ++draws_in_submission_ < kDrawsPerSubmission ||
++      frame_current_ - last_frame_with_wait_ > kFramesAfterWait || !late_pipelines_.empty() ||
++      !CanEndSubmissionImmediately()) {
++    return;
++  }
++  EndSubmission(false);
++}
++
++void VulkanCommandProcessor::HandOverCommands() {
++  constexpr size_t kLeastElements = 32 * 1024 / sizeof(uintmax_t);
++  if (!command_recorder_.IsRunning() || !submission_open_ ||
++      deferred_command_buffer_.GetSize() < kLeastElements) {
++    return;
++  }
++  // Commands that bind a pipeline which is still being made wait for it at the end.
++  if (!late_pipelines_.empty() || (!is_recording_ && !BeginRecording())) {
++    return;
++  }
++  command_recorder_.Record(deferred_command_buffer_, command_buffers_writable_.back().buffer);
++  is_recorder_used_ = true;
++}
++
+ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+   REX_PROFILE_SCOPE("Submission");
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+@@ -4986,31 +5300,6 @@
+       }
+       semaphores_free_.push_back(semaphore);
+     }
+-    if (command_buffers_writable_.empty()) {
+-      CommandBuffer command_buffer;
+-      VkCommandPoolCreateInfo command_pool_create_info;
+-      command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+-      command_pool_create_info.pNext = nullptr;
+-      command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+-      command_pool_create_info.queueFamilyIndex = vulkan_device->GetQueueFamilyGraphicsCompute();
+-      if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
+-                                  &command_buffer.pool) != VK_SUCCESS) {
+-        REXGPU_FAIL(false, "Failed to create a Vulkan command pool");
+-      }
+-      VkCommandBufferAllocateInfo command_buffer_allocate_info;
+-      command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+-      command_buffer_allocate_info.pNext = nullptr;
+-      command_buffer_allocate_info.commandPool = command_buffer.pool;
+-      command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-      command_buffer_allocate_info.commandBufferCount = 1;
+-      if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
+-                                       &command_buffer.buffer) != VK_SUCCESS) {
+-        REXGPU_ERROR("Failed to allocate a Vulkan command buffer");
+-        dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
+-        return false;
+-      }
+-      command_buffers_writable_.push_back(command_buffer);
+-    }
+   }
+ 
+   bool is_closing_frame = is_swap && frame_open_;
+@@ -5086,29 +5375,11 @@
+ 
+     SubmitBarriers(true);
+ 
+-    REX_ASSERT(!command_buffers_writable_.empty());
+-    CommandBuffer command_buffer = command_buffers_writable_.back();
+-    if (dfn.vkResetCommandPool(device, command_buffer.pool, 0) != VK_SUCCESS) {
+-      REXGPU_FAIL(false, "Failed to reset a Vulkan command pool");
++    if (!is_recording_ && !BeginRecording()) {
++      return false;
+     }
+-    VkCommandBufferBeginInfo command_buffer_begin_info;
+-    command_buffer_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+-    command_buffer_begin_info.pNext = nullptr;
+-    command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-    command_buffer_begin_info.pInheritanceInfo = nullptr;
+-    if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+-      REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
+-    }
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-    const u32 timestamp_slot = gpu_timing_
+-                                   ? gpu_timestamp_ring_.BeginSubmission(GetCurrentSubmission())
+-                                   : GPUTimestampRing::kNoSlot;
+-    if (timestamp_slot != GPUTimestampRing::kNoSlot) {
+-      dfn.vkCmdResetQueryPool(command_buffer.buffer, gpu_timestamp_pool_, 2 * timestamp_slot, 2);
+-      dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+-                              gpu_timestamp_pool_, 2 * timestamp_slot);
+-    }
+-#endif
++    is_recording_ = false;
++    const CommandBuffer command_buffer = command_buffers_writable_.back();
+ #ifdef REXGLUE_ENABLE_PROFILING
+     static constexpr tracy::SourceLocationData kSubmissionLocation = {
+         "Submission", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+@@ -5117,14 +5388,21 @@
+                                         deferred_command_buffer_.GetProfileZones().GetZoneCount(),
+                                         &kSubmissionLocation);
+ #endif
+-    deferred_command_buffer_.Execute(command_buffer.buffer);
++    if (is_recorder_used_) {
++      // It holds the last commands of the submission too, as they come after the others.
++      command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer);
++      command_recorder_.Finish();
++      is_recorder_used_ = false;
++    } else {
++      deferred_command_buffer_.Execute(command_buffer.buffer);
++    }
+ #ifdef REXGLUE_ENABLE_PROFILING
+     gpu_profile_zones_->EndSubmission();
+ #endif
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-    if (timestamp_slot != GPUTimestampRing::kNoSlot) {
++    if (recording_timestamp_slot_ != GPUTimestampRing::kNoSlot) {
+       dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+-                              gpu_timestamp_pool_, 2 * timestamp_slot + 1);
++                              gpu_timestamp_pool_, 2 * recording_timestamp_slot_ + 1);
+     }
+ #endif
+     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -33,6 +33,7 @@
+ #include <rex/xenos/register.h>
+ #include "gpu/xenos/draw_state.h"
+ #include "gpu/xenos/vulkan/constant_buffer_binding.h"
++#include "gpu/xenos/vulkan/command_recorder.h"
+ #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+ #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
+ #include "gpu/xenos/vulkan/pipeline_cache.h"
+@@ -469,10 +470,21 @@
+   u32 GetResolvePartsThatTitleReads(u32 address, u32 length, std::array<PhysicalRange, 2>& parts);
+   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
+   /** Copies the results of a draw to host memory, for DeliverReadbacks to give to the title. */
+-  bool IssueDrawMemexportReadbackDeferred(u32 total_size);
++  void NoteMemexportsForReadback();
++  /** Watches for reads by the title. A result that it was seen reading has to be there in time. */
++  bool DoesTitleReadMemexport(u32 address, u32 length);
++  /** Notes which of the watched results the title read since the last call. */
++  void TakeTitleReads();
+   void DeliverReadbacks() override;
+-  bool CreateMemexportReadbackBuffer(u32 size);
+-  void DestroyMemexportReadbackBuffer();
++  void OnHostRead(u32 address, u32 length) override;
++  /** The same in the middle of a draw, so the title's results come in time from the next frame. */
++  void NoteHostRead(u32 address, u32 length);
++  /** Copies the results that the title was not seen reading, without waiting for the GPU. */
++  void CopyLateMemexports();
++  /** Gives the title the late results that the GPU is done with. */
++  void DeliverLateMemexports();
++  /** The title gets something newer there. */
++  void ForgetLateMemexports(u32 address, u32 length);
+ 
+   void SplitPendingBarrier();
+ 
+@@ -630,6 +642,21 @@
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
+ 
++  /** Begins the command buffer for the open submission. */
++  bool BeginRecording();
++  /** Gives the commands so far to the recording thread, when they are enough for it. */
++  void HandOverCommands();
++  CommandRecorder command_recorder_;
++  /**
++   * Submits a part of a frame when the title needs results of the frame in time. The graphics
++   * processor is done with most of it then when the thread has to wait.
++   */
++  void SubmitEarly();
++  u32 draws_in_submission_ = 0;
++  u64 last_frame_with_wait_ = 0;
++  bool is_recording_ = false;     /**< The command buffer of the open submission has begun. */
++  bool is_recorder_used_ = false; /**< The thread has commands of the open submission. */
++
+   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
+   std::vector<SparseBufferBind> sparse_buffer_binds_;
+   /** Filled from SparseBufferBind on submission because pBinds must point into a stable vector. */
+@@ -801,6 +828,8 @@
+     u64 frame = 0;
+     u32 count = 0;
+     bool is_read = false;
++    bool is_memexport = false;
++    u32 frames_in_time = 0; /**< A memexport result, still in time for the title in so many frames. */
+     bool is_start_shared = false; /**< The title uses something in front of it in its first host page. */
+     bool is_end_shared = false;   /**< The same behind it, in its last host page. */
+   };
+@@ -810,14 +839,28 @@
+     u32 length;
+     u32 offset;
+   };
+-  // Results in the order of the draws, a later one can go to the same memory.
+-  std::vector<PendingReadback> memexport_pending_;
+-  VkBuffer memexport_readback_buffer_ = VK_NULL_HANDLE;
+-  VkDeviceMemory memexport_readback_memory_ = VK_NULL_HANDLE;
+-  u8* memexport_readback_mapping_ = nullptr;
+-  u32 memexport_readback_size_ = 0;
+-  u32 memexport_readback_used_ = 0;
+-  u64 memexport_readback_submission_ = 0;
++  struct MemexportReadback {
++    VkBuffer buffer = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    u8* mapping = nullptr;
++    u32 size = 0;
++    u32 used = 0;
++    u64 submission = 0;
++    std::vector<PendingReadback> pending; /**< What the copies in the buffer are. */
++  };
++  static constexpr u32 kLargestMemexportReadback = 64 * 1024 * 1024;
++  /** Makes the unused buffer at least as large. */
++  bool EnsureMemexportReadback(MemexportReadback& readback, u32 size);
++  void DestroyMemexportReadback(MemexportReadback& readback);
++  /** Copies the part of the ranges that fits, and takes it off the list. */
++  void CopyMemexports(MemexportReadback& readback, std::vector<PhysicalRange>& ranges);
++  void InvalidateMemexportReadback(const MemexportReadback& readback);
++  // Where shaders wrote, each place once. It is copied when the title can look there, so that it gets
++  // the result of the last draw, and one copy is enough for many draws.
++  std::vector<PhysicalRange> results_to_copy_;
++  std::vector<PhysicalRange> late_results_to_copy_;
++  MemexportReadback memexport_readback_;
++  std::array<MemexportReadback, kMaxFramesInFlight> late_memexport_readbacks_;
+ 
+ #ifdef REXGLUE_ENABLE_PROFILING
+   std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+@@ -829,6 +872,7 @@
+   bool gpu_timing_ = false;
+   VkQueryPool gpu_timestamp_pool_ = VK_NULL_HANDLE;
+   GPUTimestampRing gpu_timestamp_ring_;
++  u32 recording_timestamp_slot_ = GPUTimestampRing::kNoSlot;
+   GPUTimeCounters gpu_time_counters_;
+ #endif
+ 
+--- a/src/gpu/xenos/vulkan/command_recorder.cpp
++++ b/src/gpu/xenos/vulkan/command_recorder.cpp
+@@ -0,0 +1,85 @@
++/**
++ * @file        command_recorder.cpp
++ * @brief       Thread that writes finished parts of a submission to its Vulkan command buffer.
++ *
++ * Added for XRecomp360.
++ */
++
++#include "gpu/xenos/vulkan/command_recorder.h"
++
++#include <chrono>
++#include <utility>
++
++#include "gpu/xenos/host/picture_counts.h"
++
++namespace rex::gpu::vulkan {
++
++bool CommandRecorder::Initialize() {
++  is_ending_ = false;
++  thread_ = rex::platform::Thread::Create({}, [this]() { Run(); });
++  if (!thread_) {
++    return false;
++  }
++  thread_->SetName("Vulkan Commands");
++  return true;
++}
++
++void CommandRecorder::Shutdown() {
++  if (!thread_) {
++    return;
++  }
++  {
++    std::lock_guard<std::mutex> lock(mutex_);
++    is_ending_ = true;
++  }
++  has_work_.notify_one();
++  rex::platform::Wait(thread_.get(), false);
++  thread_.reset();
++}
++
++void CommandRecorder::Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer) {
++  Part part;
++  part.commands = &commands;
++  part.command_buffer = command_buffer;
++  {
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (!unused_streams_.empty()) {
++      part.stream = std::move(unused_streams_.back());
++      unused_streams_.pop_back();
++    }
++    commands.SwapStream(part.stream);
++    parts_.push_back(std::move(part));
++  }
++  has_work_.notify_one();
++}
++
++void CommandRecorder::Finish() {
++  std::unique_lock<std::mutex> lock(mutex_);
++  is_finished_.wait(lock, [this]() { return parts_.empty() && !is_writing_; });
++}
++
++void CommandRecorder::Run() {
++  std::unique_lock<std::mutex> lock(mutex_);
++  while (true) {
++    has_work_.wait(lock, [this]() { return !parts_.empty() || is_ending_; });
++    if (parts_.empty()) {
++      return;
++    }
++    Part part = std::move(parts_.front());
++    parts_.pop_front();
++    is_writing_ = true;
++    lock.unlock();
++    const auto from = std::chrono::steady_clock::now();
++    part.commands->Execute(part.stream, part.command_buffer);
++    part.stream.Clear();
++    gpu::vulkan::picture_counts.recorded_us += gpu::vulkan::MicrosecondsSince(from);
++    lock.lock();
++    unused_streams_.push_back(std::move(part.stream));
++    is_writing_ = false;
++    if (parts_.empty()) {
++      is_finished_.notify_one();
++    }
++  }
++}
++
++}  // namespace rex::gpu::vulkan
+--- a/src/gpu/xenos/vulkan/command_recorder.h
++++ b/src/gpu/xenos/vulkan/command_recorder.h
+@@ -0,0 +1,58 @@
++/**
++ * @file        command_recorder.h
++ * @brief       Thread that writes finished parts of a submission to its Vulkan command buffer.
++ *
++ * Added for XRecomp360.
++ */
++
++#pragma once
++
++#include <condition_variable>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#include <rex/platform/thread.h>
++#include "gpu/xenos/vulkan/deferred_command_buffer.h"
++
++namespace rex::gpu::vulkan {
++
++/**
++ * A driver needs a good part of the time of a draw to write it to a command buffer. This thread does
++ * that while the command processor thread is already at the next draws. All methods are for the
++ * command processor thread.
++ */
++class CommandRecorder {
++ public:
++  ~CommandRecorder() { Shutdown(); }
++
++  /** Starts the thread. False when the system has none left. */
++  bool Initialize();
++  void Shutdown();
++  bool IsRunning() const { return thread_ != nullptr; }
++
++  /** Takes the commands, which are empty then, and writes them after those from before. */
++  void Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer);
++  /** Waits until all commands are written. The caller can use the command buffer then. */
++  void Finish();
++
++ private:
++  struct Part {
++    DeferredCommandBuffer::Stream stream;
++    const DeferredCommandBuffer* commands = nullptr;
++    VkCommandBuffer command_buffer = VK_NULL_HANDLE;
++  };
++  void Run();
++
++  std::mutex mutex_;
++  std::condition_variable has_work_;
++  std::condition_variable is_finished_;
++  std::deque<Part> parts_;
++  std::vector<DeferredCommandBuffer::Stream> unused_streams_;
++  bool is_writing_ = false;
++  bool is_ending_ = false;
++  std::unique_ptr<rex::platform::Thread> thread_;
++};
++
++}  // namespace rex::gpu::vulkan
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -31,7 +31,11 @@
+   command_stream_.Clear();
+ }
+ 
+-void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
++void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) const {
++  Execute(command_stream_, command_buffer);
++}
++
++void DeferredCommandBuffer::Execute(const Stream& commands, VkCommandBuffer command_buffer) const {
+   REX_PROFILE_SCOPE("Command list writing");
+ 
+   const gpu::vulkan::VulkanDevice::Functions& dfn =
+@@ -46,8 +50,8 @@
+     label.pLabelName = reinterpret_cast<const char*>(args) + sizeof(ArgsDebugUtilsLabel);
+     return label;
+   };
+-  const uintmax_t* stream = command_stream_.Data();
+-  size_t stream_remaining = command_stream_.Size();
++  const uintmax_t* stream = commands.Data();
++  size_t stream_remaining = commands.Size();
+   bool pipeline_missing = false;
+   while (stream_remaining) {
+     const CommandHeader& header = *reinterpret_cast<const CommandHeader*>(stream);
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -16,6 +16,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include <rex/assert.h>
+@@ -32,12 +33,60 @@
+ 
+ class DeferredCommandBuffer {
+  public:
++  enum class Command : u8 {
++    kVkBeginRenderPass,
++    kVkBeginQuery,
++    kVkBindDescriptorSets,
++    kVkBindIndexBuffer,
++    kVkBindPipeline,
++    kVkBindPipelineLater,
++    kVkBindVertexBuffers,
++    kVkClearAttachments,
++    kVkClearColorImage,
++    kVkCopyBuffer,
++    kVkCopyBufferToImage,
++    kVkCopyQueryPoolResults,
++    kVkDispatch,
++    kVkDraw,
++    kVkDrawIndexed,
++    kVkEndQuery,
++    kVkEndRenderPass,
++    kVkBeginRendering,
++    kVkEndRendering,
++    kVkPipelineBarrier,
++    kVkPushConstants,
++    kVkResetQueryPool,
++    kVkSetBlendConstants,
++    kVkSetDepthBias,
++    kVkSetDepthBias2EXT,
++    kVkSetScissor,
++    kVkSetStencilCompareMask,
++    kVkSetStencilReference,
++    kVkSetStencilWriteMask,
++    kVkSetViewport,
++    kVkBeginDebugUtilsLabel,
++    kVkEndDebugUtilsLabel,
++    kVkInsertDebugUtilsLabel,
++#ifdef REXGLUE_ENABLE_PROFILING
++    kBeginProfileZone,
++    kEndProfileZone,
++#endif
++  };
++  using Stream = gpu::DeferredStream<Command>;
++
+   DeferredCommandBuffer(const VulkanCommandProcessor& command_processor,
+                         size_t initial_size_bytes = size_t{1024} * 1024);
+ 
+   void Reset();
+-  void Execute(VkCommandBuffer command_buffer);
++  void Execute(VkCommandBuffer command_buffer) const;
+ 
++  /** Writes commands that were taken with SwapStream. Can be called on another thread. */
++  void Execute(const Stream& commands, VkCommandBuffer command_buffer) const;
++  /** Takes the commands so far, in exchange for an empty stream. */
++  void SwapStream(Stream& stream) { std::swap(command_stream_, stream); }
++  /** Size of the commands so far, in elements of the stream. */
++  size_t GetSize() const { return command_stream_.Size(); }
++
+   /** Debug utils labels, which Execute drops when the instance lacks VK_EXT_debug_utils. */
+   void CmdVkBeginDebugUtilsLabel(std::string_view label) {
+     WriteDebugUtilsLabel(Command::kVkBeginDebugUtilsLabel, label);
+@@ -397,45 +446,6 @@
+ #endif
+ 
+  private:
+-  enum class Command : u8 {
+-    kVkBeginRenderPass,
+-    kVkBeginQuery,
+-    kVkBindDescriptorSets,
+-    kVkBindIndexBuffer,
+-    kVkBindPipeline,
+-    kVkBindPipelineLater,
+-    kVkBindVertexBuffers,
+-    kVkClearAttachments,
+-    kVkClearColorImage,
+-    kVkCopyBuffer,
+-    kVkCopyBufferToImage,
+-    kVkCopyQueryPoolResults,
+-    kVkDispatch,
+-    kVkDraw,
+-    kVkDrawIndexed,
+-    kVkEndQuery,
+-    kVkEndRenderPass,
+-    kVkBeginRendering,
+-    kVkEndRendering,
+-    kVkPipelineBarrier,
+-    kVkPushConstants,
+-    kVkResetQueryPool,
+-    kVkSetBlendConstants,
+-    kVkSetDepthBias,
+-    kVkSetDepthBias2EXT,
+-    kVkSetScissor,
+-    kVkSetStencilCompareMask,
+-    kVkSetStencilReference,
+-    kVkSetStencilWriteMask,
+-    kVkSetViewport,
+-    kVkBeginDebugUtilsLabel,
+-    kVkEndDebugUtilsLabel,
+-    kVkInsertDebugUtilsLabel,
+-#ifdef REXGLUE_ENABLE_PROFILING
+-    kBeginProfileZone,
+-    kEndProfileZone,
+-#endif
+-  };
+ 
+   /** A label's length, followed by its characters and a terminating zero. */
+   struct ArgsDebugUtilsLabel {
+@@ -450,7 +460,6 @@
+     args_ptr[sizeof(ArgsDebugUtilsLabel) + label.size()] = 0;
+   }
+ 
+-  using Stream = gpu::DeferredStream<Command>;
+   using CommandHeader = Stream::Header;
+   static constexpr size_t kCommandHeaderSizeElements = Stream::kHeaderSizeElements;
+ #ifdef REXGLUE_ENABLE_PROFILING
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -325,12 +325,18 @@
+       if (HasKeptPages()) {
+         for (u32 page = 0; page < upload_buffer_pages; ++page) {
+           const VkDeviceSize page_start = static_cast<VkDeviceSize>(page) << GetPageSizeLog2();
+-          u32 kept = GetKeptBlocks(upload_range_start + page, upload_source + page_start);
+-          for (VkDeviceSize block = page_start; kept; kept >>= 1, block += kGuestPageSize) {
+-            if (kept & 1) {
+-              end_region(block);
+-              region_start = block + kGuestPageSize;
++          const auto* const kept =
++              GetKeptParts(upload_range_start + page, upload_source + page_start);
++          if (!kept) {
++            continue;
++          }
++          VkDeviceSize block = page_start;
++          for (const KeptPart& part : *kept) {
++            if (part.end) {
++              end_region(block + part.start);
++              region_start = block + part.end;
+             }
++            block += kGuestPageSize;
+           }
+         }
+       }
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -93,6 +93,9 @@
+               "Read the memexport results back together, before the title is told that they are "
+               "there, instead of waiting for the GPU after each draw. On Direct3D 12 the title gets "
+               "the results of an earlier draw instead when they are ready");
++  REX_SETTING(bool, readback_memexport_late, false,
++              "Wait for the GPU only for the memexport results that the title was seen reading. It "
++              "gets the others a few frames later. Vulkan only, with readback_memexport_fast");
+   REX_SETTING(
+       bool, async_shader_compilation, true,
+       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -2480,7 +2480,7 @@
+   }
+   u32 run_first = page_first;
+   for (u32 i = page_first; i <= page_last + 1; ++i) {
+-    if (i <= page_last && GetHostPageGuestAccess(i) == rex::memory::PageAccess::kReadWrite) {
++    if (i <= page_last && GetHostPageGuestAccess(i) != rex::memory::PageAccess::kNoAccess) {
+       pages[(base + i) >> 6] |= static_cast<u64>(1) << ((base + i) & 63);
+       continue;
+     }
+--- a/tests/unit/gpu/late_results_test.cpp
++++ b/tests/unit/gpu/late_results_test.cpp
+@@ -0,0 +1,98 @@
++/**
++ * @file        tests/unit/gpu/late_results_test.cpp
++ * @brief       GPU results that share a host page with data of the title, and results given back late.
++ *
++ * Added for XRecomp360.
++ */
++
++#include "rex_test.h"
++
++#include <cstring>
++#include <vector>
++
++#include <rex/guest.h>
++#include <rex/types.h>
++
++#include "fake_title_context.h"
++#include "gpu_test_double.h"
++#include "test_memory.h"
++
++namespace {
++
++using rex::test::FakeTitleContext;
++
++class Shared final : public rex::gpu::SharedMemory {
++ public:
++  explicit Shared(FakeTitleContext& title) : SharedMemory(title, title) { InitializeCommon(); }
++  using SharedMemory::GetKeptParts;
++  using SharedMemory::GetPageSizeLog2;
++
++ protected:
++  bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
++    for (const auto& [start, count] : ranges) {
++      MarkRangeValid(start << GetPageSizeLog2(), count << GetPageSizeLog2(), false);
++    }
++    return true;
++  }
++};
++
++rex::u8* At(FakeTitleContext& title, rex::u32 address, rex::u32 length) {
++  return reinterpret_cast<rex::u8*>(title.GetWritablePhysicalSpan({address, length})->data());
++}
++
++TEST_CASE("A GPU result in a part of a guest page stays when the title writes next to it", "[gpu]") {
++  rex::test::ReleaseTestMemory();
++  FakeTitleContext title(rex::test::GetTestMemory());
++  Shared shared(title);
++  const rex::u32 page_size = 1u << shared.GetPageSizeLog2();
++  if (page_size <= 4096) {
++    SKIP("Host pages are as small as those of the title");
++  }
++  const rex::u32 page = 0x100000 >> shared.GetPageSizeLog2(), start = 0x100000;
++  rex::u8* const memory = At(title, start, page_size);
++  std::memset(memory, 1, page_size);
++  shared.KeepResultsInSharedPages(start + 0x1100, 0x1000);
++
++  memory[0x10FF] = 2;
++  memory[0x2100] = 2;
++  const auto* parts = shared.GetKeptParts(page, memory);
++  REQUIRE(parts);
++  CHECK((*parts)[0].end == 0);
++  CHECK((*parts)[1].start == 0x100);
++  CHECK((*parts)[1].end == 0x1000);
++  CHECK((*parts)[2].start == 0);
++  CHECK((*parts)[2].end == 0x100);
++
++  memory[0x1100] = 2;
++  parts = shared.GetKeptParts(page, memory);
++  REQUIRE(parts);
++  CHECK((*parts)[1].end == 0);
++  CHECK((*parts)[2].end == 0x100);
++  memory[0x2000] = 2;
++  CHECK_FALSE(shared.GetKeptParts(page, memory));
++}
++
++TEST_CASE("A late GPU result does not replace newer data of the title", "[gpu]") {
++  rex::test::ReleaseTestMemory();
++  FakeTitleContext title(rex::test::GetTestMemory());
++  Shared shared(title);
++  const rex::u32 page_size = 1u << shared.GetPageSizeLog2(), start = 0x100000;
++  const rex::u32 length = 3 * page_size;
++  rex::u8* const memory = At(title, start, length);
++  std::memset(memory, 1, length);
++  REQUIRE(shared.RequestRange(start, length));
++  shared.RangeWrittenByGPU(start, length);
++  // The title writes to the second page.
++  memory[page_size] = 2;
++  static_cast<rex::IPhysicalWriteListener&>(shared).OnPhysicalWrite({start + page_size, 1}, true);
++  const std::vector<rex::u8> result(length, 7);
++  shared.GiveBackWhereWrittenByGPU(start, result, nullptr);
++  CHECK(memory[0] == 7);
++  CHECK(memory[page_size - 1] == 7);
++  CHECK(memory[page_size] == 2);
++  CHECK(memory[2 * page_size - 1] == 1);
++  CHECK(memory[2 * page_size] == 7);
++  CHECK(memory[length - 1] == 7);
++}
++
++}  // namespace

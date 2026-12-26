@@ -282,16 +282,22 @@ std::filesystem::path FindProgramFolder(const char* argument) {
 }
 
 
+/// The title id of the game in this folder, or 0.
+[[maybe_unused]] uint32_t FindTitleId(const std::filesystem::path& folder) {
+  std::error_code error;
+  for (const auto& entry : std::filesystem::directory_iterator(folder / "game", error)) {
+    if (strcasecmp(entry.path().filename().c_str(), "default.xex") == 0) return ReadTitleId(entry.path());
+  }
+  return 0;
+}
+
 /// The places for copies of the saves. In /data they lie under the title id of the Xbox 360 game and then under the app id, so that a game
 /// finds its saves when it was made again with another app id, and two games never share a folder.
 [[maybe_unused]] SaveCopies MakeSaveCopies(const std::filesystem::path& folder, const SaveReport& report) {
   namespace fs = std::filesystem;
   const fs::path all = COPIES_FOLDER, own = APP_ID;
   std::error_code error;
-  uint32_t title = 0;
-  for (const auto& entry : fs::directory_iterator(folder / "game", error)) {
-    if (strcasecmp(entry.path().filename().c_str(), "default.xex") == 0) title = ReadTitleId(entry.path());
-  }
+  const uint32_t title = FindTitleId(folder);
   fs::path place = all / own;
   std::vector<fs::path> older;
   if (title != 0) {

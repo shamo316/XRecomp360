@@ -7,6 +7,7 @@
 #include "console_drivers.h"
 #include "console_screen.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
+#include "shader_copies.h"
 #include "shell.h"
 
 #include <algorithm>
@@ -68,8 +69,9 @@ void SayPictures() {
   Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
       n[2], n[3], n[4], n[5], counts.longest_us.exchange(0) / 1e3, counts.held_back.exchange(0), counts.waited_us.exchange(0) / 1e6);
   const unsigned draws = counts.draws.exchange(0);
-  Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture", counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6,
-      all ? draws / all : 0);
+  Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture, waited %u times and %.1f s for results, second thread %.1f s",
+      counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6, all ? draws / all : 0, counts.waits_for_results.exchange(0),
+      counts.waited_for_results_us.exchange(0) / 1e6, counts.recorded_us.exchange(0) / 1e6);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
   const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
   Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later", made, longest_us / 1e3, made_us / 1e3, waited_us / 1e3,
@@ -84,6 +86,8 @@ void SayPictures() {
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
+                                    "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
+                                    "--gpu.vulkan.recording_thread=true",  // the driver's part of a draw on another core
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
@@ -175,13 +179,15 @@ void RunGame(const char* argument) {
   Say("Hiding the start picture: 0x%08x", unsigned(sceSystemServiceHideSplashScreen()));
 #endif
   std::atomic<bool> ended = false;
+  ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders", FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
+  shaders.Begin();
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
 #ifndef __PROSPERO__
       if (tenths % 100 == 0) WritePicture(tenths / 10);
 #endif
-      if (tenths % 100 == 0) SayPictures();
+      if (tenths % 100 == 0) SayPictures(), shaders.Update();
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
       SayMemory();
@@ -198,6 +204,7 @@ void RunGame(const char* argument) {
   }
   ended = true;
   pulse.join();
+  shaders.Update(true);
   Say("RESULT the game ended (reason %d, code %d)", exit_reason.load(), code);
   if (exit_reason < 0) Notify("the game did not start, see game.log");
 }

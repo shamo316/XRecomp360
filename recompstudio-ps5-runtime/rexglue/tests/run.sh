@@ -21,6 +21,8 @@ clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -femulated-tls "$HERE/tests/thre
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/remove_folder.cpp" "$HERE/src/remove_folder_ps5.cpp" -o "$WORK/rf"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/save_copies.cpp" "$HERE/tests/fake_save_data.cpp" "$HERE/app/save_copies.cpp" "$HERE/app/saved_data_place.cpp" -o "$WORK/sc" -lpthread
 "$WORK/sc"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/shader_copies.cpp" -o "$WORK/shc"
+"$WORK/shc"
 "$WORK/rf"
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
   -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DPS5_FILES_ON_LINUX=ON -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID=linux -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
