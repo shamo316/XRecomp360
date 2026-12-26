@@ -65,7 +65,7 @@
       "id": "recompforge",
       "title": "XRecomp360, own test on ReXGlue 0.15.0",
       "author": "XRecomp360",
-      "licence": "Not chosen yet"
+      "licence": "GPL-3.0-or-later"
     }
   ],
   "hooks": [

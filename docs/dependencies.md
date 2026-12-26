@@ -4,7 +4,7 @@ Checked on 2026-12-23.
 
 ## The app
 
-It uses one outside package, [Sparkle](https://github.com/sparkle-project/Sparkle) 2.11.1 for updates (MIT, `SDKData/licences/Sparkle.txt`), pinned to that exact version in the Xcode project. Everything else comes with macOS or Xcode: SwiftUI, AppKit, Observation, CryptoKit (SHA-256) and the system SQLite library. The tests use Swift Testing and XCTest.
+Its own code is under GPL-3.0-or-later (`LICENSE`), like the PS5 part. It uses one outside package, [Sparkle](https://github.com/sparkle-project/Sparkle) 2.11.1 for updates (MIT, `SDKData/licences/Sparkle.txt`), pinned to that exact version in the Xcode project. Everything else comes with macOS or Xcode: SwiftUI, AppKit, Observation, CryptoKit (SHA-256) and the system SQLite library. The tests use Swift Testing and XCTest.
 
 ## Data and code from others in the app
 

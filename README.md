@@ -170,9 +170,15 @@ To set up the PS5 tools in a new folder and make a package with them as on a Mac
 | `tools/make_mac_sdk.sh` | Builds the Mac package of ReXGlue that the app carries |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
 | `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
-| `recompstudio-ps5-runtime` | Separate GPL-3.0 folder for PS5 code. Holds two console test programs |
+| `recompstudio-ps5-runtime` | Separate folder for PS5 code. Holds two console test programs |
 | `docs` | [Design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |
+
+## Licence
+
+Copyright (C) 2026 XRecomp360 contributors
+
+XRecomp360 is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. It comes without any warranty. The parts from others keep their own licences, see [Credits](#credits).
 
 ## Credits
 
