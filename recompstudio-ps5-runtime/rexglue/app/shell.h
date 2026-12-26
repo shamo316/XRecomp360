@@ -100,6 +100,8 @@ void Notify([[maybe_unused]] const char* text) {
 
 // ---- If something goes wrong
 
+[[maybe_unused]] char last_words[200];  // the message with which ReXGlue gave up, if it did
+
 /// On the console _exit was refused with signal 12, so this ends the program in the hardest way first.
 [[noreturn]] void EndNow() {
   for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) signal(number, SIG_DFL);
@@ -114,7 +116,8 @@ void WriteLine(const char* text, int length) {
   if (log_file) [[maybe_unused]] ssize_t written = write(fileno(log_file), text, static_cast<size_t>(length));
 }
 
-/// Prints places in the program as distances from its start, which can be looked up in the copy with symbols.
+/// Prints places in the program as distances from its start, which can be looked up in the copy with symbols. The first ones are also shown
+/// on the screen, so that a photo is enough to start with: the log of an installed app can be hard to get.
 void OnCrash(int number, siginfo_t* info, void* context) {
   const auto& r = rex::platform::detail::RegistersOf(context);
   const auto start = reinterpret_cast<uintptr_t>(__image_start), end = reinterpret_cast<uintptr_t>(__text_end);
@@ -123,15 +126,25 @@ void OnCrash(int number, siginfo_t* info, void* context) {
   char text[200];
   WriteLine(text, std::snprintf(text, sizeof text, "CRASH signal %d at +%lx (%lx), address %p, error %lx\n", number, (unsigned long)(r.mc_rip - start),
                                 (unsigned long)r.mc_rip, info->si_addr, (unsigned long)r.mc_err));
+  if (log_file) fsync(fileno(log_file));
+  // Before the stack is read, because that can fail.
+  std::snprintf(text, sizeof text, "crash %d at +%lx, address %p", number, (unsigned long)(r.mc_rip - start), info->si_addr);
+  Notify(text);
+  if (last_words[0]) Notify(last_words);
   WriteLine("RESULT stopped by a crash, the places follow\n", 45);
-  // Everything on the stack that looks like a place in the program. This can stop early at the end of the stack.
+  // Everything on the stack that looks like a place in the program. The stacks of threads_ps5.c end at a multiple of 2 MB, with nothing behind.
   const auto* stack = reinterpret_cast<const uintptr_t*>(r.mc_rsp & ~7L);
-  for (int i = 0, shown = 0; i < 1500 && shown < 40; ++i) {
+  const auto* stack_end = reinterpret_cast<const uintptr_t*>((static_cast<uintptr_t>(r.mc_rsp) | 0x1FFFFF) + 1);
+  char places[160] = "stack";
+  size_t used = std::strlen(places);
+  for (int i = 0, shown = 0; i < 1500 && shown < 40 && stack + i < stack_end; ++i) {
     if (stack[i] <= start || stack[i] >= end) continue;
-    WriteLine(text, std::snprintf(text, sizeof text, "  stack +%lx\n", (unsigned long)(stack[i] - start)));
-    ++shown;
+    const auto place = static_cast<unsigned long>(stack[i] - start);
+    WriteLine(text, std::snprintf(text, sizeof text, "  stack +%lx\n", place));
+    if (++shown <= 12) used += static_cast<size_t>(std::snprintf(places + used, sizeof places - used, " %lx", place));
   }
-  Notify("it crashed, see test.log");
+  if (log_file) fsync(fileno(log_file));
+  Notify(places);
   EndNow();
 }
 #endif

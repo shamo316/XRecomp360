@@ -26,6 +26,7 @@ class LogCopy final : public rex::log::ILogSink {
  public:
   void Write(const rex::log::Message& message) override {
     if (message.level < rex::log::Level::kInfo) return;
+    if (message.level == rex::log::Level::kCritical) std::snprintf(last_words, sizeof last_words, "%.*s", int(std::min<size_t>(message.text.size(), 190)), message.text.data());
     const int number = ++lines_;
     if (number == kMost) Say("From here on only errors are written.");
     if (number >= kMost && (message.level < rex::log::Level::kError || number >= 2 * kMost)) return;

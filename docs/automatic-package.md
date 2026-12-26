@@ -85,6 +85,8 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 ## After a crash on the console
 
+The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more.
+
 A game can reach a function through a pointer only. ReXGlue notices when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
 It also looks for problems that a setting of ReXGlue helps with, and writes the setting to `settings.txt`:
