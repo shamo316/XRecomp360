@@ -1,0 +1,56 @@
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1847,9 +1847,20 @@
+ 
+   gpu::vulkan::picture_counts.Finished();
+   AwaitLatePipelines();
++  // A driver can take minutes for a pipeline, or never finish it. A picture without its draws is
++  // better than none for that long.
++  constexpr std::chrono::seconds kLongestHold{3};
++  const auto now = std::chrono::steady_clock::now();
++  if (!frame_used_async_placeholder_pipeline_) {
++    incomplete_frames_since_.reset();
++  } else if (!incomplete_frames_since_) {
++    incomplete_frames_since_ = now;
++  }
++  is_showing_incomplete_frames_ =
++      incomplete_frames_since_ && now - *incomplete_frames_since_ >= kLongestHold;
+   bool skip_present_due_async_placeholder =
+       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
+-      frame_used_async_placeholder_pipeline_;
++      frame_used_async_placeholder_pipeline_ && !is_showing_incomplete_frames_;
+   if (skip_present_due_async_placeholder) {
+     static bool skipped_incomplete_frame_logged = false;
+     if (!skipped_incomplete_frame_logged) {
+@@ -4866,7 +4877,9 @@
+     frame_open_ = true;
+     frame_used_async_placeholder_pipeline_ = false;
+     late_pipelines_wait_left_ =
+-        std::chrono::milliseconds(GetVulkanSettings().async_wait_ms.Get());
++        std::chrono::milliseconds(is_showing_incomplete_frames_
++                                      ? 0
++                                      : GetVulkanSettings().async_wait_ms.Get());
+ 
+     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
+     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <chrono>
++#include <optional>
+ #include <array>
+ #include <climits>
+ #include <cstdint>
+@@ -596,6 +597,10 @@
+   static constexpr u32 kMaxFramesInFlight = 3;
+   bool frame_open_ = false;
+   bool frame_used_async_placeholder_pipeline_ = false;
++  /** When the first of the incomplete frames since the last complete one was finished. */
++  std::optional<std::chrono::steady_clock::time_point> incomplete_frames_since_;
++  /** No complete frame for so long that incomplete ones are shown, without waiting for pipelines. */
++  bool is_showing_incomplete_frames_ = false;
+   /** Waits for the pipelines of the open submission as long as the frame may still wait. */
+   void AwaitLatePipelines();
+   /** Handles of the pipelines that were not ready when the open submission bound them. */
