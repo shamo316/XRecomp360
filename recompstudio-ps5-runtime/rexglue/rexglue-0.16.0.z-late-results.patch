@@ -47,7 +47,17 @@
      value = LoadAcquireSwapped(physical_memory_, poll_reg_addr);
    } else {
      value = ReadRegisterValue(poll_reg_addr);
-@@ -1561,6 +1566,7 @@
+@@ -1473,7 +1478,8 @@
+         auto vgt_output_path_cntl = register_file_->Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>();
+         auto vgt_hos_cntl = register_file_->Get<xenos::reg::VGT_HOS_CNTL>();
+         auto rb_modecontrol = register_file_->Get<xenos::reg::RB_MODECONTROL>();
+-        REXGPU_ERROR(
++        REXGPU_WARN_FIRST(
++            50,
+             "{}({}, {}, {}) failed in the driver "
+             "(major_mode={}, explicit_major={}, path_select={}, tess_mode={}, edram_mode={})",
+             opcode_name, static_cast<u32>(vgt_draw_initiator.num_indices),
+@@ -1561,6 +1567,7 @@
    if (!xlat_address) {
      return true;
    }
@@ -55,7 +65,7 @@
    switch (type) {
      case 0:
        WriteALURangeFromMem(index, xlat_address, size_dwords);
-@@ -1609,6 +1615,7 @@
+@@ -1609,6 +1616,7 @@
    if (!shader_ucode) {
      return true;
    }
@@ -75,6 +85,18 @@
    /**
     * Gives the title the occlusion query results that are there, without waiting for the GPU. The
     * title sees by its own mark in the memory which ones are missing.
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -1075,7 +1075,8 @@
+ 
+   REX_ASSERT(x0 < x1 && y0 < y1);
+   if (x0 >= x1 || y0 >= y1) {
+-    REXGPU_FAIL(false, "Resolve region is empty");
++    REXGPU_WARN_FIRST(10, "Resolve region is empty");
++    return false;
+   }
+ 
+   info_out.coordinate_info.width_div_8 =
 --- a/src/gpu/xenos/host/picture_counts.h
 +++ b/src/gpu/xenos/host/picture_counts.h
 @@ -30,12 +30,15 @@
@@ -268,17 +290,20 @@
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
    InitializeGPUTiming();
  #endif
-@@ -1439,6 +1444,9 @@
+@@ -1439,6 +1444,12 @@
  
  void VulkanCommandProcessor::ShutdownContext() {
    AwaitAllQueueOperationsCompletion();
 +  command_recorder_.Shutdown();
-+  is_recording_ = false;
++  if (is_recording_) {
++    command_buffers_writable_.push_back(recording_command_buffer_);
++    is_recording_ = false;
++  }
 +  is_recorder_used_ = false;
    InvalidateAllVertexBufferResidency();
    ShutdownOcclusionQueryResources();
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-@@ -1469,8 +1477,12 @@
+@@ -1469,8 +1480,12 @@
      }
    }
    readback_buffers_.clear();
@@ -293,7 +318,7 @@
  
    resolve_downscale_buffer_size_ = 0;
    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
-@@ -1846,6 +1858,7 @@
+@@ -1846,6 +1861,7 @@
    REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
  
    gpu::vulkan::picture_counts.Finished();
@@ -301,7 +326,7 @@
    AwaitLatePipelines();
    // A driver can take minutes for a pipeline, or never finish it. A picture without its draws is
    // better than none for that long.
-@@ -3108,6 +3121,8 @@
+@@ -3108,6 +3124,8 @@
  bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                         IndexBuffer* index_buffer_info, bool major_mode_explicit) {
    ++gpu::vulkan::picture_counts.draws;
@@ -310,7 +335,7 @@
  
    const xenos::RegisterFile& regs = *register_file_;
    auto draw_fail = [&](const char* stage) {
-@@ -3234,6 +3249,11 @@
+@@ -3234,6 +3252,11 @@
              index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
        return draw_fail("primitive_processing");
      }
@@ -322,7 +347,7 @@
      if (!primitive_processing_result.host_draw_vertex_count) {
        return true;
      }
-@@ -3669,7 +3689,7 @@
+@@ -3669,7 +3692,7 @@
      }
      if (memexport_total_size) {
        if (GetXenosSettings().readback_memexport_fast.Get()) {
@@ -331,7 +356,7 @@
        } else {
          DeliverReadbacks();
          IssueDrawMemexportReadbackFullPath(memexport_total_size);
-@@ -3761,7 +3781,12 @@
+@@ -3761,7 +3784,12 @@
    return true;
  }
  
@@ -345,7 +370,7 @@
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
-@@ -3779,101 +3804,285 @@
+@@ -3779,101 +3807,285 @@
      dfn.vkFreeMemory(device, memory, nullptr);
      return false;
    }
@@ -698,7 +723,7 @@
  }
  
  void VulkanCommandProcessor::PushDebugMarker(std::string_view label) {
-@@ -3934,19 +4143,16 @@
+@@ -3934,19 +4146,16 @@
    return IssueCopyReadbackResolvePath();
  }
  
@@ -726,7 +751,7 @@
    std::array<u32, 64> reads;
    const u32 read_count = write_watch_.TakePhysicalReads(reads);
    for (u32 i = 0; i < read_count; ++i) {
-@@ -3971,16 +4177,35 @@
+@@ -3971,16 +4180,35 @@
          }
        }
        watch.is_read = true;
@@ -765,7 +790,7 @@
    ResolveWatch& watch = resolve_watches_[BuildReadbackResolveKey(address, length)];
    if (watch.is_read) {
      parts[0] = {address, length};
-@@ -4023,6 +4248,12 @@
+@@ -4023,6 +4251,12 @@
      std::array<PhysicalRange, 2> parts;
      const u32 count = GetResolvePartsThatTitleReads(written_address, written_length, parts);
      for (u32 i = 0; i < count; ++i) {
@@ -778,7 +803,7 @@
        if (!ReadBackResolve(parts[i].address, parts[i].length)) {
          return false;
        }
-@@ -4294,6 +4525,7 @@
+@@ -4294,6 +4528,7 @@
  
      u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
                                                written_address, written_length);
@@ -786,7 +811,7 @@
      if (destination) {
        std::memcpy(destination, readback.mapped_data[read_index], written_length);
        shared_memory_->KeepResultsInSharedPages(written_address, written_length);
-@@ -4834,6 +5066,7 @@
+@@ -4834,6 +5069,7 @@
  
    if (!submission_open_) {
      submission_open_ = true;
@@ -794,7 +819,7 @@
      pipeline_cache_->UseImprovedPipelines(GetCurrentSubmission(), submission_completed_);
  
      // The deferred command buffer submits to the real one at the end, after async pipelines finish.
-@@ -4954,6 +5187,87 @@
+@@ -4954,6 +5190,90 @@
        std::chrono::steady_clock::now() - from);
  }
  
@@ -828,7 +853,10 @@
 +    }
 +    command_buffers_writable_.push_back(command_buffer);
 +  }
-+  const CommandBuffer command_buffer = command_buffers_writable_.back();
++  // Submissions that finish meanwhile put theirs back to the list, so this one must not stay in it.
++  recording_command_buffer_ = command_buffers_writable_.back();
++  command_buffers_writable_.pop_back();
++  const CommandBuffer& command_buffer = recording_command_buffer_;
 +  if (dfn.vkResetCommandPool(device, command_buffer.pool, 0) != VK_SUCCESS) {
 +    REXGPU_FAIL(false, "Failed to reset a Vulkan command pool");
 +  }
@@ -875,14 +903,14 @@
 +  if (!late_pipelines_.empty() || (!is_recording_ && !BeginRecording())) {
 +    return;
 +  }
-+  command_recorder_.Record(deferred_command_buffer_, command_buffers_writable_.back().buffer);
++  command_recorder_.Record(deferred_command_buffer_, recording_command_buffer_.buffer);
 +  is_recorder_used_ = true;
 +}
 +
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("Submission");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -4986,31 +5300,6 @@
+@@ -4986,31 +5306,6 @@
        }
        semaphores_free_.push_back(semaphore);
      }
@@ -914,7 +942,7 @@
    }
  
    bool is_closing_frame = is_swap && frame_open_;
-@@ -5086,29 +5375,11 @@
+@@ -5086,29 +5381,11 @@
  
      SubmitBarriers(true);
  
@@ -944,11 +972,11 @@
 -    }
 -#endif
 +    is_recording_ = false;
-+    const CommandBuffer command_buffer = command_buffers_writable_.back();
++    const CommandBuffer command_buffer = recording_command_buffer_;
  #ifdef REXGLUE_ENABLE_PROFILING
      static constexpr tracy::SourceLocationData kSubmissionLocation = {
          "Submission", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
-@@ -5117,14 +5388,21 @@
+@@ -5117,14 +5394,21 @@
                                          deferred_command_buffer_.GetProfileZones().GetZoneCount(),
                                          &kSubmissionLocation);
  #endif
@@ -973,6 +1001,22 @@
      }
  #endif
      if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
+@@ -5163,6 +5447,7 @@
+       gpu_profile_zones_->Stop();
+ #endif
+       REXGPU_ERROR("Failed to submit a Vulkan command buffer");
++      command_buffers_writable_.push_back(command_buffer);
+       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
+         device_lost_ = true;
+         vulkan_device->LogFaultInfo();
+@@ -5180,7 +5465,6 @@
+     }
+     current_submission_wait_semaphores_.clear();
+     command_buffers_submitted_.emplace_back(submission_current, command_buffer);
+-    command_buffers_writable_.pop_back();
+     submissions_in_flight_fences_.push_back(fence);
+     fences_free_.pop_back();
+ 
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
 @@ -33,6 +33,7 @@
@@ -1008,7 +1052,7 @@
  
    void SplitPendingBarrier();
  
-@@ -630,6 +642,21 @@
+@@ -630,6 +642,22 @@
    std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
    DeferredCommandBuffer deferred_command_buffer_;
  
@@ -1025,12 +1069,13 @@
 +  u32 draws_in_submission_ = 0;
 +  u64 last_frame_with_wait_ = 0;
 +  bool is_recording_ = false;     /**< The command buffer of the open submission has begun. */
++  CommandBuffer recording_command_buffer_;  /**< Valid while is_recording_. */
 +  bool is_recorder_used_ = false; /**< The thread has commands of the open submission. */
 +
    std::vector<VkSparseMemoryBind> sparse_memory_binds_;
    std::vector<SparseBufferBind> sparse_buffer_binds_;
    /** Filled from SparseBufferBind on submission because pBinds must point into a stable vector. */
-@@ -801,6 +828,8 @@
+@@ -801,6 +829,8 @@
      u64 frame = 0;
      u32 count = 0;
      bool is_read = false;
@@ -1039,7 +1084,7 @@
      bool is_start_shared = false; /**< The title uses something in front of it in its first host page. */
      bool is_end_shared = false;   /**< The same behind it, in its last host page. */
    };
-@@ -810,14 +839,28 @@
+@@ -810,14 +840,28 @@
      u32 length;
      u32 offset;
    };
@@ -1076,7 +1121,7 @@
  
  #ifdef REXGLUE_ENABLE_PROFILING
    std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
-@@ -829,6 +872,7 @@
+@@ -829,6 +873,7 @@
    bool gpu_timing_ = false;
    VkQueryPool gpu_timestamp_pool_ = VK_NULL_HANDLE;
    GPUTimestampRing gpu_timestamp_ring_;
