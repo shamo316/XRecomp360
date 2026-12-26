@@ -215,14 +215,15 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 ### PS5 button icons
 
-Two games have icons made for them by hand, see below. For every other game the program looks for them by itself while the game runs (`rexglue-0.16.0.patch`):
+Two games have icons made for them by hand, see below. For every other game the program looks for them by itself while the game runs (`rexglue-0.16.0.patch` and `rexglue-0.16.0.z-button-icons.patch`):
 
 - It looks at every small picture (16 to 128 pixels wide) that the game hands to the graphics chip, and compares round ones with the letters A, B, X and Y. It holds the letters as lines, not as pictures from a game.
 - It changes nothing until it has seen all four letters in pictures of the same size and kind. Two are enough when both have their usual colour (green A, red B, blue X, yellow Y) and prove each other: Y with another one, or A with X. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.
 - The size and kind are kept in `ps5-buttons.txt` in the game's data folder, so that the next start changes them at once. `game.log` has a line for each changed picture.
 - Some games keep all their pictures upside down. There the letters are looked for upside down, and the new icons are drawn that way too. An upside-down A looks like a V, so this takes A and Y, or all four.
-- In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays. Nothing is kept for these, they are found again at each start.
-- Not found: sets with only some of the four, buttons that touch something else, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
+- In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays.
+- Some games put letters and buttons into such a picture when they need them, so that it never holds all four. There two are enough, in their usual colours and with clear letters, when no other sign of that size has such a colour. If the picture is not compressed, its size and format are kept in `ps5-buttons.txt`, and a single button is enough from then on.
+- Not found: a single button in a picture of a new kind, buttons that touch something else, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
 Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. On a console, version 0.4.4 left the Xbox buttons in Assassin's Creed II, because they are upside down. The repair for that, and the other games below, were not seen on a console yet.
 
@@ -232,6 +233,7 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Assassin's Creed II | Small pictures, upside down. All four signs, in the menus, in the pause menu and in the first scene that asks for buttons. The signs in the corner of the screen in Florence were not reached |
 | N3: Ninety-Nine Nights | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 | Batman: Arkham Asylum, without its own icons, first menus | Nothing changed, the Xbox buttons stayed |
+| Halo 3 | Among the letters of its font, in a picture that grows while the game runs. Cross and circle in the menus. The white sign for Start stayed |
 | Rainbow Six: Vegas | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
