@@ -314,6 +314,8 @@ final class AcceptanceUITests: XCTestCase {
         snap("75-ps5-automatic-stopped")
         section("makePackage")
         XCTAssertTrue(app.buttons["ps5.auto.choose"].isEnabled && !start.exists, "The page is free for the next game")
+        section("queue")
+        XCTAssertTrue(reason.waitForExistence(timeout: 5), "The sidebar opens the queue")
     }
 
     /// A project of one disc has the same question as a new choice of games, and nothing is made before the answer.

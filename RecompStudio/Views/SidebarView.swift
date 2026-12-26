@@ -7,7 +7,7 @@ struct SidebarView: View {
         @Bindable var model = model
         List(selection: Binding(get: { model.section }, set: { if let section = $0 { model.section = section } })) {
             row(.makePackage)
-            row(.queue).badge(model.queue.queue.open)
+            row(.queue)
             DisclosureGroup(isExpanded: $model.showsSteps) {
                 ForEach(AppSection.stepByStep) { row($0) }
             } label: {
@@ -36,11 +36,18 @@ struct SidebarView: View {
         .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
     }
 
+    /// The badge belongs inside of the tag. Outside, a click on the row does not select it.
     private func row(_ section: AppSection) -> some View {
         Label(section.title, systemImage: section.symbol)
             .foregroundStyle(section.plan == nil ? .primary : .secondary)
-            .badge(section.plan == nil ? nil : Text("Later"))
+            .badge(badge(section))
             .tag(section)
             .accessibilityIdentifier("sidebar.\(section.rawValue)")
+    }
+
+    private func badge(_ section: AppSection) -> Text? {
+        if section.plan != nil { return Text("Later") }
+        let open = model.queue.queue.open
+        return section == .queue && open > 0 ? Text("\(open)") : nil
     }
 }
