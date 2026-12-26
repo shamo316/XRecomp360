@@ -1,0 +1,227 @@
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -666,6 +666,39 @@
+          (stream.dword_2 >> kMemExportAddressCheckShifts[2]) == kMemExportAddressCheckValues[2] &&
+          (stream.dword_3 >> kMemExportAddressCheckShifts[3]) == kMemExportAddressCheckValues[3] &&
+          stream.index_count;
++}
++
++/** Whether the host shaders write through eA = a * b + c, with all three from float constants. */
++bool MayConstantMemExportAddressBeWritten(const xenos::RegisterFile& regs, u32 float_constants_base,
++                                          const std::array<InstructionOperand, 3>& operands) {
++  bool is_written = true, is_written_fused = true;
++  for (u32 i = 0; i < 4; ++i) {
++    f32 values[3];
++    for (size_t j = 0; j < operands.size(); ++j) {
++      const InstructionOperand& operand = operands[j];
++      const SwizzleSource component = operand.GetComponent(i);
++      if (component < SwizzleSource::kX || component > SwizzleSource::kW) {
++        return true;
++      }
++      const u32 index = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) +
++                        4 * (float_constants_base + operand.storage_index) +
++                        (std::to_underlying(component) - std::to_underlying(SwizzleSource::kX));
++      values[j] = std::bit_cast<f32>(regs[index]);
++      values[j] = operand.is_absolute_value ? std::abs(values[j]) : values[j];
++      values[j] = operand.is_negated ? -values[j] : values[j];
++    }
++    const auto passes = [i](f32 value) {
++      return (std::bit_cast<u32>(value) >> xenos::kMemExportAddressCheckShifts[i]) ==
++             xenos::kMemExportAddressCheckValues[i];
++    };
++    // +-0 times anything is +0. The GPU may round the product on its own or not.
++    const bool is_zero = values[0] == 0.0f || values[1] == 0.0f;
++    const volatile f32 product = is_zero ? 0.0f : values[0] * values[1];
++    is_written = is_written && passes(product + values[2]);
++    is_written_fused = is_written_fused && passes(is_zero ? 0.0f + values[2]
++                                                          : std::fma(values[0], values[1], values[2]));
++  }
++  return is_written || is_written_fused;
+ }
+ 
+ }  // namespace
+@@ -837,6 +870,11 @@
+     return true;
+   }
+   const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
++  for (const auto& operands : shader.GetMemExportConstantAddresses()) {
++    if (MayConstantMemExportAddressBeWritten(regs, float_constants_base, operands)) {
++      return false;
++    }
++  }
+   bool all_streams_written = true;
+   for (u32 constant_index : shader.GetMemExportStreamConstants()) {
+     if (!IsMemExportStreamWritten(regs.GetMemExportStream(float_constants_base + constant_index))) {
+--- a/src/gpu/xenos/draw_state.h
++++ b/src/gpu/xenos/draw_state.h
+@@ -818,7 +818,8 @@
+  * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
+  * the final eA, which is r# * multiplier + c#, while the CPU checks only c#. That is the same when
+  * every c# stream constant passes the checks, or when every multiplier is zero in the components
+- * that reach eA X, Z and W, as the expected const0100 is.
++ * that reach eA X, Z and W, as the expected const0100 is. An eA from float constants alone has no
++ * stream constant, so the ranges are not complete when it passes the checks.
+  *
+  * @param shader Shader with analyzed ucode.
+  */
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -349,7 +349,16 @@
+   KeepResultsInSharedPages(start, length);
+   MarkRangeValid(start, length, true);
+ }
++
++void SharedMemory::AnyRangeMayBeWrittenByGPU() {
++  FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
+ 
++  auto lock = AcquireLock();
++  for (u32 i = 0; i < num_system_page_flags_; ++i) {
++    system_page_flags_valid_and_gpu_written_[i] = system_page_flags_valid_[i];
++  }
++}
++
+ void SharedMemory::RangeWrittenByCommandProcessor(u32 start, u32 length) {
+   if (length == 0 || start >= kBufferSize) {
+     return;
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -135,6 +135,13 @@
+   void RangeWrittenByGPU(u32 start, u32 length);
+ 
+   /**
++   * Marks all of the memory as possibly written by the GPU, after a draw whose destinations are not
++   * known. A page that the title wrote since the draw requested it stays invalid, so that its new
++   * data is still uploaded.
++   */
++  void AnyRangeMayBeWrittenByGPU();
++
++  /**
+    * Records a store of the command processor to guest memory. Fetches see it after
+    * ApplyCommandProcessorWrites, as on the console after a fetch cache invalidate. Runs on the GPU
+    * thread.
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3643,7 +3643,7 @@
+ 
+   if (memexport_whole_memory) {
+     // An export may write outside the known streams, so invalidation covers all of memory.
+-    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
++    shared_memory_->AnyRangeMayBeWrittenByGPU();
+   } else {
+     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+       shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+--- a/src/xenos/shader/shader.h
++++ b/src/xenos/shader/shader.h
+@@ -568,6 +568,9 @@
+   /** Returns the stream float constant index if this is a normal eA write, otherwise UINT32_MAX. */
+   u32 GetMemExportStreamConstant() const;
+ 
++  /** Whether this writes all of eA from absolutely addressed float constants alone. */
++  bool IsMemExportAddressConstant() const;
++
+   void Disassemble(string::StringBuffer* out) const;
+ };
+ 
+@@ -862,6 +865,13 @@
+   /** Whether an eA write is not a MAD with a c# addend, so its stream is unknown on the CPU. */
+   bool HasUnknownMemExportStream() const { return memexport_stream_unknown_; }
+   /**
++   * The operands of the MAD operations to eA that take only c# registers and no c# stream constant,
++   * so the CPU can calculate the address. Titles close an export this way, with an invalid address.
++   */
++  const std::vector<std::array<InstructionOperand, 3>>& GetMemExportConstantAddresses() const {
++    return memexport_constant_addresses_;
++  }
++  /**
+    * The c# registers multiplying in the MAD operations to eA with a c# addend, each with the mask
+    * of its components that go to eA X, Z and W.
+    */
+@@ -1008,6 +1018,7 @@
+   u8 memexport_em_potentially_written_before_end_ = 0;
+   std::set<u32> memexport_stream_constants_;
+   bool memexport_stream_unknown_ = false;
++  std::vector<std::array<InstructionOperand, 3>> memexport_constant_addresses_;
+   std::map<u32, u32> memexport_multiplier_constants_;
+   bool memexport_multiplier_unknown_ = false;
+ 
+--- a/src/xenos/shader/translator.cpp
++++ b/src/xenos/shader/translator.cpp
+@@ -549,6 +549,9 @@
+       } else {
+         memexport_multiplier_unknown_ = true;
+       }
++    } else if (instr.IsMemExportAddressConstant()) {
++      memexport_constant_addresses_.push_back(
++          {instr.vector_operands[0], instr.vector_operands[1], instr.vector_operands[2]});
+     } else {
+       memexport_stream_unknown_ = true;
+       REXGPU_ERROR(
+@@ -1517,6 +1520,17 @@
+     return vector_operands[2].storage_index;
+   }
+   return UINT32_MAX;
++}
++
++bool ParsedALUInstruction::IsMemExportAddressConstant() const {
++  return vector_and_constant_result.storage_target == InstructionStorageTarget::kExportAddress &&
++         vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
++         vector_and_constant_result.GetUsedResultComponents() == 0b1111 &&
++         !vector_and_constant_result.is_clamped &&
++         std::all_of(vector_operands, vector_operands + 3, [](const auto& operand) {
++           return operand.storage_source == InstructionStorageSource::kConstantFloat &&
++                  operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute;
++         });
+ }
+ 
+ }  // namespace rex::gpu
+--- a/tests/unit/gpu/memexport_destinations_test.cpp
++++ b/tests/unit/gpu/memexport_destinations_test.cpp
+@@ -316,6 +316,25 @@
+   CHECK(draw_state::IsMemExportWholeMemory(destinations));
+ }
+ 
++REX_TEST_CASE("A memexport address of constants alone is unknown only when it is valid", "[gpu]") {
++  const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstantsOnly);
++  REQUIRE_FALSE(shader->HasUnknownMemExportStream());
++  REQUIRE(shader->GetMemExportStreamConstants().size() == 1);
++  REQUIRE(shader->GetMemExportConstantAddresses().size() == 1);
++  auto regs = std::make_unique<RegisterFile>();
++  WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
++  const u32 constant_y =
++      std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * 7 + 1;
++  // 1 * 1 + 1 and 0 * 0 + 0 are no stream, so only the range of the first export is written.
++  (*regs)[constant_y] = std::bit_cast<u32>(1.0f);
++  CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
++  (*regs)[constant_y] = 0;
++  CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
++  // 0x4B0 is a valid start of all four components.
++  (*regs)[constant_y] = std::bit_cast<u32>(2950.0f);
++  CHECK_FALSE(draw_state::AreMemExportRangesComplete(*regs, *shader));
++}
++
+ REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from the streams",
+               "[gpu]") {
+   auto regs = std::make_unique<RegisterFile>();
+--- a/tests/unit/gpu/ucode_corpus.h
++++ b/tests/unit/gpu/ucode_corpus.h
+@@ -344,6 +344,7 @@
+   kTempMultiplier,  /**< mad eA, r0, r3, c6. */
+   kVectorXYZ,       /**< mad eA.xyz, r0, c0, c6, leaving W. */
+   kScalarW,         /**< mad eA.xyz, r0, c0, c6 with retain_prev eA.w. */
++  kConstantsOnly,   /**< mad eA, c7.yyyy, c7.yyyy, c7.yyyy. */
+ };
+ 
+ /**
+@@ -389,6 +390,12 @@
+       second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
+                               Scalar::kRetainPrev, 0, 0b1000);
+       break;
++    case SecondMemExportStream::kConstantsOnly:
++      second_ea =
++          detail::Alu(Vector::kMad, kEA, true, 0b1111, {7, false}, {7, false}, {7, false});
++      // The swizzles are relative to the component.
++      second_ea.words[1] |= 0xB1B1B1;
++      break;
+     default:
+       break;
+   }
