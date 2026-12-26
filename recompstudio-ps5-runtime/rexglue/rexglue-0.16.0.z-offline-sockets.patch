@@ -1,0 +1,535 @@
+--- a/src/xam/socket_object.cpp
++++ b/src/xam/socket_object.cpp
+@@ -119,7 +119,49 @@
+   return true;
+ }
+ 
++/** How often a wait on an offline socket looks whether the title closed it. */
++constexpr auto kOfflineWait = std::chrono::milliseconds(50);
++
++/** The ports that a system gives to sockets that ask for none. */
++constexpr u16 kFirstFreePort = 49152;
++
++u16 NextFreePort() {
++  static std::atomic<u32> next = 0;
++  return static_cast<u16>(kFirstFreePort + next++ % (0x10000 - kFirstFreePort));
++}
++
++/** Binds an offline socket that has no port yet, as sending does. */
++void BindOffline(const SocketObject& sock) {
++  u16 none = 0;
++  sock.offline_port.compare_exchange_strong(none, NextFreePort());
++}
++
++/** Fails a receive on an offline socket, which has a port but never any data. */
++int ReceiveOffline(const SocketObject& sock) {
++  if (sock.type == kXSockStream) {
++    SetHostError(ENOTCONN);
++  } else {
++    SetHostError(sock.offline_port == 0 ? EINVAL : EWOULDBLOCK);
++  }
++  return -1;
++}
++
++/** Whether a console opens such a socket. For another one the host's refusal is the right answer. */
++bool ConsoleHas(const SocketObject& sock) {
++  if (sock.af != kXAFInet) {
++    return false;
++  }
++  if (sock.type == kXSockStream) {
++    return sock.proto == 0 || sock.proto == kXIPProtoTCP;
++  }
++  return sock.type == kXSockDgram &&
++         (sock.proto == 0 || sock.proto == kXIPProtoUDP || sock.proto == kXIPProtoVDP);
++}
++
+ bool UnboundDatagram(const SocketObject& sock) {
++  if (sock.offline) {
++    return false;  // ReceiveOffline tells
++  }
+   if (sock.type != kXSockDgram || sock.bound_seen.load(std::memory_order_relaxed)) {
+     return false;
+   }
+@@ -143,6 +185,11 @@
+     return false;
+   }
+   const rex::platform::SocketWait wait = WaitOf(sock, ready);
++  if (sock.offline) {
++    return HostWait().WaitHostSockets({&wait, 1}, kOfflineWait) !=
++               rex::platform::WaitResult::kFailed &&
++           !IsClosed(sock);
++  }
+   return HostWait().WaitHostSockets({&wait, 1}, std::chrono::milliseconds::max()) ==
+              rex::platform::WaitResult::kSuccess &&
+          !IsClosed(sock);
+@@ -205,6 +252,10 @@
+   const std::array waits{
+       rex::platform::SocketWait{sock.socket.GetHandle(), sock.event.get(), SocketReady::kRead},
+       rex::platform::SocketWait{sock.socket.GetHandle(), receive.wake.get(), SocketReady::kNone}};
++  while (sock.offline && !stop.stop_requested() && !sock.closed) {
++    // Nothing arrives, so only Join ends this.
++    rex::platform::Wait(receive.wake.get(), false);
++  }
+   while (!stop.stop_requested() && !sock.closed) {
+     ReceiveResult result = sock.TryRecvFrom(buf, buf_len, flags);
+     if (!result.would_block) {
+@@ -263,14 +314,39 @@
+     native_proto = kXIPProtoUDP;
+   }
+ 
+-  socket = rex::platform::Socket::Create(af, type, native_proto);
+-  if (!socket.IsValid()) {
+-    return kernel::X_STATUS_UNSUCCESSFUL;
++  const char* step = "open";
++  if (const int refused = refuse_for_test; refused != 0) {
++    SetHostError(refused);
++  } else {
++    socket = rex::platform::Socket::Create(af, type, native_proto);
+   }
++  if (socket.IsValid()) {
++    DisableNagle(*this);
++    if (kernel::XSUCCEEDED(Prepare(*this))) {
++      return kernel::X_STATUS_SUCCESS;
++    }
++    step = "prepare";
++  }
+ 
+-  DisableNagle(*this);
+-
+-  return Prepare(*this);
++  // A console always opens a socket, also without a network, and some titles crash when that fails.
++  const int error = GetHostError();
++  if (!ConsoleHas(*this) || error == kNoSocketsLeft) {
++    return kernel::X_STATUS_UNSUCCESSFUL;
++  }
++  socket = {};
++  event = rex::platform::Event::CreateManualResetEvent(false);
++  if (!event) {
++    SetHostError(error);
++    return kernel::X_STATUS_UNSUCCESSFUL;
++  }
++  offline = true;
++  static std::atomic<bool> told = false;
++  if (!told.exchange(true)) {
++    REXSYS_WARN("The host refuses to {} a socket (type {}, protocol {}, error {}), so the title "
++                "gets sockets without a network",
++                step, static_cast<u32>(type), static_cast<u32>(proto), error);
++  }
++  return kernel::X_STATUS_SUCCESS;
+ }
+ 
+ bool SocketObject::Cancel() {
+@@ -386,6 +462,10 @@
+   }
+ 
+   const u32 word = memory::load<be_u32>(static_cast<const u8*>(optval_ptr));
++  if (offline) {
++    offline_options[{level, optname}] = word;
++    return kernel::X_STATUS_SUCCESS;
++  }
+   int ret = 0;
+   switch (rule->type) {
+     case OptionType::kInt: {
+@@ -448,6 +528,20 @@
+ 
+   u32 word = 0;
+   int ret = 0;
++  if (offline) {
++    if (const auto set = offline_options.find({level, optname}); set != offline_options.end()) {
++      word = set->second;
++    } else if (rule->host_name == SO_TYPE && rule->host_level == SOL_SOCKET) {
++      word = type;
++    } else if (rule->type == OptionType::kInt) {
++      word = 16 * 1024;  // the size of both buffers
++    } else if (rule->type == OptionType::kNoDelay || rule->type == OptionType::kDontLinger) {
++      word = 1;
++    }
++    memory::store<be_u32>(static_cast<u8*>(optval_ptr), word);
++    *optlen = kGuestOptionSize;
++    return kernel::X_STATUS_SUCCESS;
++  }
+   switch (rule->type) {
+     case OptionType::kNoDelay:
+       word = 1;
+@@ -506,6 +600,10 @@
+     nonblocking = value != 0;
+     return kernel::X_STATUS_SUCCESS;
+   }
++  if (cmd == kFIONREAD && arg_ptr && offline) {
++    memory::store<be_u32>(arg_ptr, 0u);
++    return kernel::X_STATUS_SUCCESS;
++  }
+   if (cmd == kFIONREAD && arg_ptr) {
+     // The title reads a big endian u_long, and Linux numbers the request differently.
+ #if REX_PLATFORM_WIN32
+@@ -532,6 +630,10 @@
+   if (name_len < sizeof(XSOCKADDR_IN) || name_len > kMaxSocketLength) {
+     return kernel::X_STATUS_UNSUCCESSFUL;
+   }
++  if (offline) {
++    SetHostError(ENETUNREACH);
++    return kernel::X_STATUS_UNSUCCESSFUL;
++  }
+   const sockaddr_in host = ToHost(*name);
+   int ret = socket.Connect(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
+   if (ret < 0 && (nonblocking || !rex::platform::IsSocketWouldBlock() || !WaitConnected(*this))) {
+@@ -545,6 +647,15 @@
+   if (name_len < sizeof(XSOCKADDR_IN) || name_len > kMaxSocketLength) {
+     return kernel::X_STATUS_UNSUCCESSFUL;
+   }
++  if (offline) {
++    u16 none = 0;
++    const u16 port = name->sin_port;
++    if (!offline_port.compare_exchange_strong(none, port != 0 ? port : NextFreePort())) {
++      SetHostError(EINVAL);
++      return kernel::X_STATUS_UNSUCCESSFUL;
++    }
++    return kernel::X_STATUS_SUCCESS;
++  }
+   const sockaddr_in host = ToHost(*name);
+   int ret = socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
+   if (ret < 0) {
+@@ -557,7 +668,10 @@
+ kernel::X_STATUS SocketObject::GetName(N_XSOCKADDR* name) const {
+   sockaddr_in host{};
+   i32 host_len = sizeof(host);
+-  if (socket.GetLocalName(reinterpret_cast<sockaddr*>(&host), &host_len) < 0) {
++  if (offline) {
++    host.sin_family = kXAFInet;
++    host.sin_port = htons(offline_port);
++  } else if (socket.GetLocalName(reinterpret_cast<sockaddr*>(&host), &host_len) < 0) {
+     return kernel::X_STATUS_UNSUCCESSFUL;
+   }
+   if (host.sin_port == 0) {
+@@ -569,6 +683,13 @@
+ }
+ 
+ kernel::X_STATUS SocketObject::Listen(int backlog) const {
++  if (offline) {
++    if (type == kXSockStream) {
++      return kernel::X_STATUS_SUCCESS;
++    }
++    SetHostError(EOPNOTSUPP);
++    return kernel::X_STATUS_UNSUCCESSFUL;
++  }
+   int ret = socket.Listen(backlog);
+   if (ret < 0) {
+     return kernel::X_STATUS_UNSUCCESSFUL;
+@@ -582,6 +703,10 @@
+   rex::platform::Socket connection;
+   do {
+     i32 n_name_len = sizeof(n_sockaddr);
++    if (offline) {
++      SetHostError(EWOULDBLOCK);
++      continue;
++    }
+     connection = socket.Accept(reinterpret_cast<sockaddr*>(&n_sockaddr), &n_name_len);
+   } while (!connection.IsValid() && WaitToRetry(*this, SocketReady::kRead));
+   if (!connection.IsValid()) {
+@@ -618,7 +743,7 @@
+ }
+ 
+ int SocketObject::Shutdown(int how) const {
+-  return socket.Shutdown(how);
++  return offline ? 0 : socket.Shutdown(how);
+ }
+ 
+ int SocketObject::Recv(u8* buf, u32 buf_len, u32 flags) const {
+@@ -630,7 +755,8 @@
+   }
+   int ret;
+   do {
+-    ret = socket.Recv(buf, static_cast<i32>(buf_len), static_cast<i32>(flags));
++    ret = offline ? ReceiveOffline(*this)
++                  : socket.Recv(buf, static_cast<i32>(buf_len), static_cast<i32>(flags));
+   } while (ret == -1 && WaitToRetry(*this, SocketReady::kRead));
+   return ret;
+ }
+@@ -648,8 +774,9 @@
+   int ret;
+   do {
+     nfromlen = sizeof(sockaddr_in);
+-    ret = socket.RecvFrom(buf, static_cast<i32>(buf_len), static_cast<i32>(flags),
+-                          reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
++    ret = offline ? ReceiveOffline(*this)
++                  : socket.RecvFrom(buf, static_cast<i32>(buf_len), static_cast<i32>(flags),
++                                    reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
+   } while (ret == -1 && WaitToRetry(*this, SocketReady::kRead));
+   if (from) {
+     from->sin_family = nfrom.sin_family;
+@@ -676,8 +803,10 @@
+   sockaddr_in nfrom{};
+   i32 nfromlen = sizeof(nfrom);
+   result.received =
+-      socket.RecvFrom(buf, static_cast<i32>(std::min(buf_len, kMaxSocketLength)),
+-                      static_cast<i32>(flags), reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
++      offline
++          ? ReceiveOffline(*this)
++          : socket.RecvFrom(buf, static_cast<i32>(std::min(buf_len, kMaxSocketLength)),
++                            static_cast<i32>(flags), reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
+   if (result.received == -1) {
+     result.would_block = rex::platform::IsSocketWouldBlock();
+     result.error = rex::platform::GetSocketError();
+@@ -729,6 +858,10 @@
+   if (buf_len > kMaxSocketLength) {
+     return -1;
+   }
++  if (offline) {
++    SetHostError(ENOTCONN);
++    return -1;
++  }
+   u32 sent = 0;
+   while (true) {
+     const int ret =
+@@ -751,6 +884,14 @@
+   if ((to && to_len < sizeof(XSOCKADDR_IN)) || buf_len > kMaxSocketLength) {
+     return -1;
+   }
++  if (offline) {
++    if (type != kXSockDgram || !to) {
++      SetHostError(ENOTCONN);
++      return -1;
++    }
++    BindOffline(*this);
++    return static_cast<int>(buf_len);
++  }
+   const sockaddr_in nto = to ? ToHost(*to) : sockaddr_in{};
+ 
+   int ret;
+--- a/src/xam/socket_object.h
++++ b/src/xam/socket_object.h
+@@ -17,6 +17,7 @@
+ #include <atomic>
+ #include <cstring>
+ #include <limits>
++#include <map>
+ #include <memory>
+ #include <mutex>
+ 
+@@ -154,6 +155,15 @@
+   std::atomic<bool> closed = false;
+   /** True once the native socket was seen bound to a port (UnboundDatagram checks it). */
+   mutable std::atomic<bool> bound_seen = false;
++  /**
++   * True when the host refused the native socket. The object then acts like a socket of a console
++   * without a network: it can be bound, what it sends is lost, and it never receives anything.
++   */
++  bool offline = false;
++  /** The port that an offline socket is bound to, 0 before that. */
++  mutable std::atomic<u16> offline_port = 0;
++  /** The options that the title set on an offline socket, by level and name. */
++  std::map<std::pair<u32, u32>, u32> offline_options;
+   /** The native socket, set once by Initialize or Accept and closed with the object. */
+   rex::platform::Socket socket;
+   /** Guards pending_receive. The receive thread never takes it. */
+@@ -168,6 +178,9 @@
+    */
+   kernel::X_STATUS Initialize();
+ 
++  /** Makes the host refuse every socket with this error unless it is 0. For tests. */
++  static inline std::atomic<int> refuse_for_test = 0;
++
+   /**
+    * Marks the socket closed and wakes every call waiting on it. The native socket stays open until
+    * the object is destroyed.
+--- a/src/xam/xam_net.cpp
++++ b/src/xam/xam_net.cpp
+@@ -1081,6 +1081,18 @@
+     return any;
+   };
+ 
++  // An offline socket can always send and never has anything to read. The host knows nothing of it.
++  std::vector<bool> can_send;
++  bool any_offline = false;
++  for (const auto& [set, is_write] : {std::pair{&host_readfds, false},
++                                      std::pair{&host_writefds, true},
++                                      std::pair{&host_exceptfds, false}}) {
++    for (const kernel::Pinned<SocketObject>& socket : set->sockets) {
++      can_send.push_back(socket->offline && is_write && socket->type == kXSockDgram);
++      any_offline |= socket->offline;
++    }
++  }
++
+   std::vector<rex::platform::SocketReady> ready(waits.size());
+   using clock = std::chrono::steady_clock;
+   const bool infinite = wait_time == std::chrono::milliseconds::max();
+@@ -1091,6 +1103,12 @@
+     if (ret == -1) {
+       CurrentThread().SetLastError(rex::platform::GetSocketError());
+       return -1;
++    }
++    for (size_t i = 0; i < ready.size(); ++i) {
++      if (can_send[i] && ready[i] == rex::platform::SocketReady::kNone) {
++        ready[i] = rex::platform::SocketReady::kWrite;
++        ++ret;
++      }
+     }
+     if (ret != 0 || (!infinite && clock::now() >= deadline)) {
+       break;
+@@ -1098,9 +1116,11 @@
+     if (closed()) {
+       return -1;
+     }
+-    const auto left = infinite
+-                          ? std::chrono::milliseconds::max()
+-                          : std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
++    auto left = infinite ? std::chrono::milliseconds::max()
++                         : std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now());
++    if (any_offline) {
++      left = std::min(left, std::chrono::milliseconds(50));  // its event may not reach the wait
++    }
+     if (CurrentTitle().threads.GetObjectWaiter().WaitHostSockets(waits, left) ==
+         rex::platform::WaitResult::kFailed) {
+       CurrentThread().SetLastError(rex::platform::GetSocketError());
+--- a/tests/unit/kernel/net_test.cpp
++++ b/tests/unit/kernel/net_test.cpp
+@@ -11,6 +11,7 @@
+ #include "rex_test.h"
+ #include <rex/kernel/object/object_table.h>
+ 
++#include <cerrno>
+ #include <chrono>
+ #include <future>
+ #include <memory>
+@@ -1620,3 +1621,141 @@
+     CHECK(c.XAM("NetDll_XNetXnAddrToInAddr", {0, xn_addr, 0, in_addr}) != 0);
+   });
+ }
++
++namespace {
++/** The host refuses every socket while this lives, as a console can do that has no network. */
++struct RefuseSockets {
++  explicit RefuseSockets(int error) { rex::xam::SocketObject::refuse_for_test = error; }
++  ~RefuseSockets() { rex::xam::SocketObject::refuse_for_test = 0; }
++};
++}  // namespace
++
++REX_TEST_CASE("net: a datagram socket that the host refuses works without a network",
++              "[kernel][net][offline]") {
++  KernelFixture fixture;
++  const RefuseSockets refuse(EPERM);
++  fixture.RunOnGuestThread([](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const u32 socket = c.XAM("NetDll_socket", {0, 2, 2, 0});
++    REQUIRE(socket != kSocketError);
++    // The size of the receive buffer is the first thing that Forza Motorsport 3 asks for.
++    const u32 value = c.Alloc(4);
++    const u32 length = c.Alloc(4);
++    c.Store32(length, 4);
++    CHECK(c.XAM("NetDll_getsockopt", {0, socket, 0xFFFF, 0x1002, value, length}) == 0);
++    CHECK(c.Load32(value) == 0x4000);
++    c.Store32(value, 0x8000);
++    CHECK(c.XAM("NetDll_setsockopt", {0, socket, 0xFFFF, 0x1002, value, 4}) == 0);
++    c.Store32(value, 0);
++    CHECK(c.XAM("NetDll_getsockopt", {0, socket, 0xFFFF, 0x1002, value, length}) == 0);
++    CHECK(c.Load32(value) == 0x8000);
++
++    const u32 on = c.Alloc(4);
++    c.Store32(on, 0x01000000);
++    CHECK(c.XAM("NetDll_ioctlsocket", {0, socket, 0x8004667E, on}) == 0);
++    const u32 data = c.Alloc(16);
++    CHECK(c.XAM("NetDll_recvfrom", {0, socket, data, 16, 0, 0, 0}) == kSocketError);
++    CHECK(c.XAM("NetDll_WSAGetLastError") == 10022);
++    CHECK(BindAny(c, socket) >= 49152);
++    CHECK(c.XAM("NetDll_bind", {0, socket, LoopbackAddress(c, 1000), 16}) == kSocketError);
++    CHECK(c.XAM("NetDll_recvfrom", {0, socket, data, 16, 0, 0, 0}) == kSocketError);
++    CHECK(c.XAM("NetDll_WSAGetLastError") == 10035);
++    CHECK(c.XAM("NetDll_sendto", {0, socket, data, 16, 0, LoopbackAddress(c, 1000), 16}) == 16);
++
++    const u32 set = c.Alloc(8);
++    const u32 time = c.Alloc(8);
++    c.Store32(set, 1);
++    c.Store32(set + 4, socket);
++    CHECK(c.XAM("NetDll_select", {0, 0, 0, set, 0, time}) == 1);
++    CHECK(c.Load32(set) == 1);
++    CHECK(c.XAM("NetDll_select", {0, 0, set, 0, 0, time}) == 0);
++    CHECK(c.Load32(set) == 0);
++    CHECK(c.XAM("NetDll_closesocket", {0, socket}) == 0);
++    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
++  });
++}
++
++REX_TEST_CASE("net: a stream socket that the host refuses finds no network",
++              "[kernel][net][offline]") {
++  KernelFixture fixture;
++  const RefuseSockets refuse(EACCES);
++  fixture.RunOnGuestThread([](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const u32 socket = c.XAM("NetDll_socket", {0, 2, 1, 6});
++    REQUIRE(socket != kSocketError);
++    CHECK(c.XAM("NetDll_connect", {0, socket, LoopbackAddress(c, 1000), 16}) == kSocketError);
++    CHECK(c.XAM("NetDll_WSAGetLastError") == 10051);
++    CHECK(c.XAM("NetDll_send", {0, socket, c.Alloc(4), 4, 0}) == kSocketError);
++    CHECK(c.XAM("NetDll_WSAGetLastError") == 10057);
++    CHECK(c.XAM("NetDll_closesocket", {0, socket}) == 0);
++    // A console has no such socket either, and running out of them stays an error.
++    CHECK(c.XAM("NetDll_socket", {0, 2, 1, 17}) == kSocketError);
++    rex::xam::SocketObject::refuse_for_test = EMFILE;
++    CHECK(c.XAM("NetDll_socket", {0, 2, 1, 6}) == kSocketError);
++    CHECK(c.XAM("NetDll_WSAGetLastError") == 10024);
++    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
++  });
++}
++
++REX_TEST_CASE("net: without a network, closesocket wakes a blocked recvfrom with WSAEINTR", "[kernel][net][close][offline]") {
++  const RefuseSockets refuse(EPERM);
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
++    REQUIRE(datagram != kSocketError);
++    BindAny(c, datagram);
++
++    auto result = std::make_shared<std::promise<std::pair<u32, u32>>>();
++    auto done = result->get_future();
++    const u32 receiver = c.Spawn([datagram, result](Caller& r) {
++      const u32 received = r.XAM("NetDll_recvfrom", {0, datagram, r.Alloc(16), 16, 0, 0, 0});
++      result->set_value({received, r.XAM("NetDll_WSAGetLastError")});
++    });
++    std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
++    CHECKED_ELSE(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready) {
++      FAIL_CHECK("the blocked recvfrom did not return");
++      return;
++    }
++    const auto [received, error] = done.get();
++    CHECK(received == kSocketError);
++    CHECK(error == kWSAEINTR);
++    c.Kernel("NtClose", {receiver});
++    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
++  });
++}
++
++REX_TEST_CASE("net: without a network, closesocket ends a pending WSARecvFrom with WSAECANCELLED",
++              "[kernel][net][overlapped][close][offline]") {
++  const RefuseSockets refuse(EPERM);
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const Receive r = PrepareReceive(c, 16, true);
++    CHECK(StartPendingReceive(c, r) == kWSAIOPending);
++    CHECK(c.XAM("NetDll_closesocket", {0, r.socket}) == 0);
++    CHECK(Signaled(c, r.event, 0));
++    CHECK(c.LoadAcquire32(r.overlapped) == kWSAECANCELLED);
++    CHECK(c.XAM("NetDll_WSACloseEvent", {r.event}) == 1);
++    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
++  });
++}
++
++REX_TEST_CASE("net: without a network, title termination ends a pending WSARecvFrom before it returns",
++              "[kernel][net][overlapped][terminate]") {
++  const RefuseSockets refuse(EPERM);
++  KernelFixture fixture;
++  u32 overlapped = 0;
++  fixture.RunOnGuestThread([&overlapped](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const Receive r = PrepareReceive(c, 16, true);
++    CHECK(StartPendingReceive(c, r) == kWSAIOPending);
++    overlapped = r.overlapped;
++  });
++  REQUIRE(overlapped != 0);
++  StateOf(fixture.GetRuntime()).TerminateTitle();
++  auto* internal =
++      StateOf(fixture.GetRuntime()).GetAddressSpace()->TranslateVirtual<rex::be_u32*>(overlapped);
++  CHECK(*internal == kWSAECANCELLED);
++}
