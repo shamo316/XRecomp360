@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Mac package of ReXGlue that the app carries, because ReXGlue has published none for 0.16.0: its own build stops at a function that needs
-# macOS 26. The source is the unchanged tag with RecompStudio/SDKData/sdk-patches/0.16.0-mac.patch. It publishes nothing and changes nothing in the source folder.
+# macOS 26. The source is the unchanged tag with RecompStudio/SDKData/sdk-patches/0.16.0-mac.patch. The patch also holds repairs for games. It publishes nothing and changes nothing in the source folder.
 # Needs CMake, Ninja, Xcode and the Vulkan SDK in VULKAN_SDK. The package goes to ThirdParty/rexglue-prebuilt-0.16.0, and its SHA-256 belongs into SDKCatalog.swift.
 # usage: tools/make_mac_sdk.sh [folder with the source of the tag, by default ThirdParty/rexglue-sdk-0.16.0]
 set -e

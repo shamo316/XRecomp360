@@ -42,3 +42,507 @@
  {% endif %}
  {% for fn in functions %}{% if not fn.below_code_base or fn.is_import %}  registrar->SetFunction({{ fn.address }}, {{ fn.name }});
  {% endif %}{% endfor %}}
+--- a/src/gpu/xenos/host/vulkan/vulkan_device_request.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device_request.h
+@@ -213,6 +213,16 @@
+   return driver_id != VK_DRIVER_ID_MOLTENVK;
+ }
+ 
++/**
++ * Whether derivatives of values from NoContraction operations are right in fragment shaders.
++ * SPIRV-Cross lowers the operations to functions that Metal doesn't inline, and with multisampling
++ * the pixels of a quad outside the triangle don't execute them. The derivatives at the edges of
++ * triangles are then arbitrary, and so are the mips that texture fetches select from them.
++ */
++inline bool AreNoContractionDerivativesValid(const VkDriverId driver_id) {
++  return driver_id != VK_DRIVER_ID_MOLTENVK;
++}
++
+ /** Whether fragment shaders may use OpGroupNonUniformQuadSwap. */
+ inline bool AreFragmentQuadSwapsSupported(
+     const VkShaderStageFlags subgroup_supported_stages,
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+@@ -53,14 +53,18 @@
+ spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
+                                                  spv::Id operand) {
+   spv::Id result = createUnaryOp(op_code, type_id, operand);
+-  addDecoration(result, spv::Decoration::NoContraction);
++  if (no_contraction_) {
++    addDecoration(result, spv::Decoration::NoContraction);
++  }
+   return result;
+ }
+ 
+ spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                                spv::Id operand2) {
+   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
+-  addDecoration(result, spv::Decoration::NoContraction);
++  if (no_contraction_) {
++    addDecoration(result, spv::Decoration::NoContraction);
++  }
+   return result;
+ }
+ 
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.h
+@@ -48,6 +48,9 @@
+   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
+                        spv::Id operand3, spv::Id operand4);
+ 
++  /** Whether the two functions below decorate their results with NoContraction, on by default. */
++  void SetNoContraction(bool no_contraction) { no_contraction_ = no_contraction; }
++
+   spv::Id CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
+   spv::Id CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                    spv::Id operand2);
+@@ -147,6 +150,9 @@
+ 
+     Branch current_branch_ = Branch::kSelection;
+   };
++
++ private:
++  bool no_contraction_ = true;
+ };
+ 
+ }  // namespace rex::gpu
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <rex/assert.h>
+ #include "gpu/xenos/pipeline/shader/spirv.h"
++#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include <rex/math.h>
+ #include <rex/bit.h>
+@@ -70,7 +71,8 @@
+       fragment_shader_sample_interlock(all),
+       demote_to_helper_invocation(all),
+       sample_rate_shading(all),
+-      interlock_quad_swaps(false) {}
++      interlock_quad_swaps(false),
++      fragment_no_contraction(true) {}
+ 
+ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
+     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
+@@ -90,7 +92,9 @@
+           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
+       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
+       sample_rate_shading(vulkan_device->GetProperties().sampleRateShading),
+-      interlock_quad_swaps(false) {
++      interlock_quad_swaps(false),
++      fragment_no_contraction(gpu::vulkan::AreNoContractionDerivativesValid(
++          vulkan_device->GetProperties().driverID)) {
+   const u32 vulkan_api_version = vulkan_device->GetProperties().apiVersion;
+   if (vulkan_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+     spirv_version = spv::Spv_1_5;
+@@ -205,6 +209,7 @@
+ void SPIRVShaderTranslator::StartTranslation() {
+   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
+                                             nullptr);
++  builder_->SetNoContraction(!IsPixelShader() || features_.fragment_no_contraction);
+ 
+   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::Capability::Tessellation
+                                                   : spv::Capability::Shader);
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -491,6 +491,12 @@
+      * fine derivatives. Configuration, off in both constructors.
+      */
+     bool interlock_quad_swaps;
++
++    /**
++     * Whether pixel shaders keep additions and multiplications apart. See
++     * AreNoContractionDerivativesValid.
++     */
++    bool fragment_no_contraction;
+ 
+     /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
+     u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+--- a/tests/unit/gpu/alu_precision_translation_test.cpp
++++ b/tests/unit/gpu/alu_precision_translation_test.cpp
+@@ -139,4 +139,32 @@
+         CountOpcode(TranslateVertex(copy, kExact), spv::Op::OpBitwiseAnd));
+ }
+ 
++size_t CountNoContraction(const std::vector<u32>& words) {
++  size_t count = 0;
++  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
++    count += static_cast<spv::Op>(words[i] & 0xFFFF) == spv::Op::OpDecorate &&
++             static_cast<spv::Decoration>(words[i + 2]) == spv::Decoration::NoContraction;
++  }
++  return count;
++}
++
++REX_TEST_CASE("SPIR-V pixel shaders contract sums and products only without the feature", "[gpu]") {
++  const auto pixel = corpus::AssembleExecs({
++      corpus::Alu(Vector::kMul, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
++      corpus::Alu(Vector::kAdd, 0, true, 0b1111, {1, true}, {0, true}, {0, true}),
++  });
++  rex::test::SPIRVTranslateOptions options;
++  options.features.emplace(true);
++  CHECK(options.features->fragment_no_contraction);
++  CHECK(CountNoContraction(rex::test::TranslateSPIRV(pixel, options)) >= 2);
++  options.features->fragment_no_contraction = false;
++  const std::vector<u32> contracted = rex::test::TranslateSPIRV(pixel, options);
++  CHECK(CountOpcode(contracted, spv::Op::OpFMul) >= 1);
++  CHECK(CountNoContraction(contracted) == 0);
++  // Positions of depth passes have to match, so vertex shaders keep the decoration.
++  options.type = rex::xenos::ShaderType::kVertex;
++  options.vertex_math = kFast;
++  CHECK(AreSumsAndProductsNotContracted(rex::test::TranslateSPIRV(TransformUcode(), options)));
++}
++
+ }  // namespace
+--- a/tests/unit/gpu/vulkan_device_request_test.cpp
++++ b/tests/unit/gpu/vulkan_device_request_test.cpp
+@@ -319,6 +319,17 @@
+   }
+ }
+ 
++REX_TEST_CASE("Vulkan derivatives of uncontracted math are right except on MoltenVK", "[gpu]") {
++  using rex::gpu::vulkan::AreNoContractionDerivativesValid;
++  CHECK_FALSE(AreNoContractionDerivativesValid(VK_DRIVER_ID_MOLTENVK));
++  for (const VkDriverId driver :
++       {VkDriverId(0), VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
++        VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_MESA_HONEYKRISP}) {
++    CAPTURE(static_cast<u32>(driver));
++    CHECK(AreNoContractionDerivativesValid(driver));
++  }
++}
++
+ REX_TEST_CASE("Vulkan fragment quad swaps need quad operations in fragment shaders", "[gpu]") {
+   using rex::gpu::vulkan::AreFragmentQuadSwapsSupported;
+   CHECK(
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -668,6 +668,39 @@ bool IsMemExportStreamAddressValid(const xenos::MemExportStream& stream) {
+          stream.index_count;
+ }
+ 
++/** Whether the host shaders write through eA = a * b + c, with all three from float constants. */
++bool MayConstantMemExportAddressBeWritten(const xenos::RegisterFile& regs, u32 float_constants_base,
++                                          const std::array<InstructionOperand, 3>& operands) {
++  bool is_written = true, is_written_fused = true;
++  for (u32 i = 0; i < 4; ++i) {
++    f32 values[3];
++    for (size_t j = 0; j < operands.size(); ++j) {
++      const InstructionOperand& operand = operands[j];
++      const SwizzleSource component = operand.GetComponent(i);
++      if (component < SwizzleSource::kX || component > SwizzleSource::kW) {
++        return true;
++      }
++      const u32 index = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) +
++                        4 * (float_constants_base + operand.storage_index) +
++                        (std::to_underlying(component) - std::to_underlying(SwizzleSource::kX));
++      values[j] = std::bit_cast<f32>(regs[index]);
++      values[j] = operand.is_absolute_value ? std::abs(values[j]) : values[j];
++      values[j] = operand.is_negated ? -values[j] : values[j];
++    }
++    const auto passes = [i](f32 value) {
++      return (std::bit_cast<u32>(value) >> xenos::kMemExportAddressCheckShifts[i]) ==
++             xenos::kMemExportAddressCheckValues[i];
++    };
++    // +-0 times anything is +0. The GPU may round the product on its own or not.
++    const bool is_zero = values[0] == 0.0f || values[1] == 0.0f;
++    const volatile f32 product = is_zero ? 0.0f : values[0] * values[1];
++    is_written = is_written && passes(product + values[2]);
++    is_written_fused = is_written_fused && passes(is_zero ? 0.0f + values[2]
++                                                          : std::fma(values[0], values[1], values[2]));
++  }
++  return is_written || is_written_fused;
++}
++
+ }  // namespace
+ 
+ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
+@@ -837,6 +870,11 @@ bool AreMemExportRangesComplete(const xenos::RegisterFile& regs, const Shader& s
+     return true;
+   }
+   const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
++  for (const auto& operands : shader.GetMemExportConstantAddresses()) {
++    if (MayConstantMemExportAddressBeWritten(regs, float_constants_base, operands)) {
++      return false;
++    }
++  }
+   bool all_streams_written = true;
+   for (u32 constant_index : shader.GetMemExportStreamConstants()) {
+     if (!IsMemExportStreamWritten(regs.GetMemExportStream(float_constants_base + constant_index))) {
+--- a/src/gpu/xenos/draw_state.h
++++ b/src/gpu/xenos/draw_state.h
+@@ -818,7 +818,8 @@ REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const
+  * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
+  * the final eA, which is r# * multiplier + c#, while the CPU checks only c#. That is the same when
+  * every c# stream constant passes the checks, or when every multiplier is zero in the components
+- * that reach eA X, Z and W, as the expected const0100 is.
++ * that reach eA X, Z and W, as the expected const0100 is. An eA from float constants alone has no
++ * stream constant, so the ranges are not complete when it passes the checks.
+  *
+  * @param shader Shader with analyzed ucode.
+  */
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -279,6 +279,15 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
+   MarkRangeValid(start, length, true);
+ }
+ 
++void SharedMemory::AnyRangeMayBeWrittenByGPU() {
++  FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
++
++  auto lock = AcquireLock();
++  for (u32 i = 0; i < num_system_page_flags_; ++i) {
++    system_page_flags_valid_and_gpu_written_[i] = system_page_flags_valid_[i];
++  }
++}
++
+ void SharedMemory::RangeWrittenByCommandProcessor(u32 start, u32 length) {
+   if (length == 0 || start >= kBufferSize) {
+     return;
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -130,6 +130,13 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   void RangeWrittenByGPU(u32 start, u32 length);
+ 
++  /**
++   * Marks all of the memory as possibly written by the GPU, after a draw whose destinations are not
++   * known. A page that the title wrote since the draw requested it stays invalid, so that its new
++   * data is still uploaded.
++   */
++  void AnyRangeMayBeWrittenByGPU();
++
+   /**
+    * Records a store of the command processor to guest memory. Fetches see it after
+    * ApplyCommandProcessorWrites, as on the console after a fetch cache invalidate. Runs on the GPU
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3657,7 +3657,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+ 
+   if (memexport_whole_memory) {
+     // An export may write outside the known streams, so invalidation covers all of memory.
+-    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
++    shared_memory_->AnyRangeMayBeWrittenByGPU();
+   } else {
+     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+       shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+--- a/src/xenos/shader/shader.h
++++ b/src/xenos/shader/shader.h
+@@ -568,6 +568,9 @@ struct ParsedALUInstruction {
+   /** Returns the stream float constant index if this is a normal eA write, otherwise UINT32_MAX. */
+   u32 GetMemExportStreamConstant() const;
+ 
++  /** Whether this writes all of eA from absolutely addressed float constants alone. */
++  bool IsMemExportAddressConstant() const;
++
+   void Disassemble(string::StringBuffer* out) const;
+ };
+ 
+@@ -861,6 +864,13 @@ class Shader : public rex::NonCopyable {
+   const std::set<u32>& GetMemExportStreamConstants() const { return memexport_stream_constants_; }
+   /** Whether an eA write is not a MAD with a c# addend, so its stream is unknown on the CPU. */
+   bool HasUnknownMemExportStream() const { return memexport_stream_unknown_; }
++  /**
++   * The operands of the MAD operations to eA that take only c# registers and no c# stream constant,
++   * so the CPU can calculate the address. Titles close an export this way, with an invalid address.
++   */
++  const std::vector<std::array<InstructionOperand, 3>>& GetMemExportConstantAddresses() const {
++    return memexport_constant_addresses_;
++  }
+   /**
+    * The c# registers multiplying in the MAD operations to eA with a c# addend, each with the mask
+    * of its components that go to eA X, Z and W.
+@@ -1008,6 +1018,7 @@ class Shader : public rex::NonCopyable {
+   u8 memexport_em_potentially_written_before_end_ = 0;
+   std::set<u32> memexport_stream_constants_;
+   bool memexport_stream_unknown_ = false;
++  std::vector<std::array<InstructionOperand, 3>> memexport_constant_addresses_;
+   std::map<u32, u32> memexport_multiplier_constants_;
+   bool memexport_multiplier_unknown_ = false;
+ 
+--- a/src/xenos/shader/translator.cpp
++++ b/src/xenos/shader/translator.cpp
+@@ -549,6 +549,9 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
+       } else {
+         memexport_multiplier_unknown_ = true;
+       }
++    } else if (instr.IsMemExportAddressConstant()) {
++      memexport_constant_addresses_.push_back(
++          {instr.vector_operands[0], instr.vector_operands[1], instr.vector_operands[2]});
+     } else {
+       memexport_stream_unknown_ = true;
+       REXGPU_ERROR(
+@@ -1519,4 +1522,15 @@ u32 ParsedALUInstruction::GetMemExportStreamConstant() const {
+   return UINT32_MAX;
+ }
+ 
++bool ParsedALUInstruction::IsMemExportAddressConstant() const {
++  return vector_and_constant_result.storage_target == InstructionStorageTarget::kExportAddress &&
++         vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
++         vector_and_constant_result.GetUsedResultComponents() == 0b1111 &&
++         !vector_and_constant_result.is_clamped &&
++         std::all_of(vector_operands, vector_operands + 3, [](const auto& operand) {
++           return operand.storage_source == InstructionStorageSource::kConstantFloat &&
++                  operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute;
++         });
++}
++
+ }  // namespace rex::gpu
+--- a/tests/unit/gpu/memexport_destinations_test.cpp
++++ b/tests/unit/gpu/memexport_destinations_test.cpp
+@@ -316,6 +316,25 @@ REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
+   CHECK(draw_state::IsMemExportWholeMemory(destinations));
+ }
+ 
++REX_TEST_CASE("A memexport address of constants alone is unknown only when it is valid", "[gpu]") {
++  const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstantsOnly);
++  REQUIRE_FALSE(shader->HasUnknownMemExportStream());
++  REQUIRE(shader->GetMemExportStreamConstants().size() == 1);
++  REQUIRE(shader->GetMemExportConstantAddresses().size() == 1);
++  auto regs = std::make_unique<RegisterFile>();
++  WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
++  const u32 constant_y =
++      std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * 7 + 1;
++  // 1 * 1 + 1 and 0 * 0 + 0 are no stream, so only the range of the first export is written.
++  (*regs)[constant_y] = std::bit_cast<u32>(1.0f);
++  CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
++  (*regs)[constant_y] = 0;
++  CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
++  // 0x4B0 is a valid start of all four components.
++  (*regs)[constant_y] = std::bit_cast<u32>(2950.0f);
++  CHECK_FALSE(draw_state::AreMemExportRangesComplete(*regs, *shader));
++}
++
+ REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from the streams",
+               "[gpu]") {
+   auto regs = std::make_unique<RegisterFile>();
+--- a/tests/unit/gpu/ucode_corpus.h
++++ b/tests/unit/gpu/ucode_corpus.h
+@@ -344,6 +344,7 @@ enum class SecondMemExportStream : rex::u8 {
+   kTempMultiplier,  /**< mad eA, r0, r3, c6. */
+   kVectorXYZ,       /**< mad eA.xyz, r0, c0, c6, leaving W. */
+   kScalarW,         /**< mad eA.xyz, r0, c0, c6 with retain_prev eA.w. */
++  kConstantsOnly,   /**< mad eA, c7.yyyy, c7.yyyy, c7.yyyy. */
+ };
+ 
+ /**
+@@ -389,6 +390,12 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
+       second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
+                               Scalar::kRetainPrev, 0, 0b1000);
+       break;
++    case SecondMemExportStream::kConstantsOnly:
++      second_ea =
++          detail::Alu(Vector::kMad, kEA, true, 0b1111, {7, false}, {7, false}, {7, false});
++      // The swizzles are relative to the component.
++      second_ea.words[1] |= 0xB1B1B1;
++      break;
+     default:
+       break;
+   }
+--- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 21:07:48
++++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 22:31:28
+@@ -867,18 +867,61 @@
+  * @param out_struct Receives the guest address of the device structure.
+  * @return X_STATUS_SUCCESS.
+  */
+-u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
+-                         [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
+-                         MappedU32 out_struct) {
+-  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x24);
++/** The device type of an STFS volume, which a title passes from its own copy of the STFS driver. */
++constexpr u32 kSTFSDeviceType = 0x3D;
+ 
+-  auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
+-  memset(out, 0, 0x24);
++/**
++ * Creates a device object with its extension. The title's own STFS driver creates its cache drive
++ * here and not with StfsCreateDevice, so a named STFS device gets a memory mount at its name. The
++ * files of the drive are then opened there, and the driver of the title is never called for them.
++ *
++ * @param driver_object The driver object of the title.
++ * @param extension_size The size of the device extension in bytes.
++ * @param device_name The name of the device, or null.
++ * @param device_type The device type.
++ * @param characteristics The characteristics of the device.
++ * @param out_struct Receives the guest address of the device object.
++ * \return The status. A name that is mounted already keeps its mount and its files.
++ */
++u32 IoCreateDevice_entry([[maybe_unused]] u32 driver_object, u32 extension_size,
++                         GuestPtrT<X_ANSI_STRING> device_name, u32 device_type,
++                         [[maybe_unused]] u32 characteristics, MappedU32 out_struct) {
++  constexpr u32 kDeviceSize = 0x40;
++  constexpr u32 kMinimumExtensionSize = 0x1000;
++  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+ 
+-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
+-  memory::store<be_u32>(out + 0x18, out_guest2);
++  if (device_name && device_type == kSTFSDeviceType) {
++    const std::string name = rex::string::utf8_canonicalize_guest_path(
++        kernel::TranslateAnsiPath(memory, device_name));
++    if (!name.empty()) {
++      auto mounted = kernel::GetCurrentState().GetFileSystem()->Mount(
++          {name,
++           filesystem::ProviderType::kMemory,
++           {},
++           filesystem::MountFlags::kWritable | filesystem::MountFlags::kSTFS,
++           {},
++           {},
++           {},
++           {}});
++      if (!mounted &&
++          filesystem::CodeOf(mounted.error()) != filesystem::FileSystemError::kMountExists) {
++        return ToXStatus(mounted.error());
++      }
++    }
++  }
+ 
+-  *out_struct = out_guest;
++  const u32 extension_bytes = std::max(extension_size, kMinimumExtensionSize);
++  const u32 device = memory->SystemHeapAlloc(kDeviceSize);
++  const u32 extension = memory->SystemHeapAlloc(extension_bytes);
++  if (!device || !extension) {
++    return X_STATUS_NO_MEMORY;
++  }
++  auto* out = memory->TranslateVirtual<u8*>(device);
++  std::memset(out, 0, kDeviceSize);
++  std::memset(memory->TranslateVirtual<u8*>(extension), 0, extension_bytes);
++  memory::store<be_u32>(out + 0x18, extension);
++
++  *out_struct = device;
+   return X_STATUS_SUCCESS;
+ }
+ 
+--- a/tests/unit/kernel/files_test.cpp	2026-12-25 21:07:49
++++ b/tests/unit/kernel/files_test.cpp	2026-12-25 22:31:56
+@@ -1396,6 +1396,31 @@
+   });
+ }
+ 
++REX_TEST_CASE("files: a named STFS device of IoCreateDevice holds files", "[kernel][files]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 out = c.Alloc(4);
++    const u32 name = AllocAnsi(c, "\\Device\\cache1");
++    REQUIRE(c.Kernel("IoCreateDevice", {0, 0x2100, name, 0x3D, 0, out}) == 0);
++    const u32 device = c.Load32(out);
++    REQUIRE(device != 0);
++    const u32 extension = c.Load32(device + 0x18);
++    REQUIRE(extension != 0);
++    CHECK(c.Load32(extension + 0x20FC) == 0);
++
++    CHECK(c.Kernel("ObCreateSymbolicLink",
++                   {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache1")}) == 0);
++    const u32 bytes = FillBytes(c, 16, 0x40);
++    WriteCacheFile(c, "cache:\\replay.bin", bytes);
++    CheckCacheFile(c, "cache:\\replay.bin", bytes);
++
++    CHECK(c.Kernel("IoCreateDevice", {0, 0x10, name, 0x3D, 0, out}) == 0);
++    CHECK(CacheFileExists(c, "cache:\\replay.bin"));
++    CHECK(c.Kernel("IoCreateDevice", {0, 0x10, 0, 0x3D, 0, out}) == 0);
++    CHECK(c.Load32(out) != 0);
++  });
++}
++
+ REX_TEST_CASE("files: StfsCreateDevice refuses a length, a handle and a volume it does not serve",
+               "[kernel][files]") {
+   KernelFixture fixture([](const std::filesystem::path& root) {
