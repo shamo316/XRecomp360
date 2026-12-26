@@ -40,6 +40,7 @@
 #include "base/signal_registers_ps5.h"
 // The program is an installed app. It sees its own folder as /app0, and the system keeps /download0 for it.
 #define DATA_FOLDER "/download0"
+#define COPIES_FOLDER "/data/xrecomp360/saves/" APP_ID  // stays when the app is deleted, see save_copies.h
 extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, size_t size, int wait);
 extern "C" int sceSystemServiceHideSplashScreen();
 extern "C" int sceKernelAvailableFlexibleMemorySize(size_t* size);
@@ -48,6 +49,7 @@ extern "C" size_t sceKernelGetDirectMemorySize();
 extern "C" int sceKernelAvailableDirectMemorySize(int64_t first, int64_t end, size_t alignment, int64_t* physical, size_t* size);
 #else
 #define DATA_FOLDER "/tmp/recompforge/rexglue"
+#define COPIES_FOLDER "/tmp/recompforge-saves/" APP_ID
 #endif
 
 // REX_DECLARE_MODULE's function, once per module, renamed by CMakeLists.txt.

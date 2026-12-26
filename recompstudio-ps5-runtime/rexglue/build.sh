@@ -20,7 +20,7 @@ ID=$(cat "$HERE"/rexglue-0.15.0*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../gr
 # The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLS/toolchain/prospero.cmake" -DCMAKE_C_FLAGS="-march=znver2" -DCMAKE_CXX_FLAGS="-march=znver2 -fexperimental-library -faligned-new=16" \
-  -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
+  -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DAPP_ID="$APP_ID" -DBUILD_ID="$ID" -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
   -DLD_LLD="$TOOLS/bin/ld.lld" -DLLVM_NM="$TOOLS/bin/llvm-nm" -DLLVM_OBJCOPY="$TOOLS/bin/llvm-objcopy" $CMAKE_EXTRA
 ninja -C "$WORK/build" $NINJA_EXTRA eboot
 LIB=$TOOLS/target/lib; NATIVE=$VULKAN/tooling/native; T=$DRIVER/app; PROGRAM=$WORK/symbols/$ID.elf  # kept to look up a crash

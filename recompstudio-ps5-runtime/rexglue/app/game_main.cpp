@@ -6,6 +6,7 @@
 
 #include "console_drivers.h"
 #include "console_screen.h"
+#include "save_copies.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shell.h"
 
@@ -123,6 +124,40 @@ void ChooseButtonIcons(std::vector<std::string>& words) {
   Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures");
 }
 
+/// Keeps copies of the saves until the game ends. The game never waits for this, except for putting saves back before it starts.
+class SaveKeeper {
+ public:
+  SaveKeeper() {
+    using Start = SaveCopies::Start;
+    const Start start = copies_.Begin();
+    if (start == Start::kRestored) Notify("your saves from before are back");
+    if (start == Start::kFailed) Notify("earlier saves could not be put back, see game.log");
+    if (start == Start::kOff) {
+      Notify(kNotCopied);
+      return;
+    }
+    thread_ = std::thread([this] {
+      bool told = false;
+      for (int tenths = 1; !ended_; ++tenths) {
+        std::this_thread::sleep_for(100ms);
+        if (tenths % 20 || copies_.Update() != SaveCopies::Result::kFailed || told) continue;
+        Notify(kNotCopied);
+        told = true;
+      }
+    });
+  }
+  ~SaveKeeper() {
+    ended_ = true;
+    if (thread_.joinable()) thread_.join(), copies_.Update(true);
+  }
+
+ private:
+  static constexpr const char* kNotCopied = "saves work, but they would be gone when the game is deleted, see game.log";
+  SaveCopies copies_{DATA_FOLDER, COPIES_FOLDER, [](const std::string& text) { Say("%s", text.c_str()); }};
+  std::atomic<bool> ended_ = false;
+  std::thread thread_;
+};
+
 void RunGame(const char* argument) {
   const std::filesystem::path folder = FindProgramFolder(argument);
   if (folder.empty()) {
@@ -151,6 +186,7 @@ void RunGame(const char* argument) {
   LetScreenSetPace();
   int code = -1;
   {
+    const SaveKeeper keeper;
     const auto guard = rex::GetLogger().AddSink(log_copy);
     code = RunReXGlue(folder, "info", settings);
   }
