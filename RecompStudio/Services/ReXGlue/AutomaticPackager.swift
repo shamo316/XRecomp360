@@ -272,7 +272,8 @@ public struct AutomaticPackager: Sendable {
             for module in modules {
                 let known = hints[module.id, default: [:]], folder = project.rexFolder.appending(path: "generated/\(module.name)", directoryHint: .isDirectory)
                 let check = try await FunctionImporter.check(folder)
-                let doubtful = check.empty.filter { known[$0]?.reason == Self.pointerReason }
+                // V0.5.0 also saved such hints for the jumps to the console's functions, and ReXGlue writes no function for those.
+                let doubtful = check.empty.union(check.absent).filter { known[$0]?.reason == Self.pointerReason }
                 if !doubtful.isEmpty {
                     for address in doubtful { try await store.removeHint(address, module: module.id, for: project.id) }
                     notCode[module.id, default: []].formUnion(doubtful)
@@ -337,7 +338,9 @@ public struct AutomaticPackager: Sendable {
     /// Hints for small functions that ReXGlue took for a part of another one. It stops the game when the game calls one of them.
     static func pointedStarts(_ info: ExecutableInfo?, starts: [UInt32], without known: Set<UInt32>) -> [FunctionHint] {
         guard let info, let pointed = info.pointedCode else { return [] }
-        let all = Set(starts).union(info.fiberFunctions?.values.map { $0 } ?? []).union(known)
+        // The game's jumps to the console's functions are not among the starts, and ReXGlue has them already.
+        let jumps = info.imports.flatMap(\.functions).compactMap(\.thunk)
+        let all = Set(starts).union(info.fiberFunctions?.values.map { $0 } ?? []).union(known).union(jumps)
         return pointed.filter { !all.contains($0) && isCode($0, info) }.map { FunctionHint(address: $0, reason: pointerReason) }
     }
 

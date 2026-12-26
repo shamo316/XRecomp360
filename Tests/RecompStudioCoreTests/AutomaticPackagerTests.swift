@@ -222,12 +222,27 @@ import Testing
         #expect(try await FunctionImporter.check(folder).starts.contains(0x82001070))
         #expect(events.notes.contains { $0.kind == .fixed && $0.text == "ReXGlue had missed 1 function that only a pointer leads to: 0x82001070." }, "\(events.notes)")
         let module = try #require(try await store.releases(for: project.id).first?.modules.first)
-        #expect(module.info?.pointedCode == [0x82001070])
+        #expect(module.info?.pointedCode == [0x82001020, 0x82001070], "The first is the jump to DbgPrint")
         #expect(try await store.hints(module: module.id, for: project.id).map(\.address) == [0x82001070])
         #expect(try await recompiler.build(project, sdk: LiveSDK.sdk) { _ in }.isCleanSuccess)
         let again = Events()
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: again.handler)
         #expect(!again.notes.contains { $0.kind == .fixed }, "The hint stays, so there is nothing new to tell")
+    }
+
+    /// V0.5.0 took a jump to a console function for a function of the game, and the program could not be linked. Its projects still have that hint.
+    @Test func removesAHintForAJumpToTheConsole() async throws {
+        let project = try await project("pointer")
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit()) { _ in }
+        let module = try #require(try await store.releases(for: project.id).first?.modules.first)
+        try await store.saveHints([FunctionHint(address: 0x82001020, reason: AutomaticPackager.pointerReason)], module: module.id, for: project.id)
+        try await recompiler.generate(project, sdk: LiveSDK.sdk) { _ in }
+        let folder = project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory)
+        #expect(try await FunctionImporter.check(folder).absent == [0x82001020])
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit()) { _ in }
+        #expect(try await store.hints(module: module.id, for: project.id).map(\.address) == [0x82001070])
+        #expect(try await FunctionImporter.check(folder).absent.isEmpty)
+        #expect(try await recompiler.build(project, sdk: LiveSDK.sdk) { _ in }.isCleanSuccess)
     }
 
     /// Without the two names a longjmp only changes registers, and the game goes on in the wrong function.

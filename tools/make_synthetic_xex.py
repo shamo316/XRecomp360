@@ -2,7 +2,7 @@
 # Usage: make_synthetic_xex.py <file> <mode>. Modes: good, bad (a call into empty space),
 # moved (the same functions at other addresses, as in another release), dll (a module with one export).
 # jump (the console's setjmp and longjmp, with a call of setjmp),
-# pointer (a small function behind the end of another one, which only a list in the data leads to),
+# pointer (a small function behind the end of another one, which only a list in the data leads to. The list also has the jump to a console function),
 # An optional third argument such as 2/3 makes it disc 2 of 3.
 import hashlib,struct,sys
 mode=sys.argv[2]
@@ -42,7 +42,7 @@ struct.pack_into('<8sIIIIIIHHI',img,s,b'.text',0x800,CODE,0,0,0,0,0,0,0x20000000
 struct.pack_into('<8sIIIIIIHHI',img,s+40,b'.pdata',0x100,PD,0,0,0,0,0,0,0)
 if mode=='pointer':
     struct.pack_into('<8sIIIIIIHHI',img,s+80,b'.data',0x100,0x4000,0,0,0,0,0,0,0x40000000)
-    p32(0x4000,table+16)
+    p32(0x4000,table+16); p32(0x4004,BASE+CODE+4*thunk)
 for i,x in enumerate(w): p32(CODE+4*i,x)
 for k,(i,n) in enumerate([(start,4),(start+5,2)]+([(g,12)] if mode=='pointer' else [])+jumps): p32(PD+8*k,BASE+CODE+4*i); p32(PD+8*k+4,(n<<8)|(1<<30))
 name=b'xboxkrnl.exe\0\0\0\0'

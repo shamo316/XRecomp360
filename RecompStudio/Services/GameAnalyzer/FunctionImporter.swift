@@ -111,6 +111,8 @@ public enum FunctionImporter {
         var broken: [(address: UInt32, missing: [UInt32])] = []
         /// Functions without a single instruction. ReXGlue writes one when a hint does not point to code.
         var empty: Set<UInt32> = []
+        /// Functions that the code calls and that were not written. The program cannot be linked with one of them.
+        var absent: Set<UInt32> = []
         var untranslated = 0
         /// Where all functions start, in order.
         var starts: [UInt32] = []
@@ -124,7 +126,9 @@ public enum FunctionImporter {
         let addresses = try readMap(String(decoding: try Data(contentsOf: map, options: .mappedIfSafe), as: UTF8.self), prefix: "")
         var result = CodeCheck()
         result.starts = addresses.filter { !$0.key.hasPrefix("__imp__") }.map(\.value).sorted()
-        for body in try await bodies(in: folder) {
+        let written = try await bodies(in: folder), names = Set(written.map(\.name))
+        result.absent = Set(addresses.filter { !$0.key.hasPrefix("__imp__") && !names.contains($0.key) }.values)
+        for body in written {
             if !body.untranslated.isEmpty { result.untranslated += 1 }
             guard let address = addresses[body.name] else { continue }
             if body.instructions == 0 { result.empty.insert(address) }
