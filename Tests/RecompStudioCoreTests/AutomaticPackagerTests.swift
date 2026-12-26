@@ -230,6 +230,20 @@ import Testing
         #expect(!again.notes.contains { $0.kind == .fixed }, "The hint stays, so there is nothing new to tell")
     }
 
+    /// Without the two names a longjmp only changes registers, and the game goes on in the wrong function.
+    @Test func namesSetjmpAndLongjmp() async throws {
+        let project = try await project("jump"), events = Events()
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: events.handler)
+        let info = try #require(try await store.releases(for: project.id).first?.modules.first?.info)
+        let places = try #require(info.jumpFunctions)
+        #expect(Set(places.keys) == ["setjmp", "longjmp"] && info.warnings.isEmpty)
+        let folder = project.rexFolder.appending(path: "generated/default", directoryHint: .isDirectory)
+        let code = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("_recomp") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        #expect(code.contains("ppc_setjmp("))
+        #expect(try await recompiler.build(project, sdk: LiveSDK.sdk) { _ in }.isCleanSuccess)
+    }
+
     @Test func doesNotInventCodeForACallIntoNothing() async throws {
         let project = try await project("bad"), events = Events(), kit = try kit()
         await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "The code calls places that hold no code" }
