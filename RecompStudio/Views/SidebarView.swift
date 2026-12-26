@@ -7,6 +7,7 @@ struct SidebarView: View {
         @Bindable var model = model
         List(selection: Binding(get: { model.section }, set: { if let section = $0 { model.section = section } })) {
             row(.makePackage)
+            row(.queue).badge(model.queue.queue.open)
             DisclosureGroup(isExpanded: $model.showsSteps) {
                 ForEach(AppSection.stepByStep) { row($0) }
             } label: {
@@ -22,11 +23,14 @@ struct SidebarView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text("V\(Bundle.main.appVersion)")
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                .accessibilityLabel("Version \(Bundle.main.appVersion)").accessibilityIdentifier("sidebar.version")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("XRecomp360").font(.callout.weight(.semibold)).accessibilityIdentifier("sidebar.name")
+                Text("V\(Bundle.main.appVersion)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("Version \(Bundle.main.appVersion)").accessibilityIdentifier("sidebar.version")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.vertical, 12)
         }
         .alwaysVisibleSidebar()
         .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)

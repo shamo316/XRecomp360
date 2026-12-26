@@ -312,6 +312,8 @@ final class AcceptanceUITests: XCTestCase {
         let reason = app.staticTexts.containing(NSPredicate(format: "value CONTAINS 'The code calls places that hold no code'")).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 120), app.debugDescription)
         snap("75-ps5-automatic-stopped")
+        section("makePackage")
+        XCTAssertTrue(app.buttons["ps5.auto.choose"].isEnabled && !start.exists, "The page is free for the next game")
     }
 
     /// A project of one disc has the same question as a new choice of games, and nothing is made before the answer.
@@ -326,7 +328,7 @@ final class AcceptanceUITests: XCTestCase {
         XCTAssertTrue(question.waitForExistence(timeout: 60), app.debugDescription)
         snap("76-missing-disc")
         app.buttons["Leave This Game Out"].click()
-        XCTAssertTrue(app.staticTexts["Cancelled. The next run goes on with what is there."].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["queue.start"].waitForNonExistence(timeout: 10), app.debugDescription)
 
         app.buttons["ps5.auto.choose"].click()
         choose(Self.executables.appending(path: "disc1").path)
@@ -337,7 +339,7 @@ final class AcceptanceUITests: XCTestCase {
         XCTAssertTrue(start.wait(for: \.isEnabled, toEqual: true, timeout: 20), app.debugDescription)
         XCTAssertFalse(question.exists)
         start.click()
-        XCTAssertTrue(app.buttons["ps5.auto.active"].wait(for: \.isEnabled, toEqual: false, timeout: 20), "The game starts")
+        XCTAssertTrue(app.descendants(matching: .any)["queue.now"].firstMatch.waitForExistence(timeout: 20), "The game starts, and the Queue page shows it")
         snap("77-both-discs")
     }
 

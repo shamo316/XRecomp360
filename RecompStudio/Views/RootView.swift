@@ -52,6 +52,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch model.section {
         case .makePackage: MakePackageView()
+        case .queue: QueueView()
         case .dashboard: DashboardView()
         case .projects: ProjectsView()
         case .recompiler: RecompilerView()

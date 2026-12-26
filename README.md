@@ -21,15 +21,15 @@ From version 0.3.0 on, the app looks for a new version when it opens and shows a
 ## Make a .pkg
 
 1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal.
-2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The app does the rest, one game after another, and shows each step.
+2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The games move to the **Queue** page. The app does the rest there, one game after another, and shows each step.
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there.
 4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
 
-Games that keep A, B, X and Y as small pictures, or together in a larger one, show cross, circle, square and triangle instead. Other games look as before. **Show PS5 buttons in …** on the Make .pkg page turns this off.
+Games that keep A, B, X and Y as small pictures, or together in a larger one, show cross, circle, square and triangle instead. Other games look as before. The switch **Show PS5 buttons in place of A, B, X and Y**, which each chosen game has on the Make .pkg page, turns this off.
 
-If a game runs too fast on the PS5, turn on **Hold at 30 pictures a second** on the Make .pkg page and make the package again. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
+If a game runs too fast on the PS5, choose it again, turn on **Hold at 30 pictures a second** on the Make .pkg page and press Start. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
 The package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
 
@@ -72,6 +72,7 @@ Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompi
 - **Hints, profiles, releases and modules:** tell ReXGlue where a function starts, share what you know about one exact release, and keep several releases or DLL modules in one project.
 - **Reports:** analysis and missing functions, as Markdown or CSV. They hold names, addresses and counts, and no game code.
 - **Make .pkg:** the first page. It sets up the PS5 tools once, and then goes from a game to a checked `.pkg` with one button.
+- **Queue:** the game that is being made, the ones that wait, and the finished ones.
 - **PS5 Builder:** the same work one step at a time: unpacks the game, builds the PS5 program, and packs and checks the `.pkg`. It also shows which build tools are present, and which of 18 areas of the PS5 runtime were tested on a console.
 - **Logs and Settings:** search, filter and copy the log. Choose the theme, the default project folder and what is recorded.
 

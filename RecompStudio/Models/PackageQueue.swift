@@ -5,7 +5,8 @@ public struct PackageQueue: Sendable {
     public enum State: Sendable, Equatable {
         /// Added, and nothing happens with it before the person presses Start.
         case chosen
-        case waiting, running, cancelled
+        /// `held` had its turn coming when the game before it was cancelled. It needs `resume`.
+        case waiting, held, running, cancelled
         case done(URL)
         case failed(AppError)
     }
@@ -35,6 +36,8 @@ public struct PackageQueue: Sendable {
         public var name: String
         public var state = State.chosen
         public var warnings: [String] = []
+        /// What the last tool wrote, when the game was made as far as that.
+        public internal(set) var log: URL?
     }
 
     public private(set) var items: [Item] = []
@@ -44,6 +47,12 @@ public struct PackageQueue: Sendable {
     public var chosen: Int { items.count { $0.state == .chosen } }
     public var canStart: Bool { items.contains { $0.state == .chosen && $0.isReady } }
     public var waiting: Int { items.count { $0.state == .waiting } }
+    public var running: Item? { items.first { $0.state == .running } }
+    public var held: Int { items.count { $0.state == .held } }
+    /// The games that wait for their turn or are held, in their order.
+    public var next: [Item] { items.filter { $0.state == .waiting || $0.state == .held } }
+    /// Being made or still to be made after a Start.
+    public var open: Int { next.count + (running == nil ? 0 : 1) }
     public var hasFinished: Bool { items.contains { Self.isFinished($0) } }
 
     /// A new game waits for `start`. One that is there already is not added twice. One that has ended goes to the end. Discs of one game become one item.
@@ -54,7 +63,7 @@ public struct PackageQueue: Sendable {
                 guard Self.isFinished(items[old]) else { continue }
                 items.remove(at: old)
             }
-            if let game = items.first(where: { ($0.state == .chosen || $0.state == .waiting) && $0.discs[0].isOfSameGame(as: disc) }) {
+            if let game = items.first(where: { ($0.state == .chosen || $0.state == .waiting || $0.state == .held) && $0.discs[0].isOfSameGame(as: disc) }) {
                 insert(disc, into: game.id)
             } else {
                 items.append(Item(id: UUID(), discs: [disc], name: disc.url.lastPathComponent))
@@ -85,9 +94,13 @@ public struct PackageQueue: Sendable {
         }
     }
 
-    /// Takes the turn of all games that wait. They need a new `start`.
+    /// Takes the turn of all games that wait. They stay in the queue and need a `resume`.
     public mutating func holdBack() {
-        for index in items.indices where items[index].state == .waiting { items[index].state = .chosen }
+        for index in items.indices where items[index].state == .waiting { items[index].state = .held }
+    }
+
+    public mutating func resume() {
+        for index in items.indices where items[index].state == .held { items[index].state = .waiting }
     }
 
     /// Gives a game that has ended a new turn at the end, with all its discs. It needs no `start`.
@@ -106,10 +119,11 @@ public struct PackageQueue: Sendable {
 
     public mutating func rename(_ id: UUID, _ name: String) { change(id) { $0.name = name } }
 
-    public mutating func finish(_ id: UUID, _ state: State, warnings: [String] = []) {
+    public mutating func finish(_ id: UUID, _ state: State, warnings: [String] = [], log: URL? = nil) {
         change(id) {
             $0.state = state
             $0.warnings = warnings
+            $0.log = log
         }
     }
 
@@ -117,9 +131,12 @@ public struct PackageQueue: Sendable {
     public mutating func remove(_ id: UUID) { items.removeAll { $0.id == id && $0.state != .running } }
     public mutating func removeFinished() { items.removeAll(where: Self.isFinished) }
 
+    /// The newest first.
+    public var finished: [Item] { items.filter(Self.isFinished).reversed() }
+
     private static func isFinished(_ item: Item) -> Bool {
         switch item.state {
-        case .chosen, .waiting, .running: false
+        case .chosen, .waiting, .held, .running: false
         case .cancelled, .done, .failed: true
         }
     }

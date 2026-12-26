@@ -2,12 +2,13 @@ import Foundation
 import Observation
 import RecompStudioCore
 
-/// Makes the packages of the games one after another, after Start. A game that fails does not stop the ones after it. Cancel stops the game, and the rest needs a new Start.
+/// Makes the packages of the games one after another, after Start. A game that fails does not stop the ones after it. Cancel stops the game, and the rest stays in the queue until Continue.
 @MainActor @Observable
 final class PackageQueueModel {
     struct Result {
         var state: PackageQueue.State
         var warnings: [String] = []
+        var log: URL?
     }
 
     private(set) var queue = PackageQueue()
@@ -19,7 +20,6 @@ final class PackageQueueModel {
     @ObservationIgnored var make: (PackageQueue.Item) async throws -> Result = { _ in Result(state: .cancelled) }
     @ObservationIgnored var isFree: () -> Bool = { true }
     @ObservationIgnored var runningChanged: (Bool) -> Void = { _ in }
-    @ObservationIgnored var report: (any Error) -> Void = { _ in }
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private(set) var isStopping = false
 
@@ -44,6 +44,12 @@ final class PackageQueueModel {
     /// The chosen games get their turn, after the ones that wait already.
     func start() {
         queue.start()
+        runIfNeeded()
+    }
+
+    /// Goes on with the games that a Cancel has held back.
+    func resume() {
+        queue.resume()
         runIfNeeded()
     }
 
@@ -79,12 +85,10 @@ final class PackageQueueModel {
             guard !isStopping, let item = queue.startNext() else { return }
             do {
                 let result = try await make(item)
-                queue.finish(item.id, result.state, warnings: result.warnings)
+                queue.finish(item.id, result.state, warnings: result.warnings, log: result.log)
                 if result.state == .cancelled { return }
             } catch {
                 queue.finish(item.id, .failed(AppError.wrap(error, title: "The game could not be used", suggestion: "Choose it again.")))
-                // The list is on the page only when there are several games.
-                if queue.items.count == 1 { report(error) }
             }
         }
     }

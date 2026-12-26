@@ -25,6 +25,8 @@ final class RecompilerModel {
         var package: URL?
         var wasCancelled = false
         var isRunning = true
+        /// The queue shows how it ended. A run with a game.log is not in the queue.
+        var isFromQueue = false
     }
 
     /// The console keeps the last lines only. The log file has all of them.
@@ -247,7 +249,7 @@ final class RecompilerModel {
         begin()
         shown = nil
         problems = []
-        automatic = Automatic(projectID: project.id)
+        automatic = Automatic(projectID: project.id, isFromQueue: isQueueRunning)
         let id = project.id
         work = Task {
             let queue = EventQueue<AutomaticEvent>(), setup = EventQueue<SDKSetupEvent>()

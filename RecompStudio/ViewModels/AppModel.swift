@@ -55,7 +55,7 @@ final class AppModel {
         updates = UpdateModel(logger: environment.logger)
         updates.isFree = { [weak self] in
             guard let self else { return true }
-            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.waiting == 0 && self.queue.queue.chosen == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.open == 0 && self.queue.queue.chosen == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
         queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
         queue.isFree = { [weak self] in
@@ -64,7 +64,6 @@ final class AppModel {
             return !self.recompiler.isWorking && !self.recompiler.isCleaning && !self.isAskingForDiscs && self.editor == nil && self.analyzer.sheet == nil && !self.recompiler.isSettingUpSDK
         }
         queue.runningChanged = { [weak self] in self?.recompiler.isQueueRunning = $0 }
-        queue.report = { [weak self] in self?.report($0, title: "The selection could not be used") }
         setup.changed = { [weak self] in
             self?.ps5.reload()
             self?.ps5.checkTools()
@@ -287,6 +286,21 @@ final class AppModel {
         pick { await FilePicker.games() } then: { await self.add($0) }
     }
 
+    /// Gives the chosen games their turn. The first Start shows the queue. Later ones leave the page as it is, for choosing more games.
+    func startChosen() {
+        let isFirst = !recompiler.isBusy
+        queue.start()
+        if isFirst { section = .queue }
+    }
+
+    /// Puts the game of the active project into the list again, with its discs and switches.
+    func chooseAgain() {
+        guard !isAskingForDiscs, let project = recompiler.project, let url = project.gameSource?.url else { return }
+        let discs = PS5Output(project).discs.map(\.url)
+        let isListed = discs.first.map(PathValidator.canonicalPath) == PathValidator.canonicalPath(url)
+        Task { await add(isListed ? [url] + discs.dropFirst().filter { FileManager.default.fileExists(atPath: $0.path) } : [url]) }
+    }
+
     func add(_ urls: [URL]) async {
         isAskingForDiscs = true
         defer { isAskingForDiscs = false }
@@ -303,6 +317,14 @@ final class AppModel {
         for item in queue.queue.items where item.state == .chosen && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
             if let problem = problems[item.url] { queue.warn(item.id, [problem]) }
             await complete(item.id, described: before.first { $0.id == item.id }?.url)
+        }
+        // These are not on the page for choosing, so it would look as if nothing had happened.
+        let paths = Set(urls.map(PathValidator.canonicalPath))
+        let open = queue.queue.items.filter { item in
+            (item.state == .waiting || item.state == .held || item.state == .running) && item.discs.contains { paths.contains(PathValidator.canonicalPath($0.url)) }
+        }
+        if !open.isEmpty {
+            error = AppError(title: open.count == 1 ? "“\(open[0].name)” is in the queue already" : "\(open.count) games are in the queue already", explanation: open.count == 1 ? "A game is in the queue only once." : open.map(\.name).joined(separator: ", "), suggestion: "The Queue page shows it. To change its switches, remove it there and choose it again.")
         }
     }
 
@@ -353,7 +375,7 @@ final class AppModel {
 
     private func readDisc(at url: URL) async throws -> GameDisc {
         let source = try GameSourceDetector.detect(url)
-        guard let entrypoint = source.defaultEntrypoint else { throw Self.noExecutable(url) }
+        guard let entrypoint = await knownProject(for: source)?.entrypointPath ?? source.defaultEntrypoint else { throw Self.noExecutable(url) }
         guard let sdk = await recompiler.installedSDK() else {
             throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue could not be unpacked from the app yet.", suggestion: "")
         }
@@ -406,7 +428,7 @@ final class AppModel {
     private func makePackage(_ item: PackageQueue.Item) async throws -> PackageQueueModel.Result {
         let url = item.url
         let source = try GameSourceDetector.detect(url)
-        guard let entrypoint = source.defaultEntrypoint else { throw Self.noExecutable(url) }
+        guard let entrypoint = await knownProject(for: source)?.entrypointPath ?? source.defaultEntrypoint else { throw Self.noExecutable(url) }
         let project = try await project(for: source, entrypoint: entrypoint)
         queue.rename(item.id, project.displayName)
         let output = PS5Output(project)
@@ -418,12 +440,14 @@ final class AppModel {
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }
         let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
         if let package = end.package { return .init(state: .done(package), warnings: warnings) }
-        return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings)
+        return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings, log: recompiler.shown?.logFile)
     }
 
     private func knownProject(for source: GameSource) async -> Project? {
-        for summary in (try? await store.list()) ?? [] {
-            if let known = try? await store.load(summary.id), known.origin == .created, known.gameSource.map({ PathValidator.canonicalPath($0.url) }) == PathValidator.canonicalPath(source.url) { return known }
+        // The active project comes first, because a game can have several.
+        let ids = [recompiler.project?.id].compactMap { $0 } + ((try? await store.list()) ?? []).map(\.id)
+        for id in ids {
+            if let known = try? await store.load(id), known.origin == .created, known.gameSource.map({ PathValidator.canonicalPath($0.url) }) == PathValidator.canonicalPath(source.url) { return known }
         }
         return nil
     }
@@ -442,7 +466,10 @@ final class AppModel {
 
     func chooseGameLog() {
         guard !blockedByRun() else { return }
-        pick { await FilePicker.file(title: "Game Log", message: "Choose the file game.log that the game wrote on the PS5.") } then: { self.recompiler.makePackage(learningFrom: $0) }
+        pick { await FilePicker.file(title: "Game Log", message: "Choose the file game.log that the game wrote on the PS5.") } then: {
+            self.recompiler.makePackage(learningFrom: $0)
+            self.section = .queue
+        }
     }
 
     // MARK: Dashboard actions

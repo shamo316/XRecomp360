@@ -1,6 +1,6 @@
 /// The sidebar. The app opens on the first one, which needs none of the others.
 enum AppSection: String, CaseIterable, Identifiable {
-    case makePackage, dashboard, projects, gameAnalyzer, recompiler, compatibility, runtime, ps5Builder, logs, settings
+    case makePackage, queue, dashboard, projects, gameAnalyzer, recompiler, compatibility, runtime, ps5Builder, logs, settings
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .makePackage: "Make .pkg"
+        case .queue: "Queue"
         case .dashboard: "Dashboard"
         case .projects: "Projects"
         case .gameAnalyzer: "Game Analyzer"
@@ -25,6 +26,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .makePackage: "wand.and.stars"
+        case .queue: "list.bullet.rectangle"
         case .dashboard: "gauge.with.dots.needle.33percent"
         case .projects: "folder"
         case .gameAnalyzer: "doc.text.magnifyingglass"
@@ -45,7 +47,7 @@ enum AppSection: String, CaseIterable, Identifiable {
                 "Starting and stopping the program that Recompiler built",
                 "Its output, speed and crashes",
             ], note: "Until then, a game can only be started outside the app. What a PS5 runtime needs is on the PS5 Builder page.")
-        case .makePackage, .dashboard, .projects, .gameAnalyzer, .recompiler, .compatibility, .ps5Builder, .logs, .settings:
+        case .makePackage, .queue, .dashboard, .projects, .gameAnalyzer, .recompiler, .compatibility, .ps5Builder, .logs, .settings:
             nil
         }
     }

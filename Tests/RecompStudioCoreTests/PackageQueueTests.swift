@@ -15,7 +15,8 @@ struct PackageQueueTests {
         #expect(queue.startNext() == nil, "Only one game runs")
         queue.add([three])
         queue.start()
-        queue.finish(first!.id, .failed(AppError(title: "No", explanation: "", suggestion: "")), warnings: ["Look"])
+        queue.finish(first!.id, .failed(AppError(title: "No", explanation: "", suggestion: "")), warnings: ["Look"], log: URL(filePath: "/one.log"))
+        #expect(queue.items[0].log == URL(filePath: "/one.log"))
         #expect(queue.items[0].warnings == ["Look"])
         let second = queue.startNext()
         #expect(second?.url == two, "A failed game does not stop the others")
@@ -56,10 +57,19 @@ struct PackageQueueTests {
         let first = queue.startNext()!
         queue.finish(first.id, .cancelled)
         queue.holdBack()
-        #expect(queue.waiting == 0 && queue.chosen == 1)
+        #expect(queue.waiting == 0 && queue.held == 1 && queue.chosen == 0, "It stays in the queue")
+        queue.add([two, three])
+        #expect(queue.items.count == 3, "A held game is there already")
+        queue.start()
+        #expect(queue.waiting == 1 && queue.held == 1, "Start is for the chosen games only")
+        queue.remove(queue.items[2].id)
         queue.retry(first.id)
-        #expect(queue.startNext()?.url == one)
-        #expect(queue.items.map(\.url) == [two, one] && queue.chosen == 1)
+        let again = queue.startNext()
+        #expect(again?.url == one)
+        #expect(queue.items.map(\.url) == [two, one] && queue.held == 1 && queue.open == 2)
+        queue.resume()
+        queue.finish(again!.id, .done(URL(filePath: "/one.pkg")))
+        #expect(queue.startNext()?.url == two && queue.finished.map(\.url) == [one])
     }
 
     @Test func keepsTheSwitchesOfAGame() {

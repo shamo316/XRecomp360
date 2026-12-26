@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let runs = model?.recompiler.isBusy == true, setsUp = model?.ps5.setup.isRunning == true, waiting = model?.queue.queue.waiting ?? 0
+        let runs = model?.recompiler.isBusy == true, setsUp = model?.ps5.setup.isRunning == true, waiting = model?.queue.queue.next.count ?? 0
         guard runs || setsUp else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = setsUp ? "The PS5 build tools are being set up" : "A tool is still running"

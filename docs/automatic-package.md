@@ -55,21 +55,22 @@ The app follows no links, and never removes a disc image, a package or a file it
 
 ## Several games
 
-**Choose Games…** takes one or more games and puts them into a list. Nothing is made before **Start**. Up to version 0.4.3 the first package was started right away.
+**Choose Games…** takes one or more games and puts them into a list. Nothing is made before **Start**. Then they move to the **Queue** page, also when there is only one, and the **Make .pkg** page is free for the next games. The first Start opens the Queue page.
 
 - The list shows the name, files and discs of each game, and the switches for PS5 buttons and 30 pictures a second. A game that has a project already comes with the name and switches of that project. The switches are saved in the project when the game's turn comes.
 - When a disc is missing, the app asks for it as soon as the game is added. Start leaves out a game for which that question has no answer. A disc that was left out can still be added in the list.
 - Before ReXGlue is set up, the app cannot read a game. The list says so, and a missing disc is then asked for after Start, before any code is made.
-- Games can be added while the app works. The button is then called **Add to Queue**, and nothing is made from them before it is pressed. Their turn comes after the games that wait already.
+- Games can be added while the app works. The button is then called **Add to Queue**, and nothing is made from them before it is pressed. Their turn comes after the games that wait already. A game that is in the queue already is not added twice, and the app says so.
 
-The app makes one package after another, because all builds share one Linux system.
+The Queue page shows the game that is being made with its steps, the ones that wait, and the ones that have ended. The number beside its name in the sidebar counts the games that are still to be made. The app makes one package after another, because all builds share one Linux system.
 
-- A game that fails stays in the list with the reason, and the next one starts. **Try Again** puts it at the end and needs no Start.
-- **Cancel** stops the present game. The games that wait stay in the list, where they can be changed again, and go on after a new **Start**.
+- A game that fails stays under Finished with the reason, and the next one starts. **Try Again** puts it at the end and needs no Start.
+- **Cancel** stops the present game. The games that wait stay in the queue and go on after **Continue**. To change the switches of one, remove it and choose it again.
+- **Repair from game.log…** is not part of the queue. The Queue page shows its steps and its result too.
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
-- An update of the app waits until no game is waiting or in the list for Start.
-- The list is not kept when the app quits. Finished packages and what was compiled are.
+- An update of the app waits until no game is in the queue or chosen for Start.
+- The queue is not kept when the app quits. Finished packages and what was compiled are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
 
@@ -243,7 +244,7 @@ The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and 
 
 In 2,586 pictures (small pictures of Blacklist and drawn letters and digits), each of the 62 buttons was recognised as the right letter. In 1,000 larger pictures made for the test from other signs, letters and digits, 600 of them in the four button colours, no set was found by mistake, neither upright nor upside down. Of 300 with real sets, 283 were found.
 
-**The switch.** "Show PS5 buttons in …" on the Make .pkg page is on for every game. Turned off, it writes `gpu.xenos.ps5_button_icons=false` to `settings.txt`, and the next `.pkg` shows the Xbox buttons. It also turns off the icons made by hand for Batman and Blacklist. For those two the search is never used. A program that was built before this was added has to be built again.
+**The switch.** "Show PS5 buttons in place of A, B, X and Y" on the Make .pkg page is on for every game. Turned off, it writes `gpu.xenos.ps5_button_icons=false` to `settings.txt`, and the next `.pkg` shows the Xbox buttons. It also turns off the icons made by hand for Batman and Blacklist. For those two the search is never used. A program that was built before this was added has to be built again.
 
 Batman: Arkham Asylum draws its button icons as shapes in Flash movies. `5343080B-icons.cpp` replaces those shapes in memory when the game opens a movie, so the game's files stay as they are. The page with the controls shows a PS5 controller. The sign for skipping a film is a small texture and is replaced when the game unpacks it. To find it, the file holds a fingerprint of 16 bytes of that texture, and nothing else from the game.
 
