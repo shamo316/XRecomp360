@@ -353,6 +353,47 @@ std::vector<u32> PointedCode(const Memory& memory, const PEInfo& pe) {
   return {found.begin(), found.end()};
 }
 
+/**
+ * The game's setjmp and longjmp. A longjmp leaves several functions at once, which recompiled code cannot do with registers alone, so ReXGlue must know
+ * both. They belong together: only a pair is given out. Both go through the same record, with f14 to f31 from its start and r13 to r31 from 152.
+ */
+std::map<std::string, u32> Jumps(const Memory& memory, const PEInfo& pe, std::vector<std::string>& warnings) {
+  const auto word = [&](rex::u64 address) { return memory.Big32(address).value_or(0); };
+  const auto registers = [&](u32 at, u32 record, u32 floats, u32 numbers) {
+    for (u32 i = 0; i < 18; ++i) {
+      if (word(at + 4 * i) != (floats | (14 + i) << 21 | record << 16 | 8 * i)) return false;
+    }
+    for (u32 i = 0; i < 19; ++i) {
+      if (word(at + 72 + 4 * i) != (numbers | (13 + i) << 21 | record << 16 | (152 + 8 * i))) return false;
+    }
+    return true;
+  };
+  std::vector<u32> saves, loads;
+  for (const PESection& s : pe.sections) {
+    if ((s.flags & (kPESectionMemoryExecute | kPESectionContainsCode)) == 0) continue;
+    for (u32 at = memory.base + s.address & ~3u; at < memory.base + s.address + s.size; at += 4) {
+      const u32 first = word(at), record = first >> 16 & 31;
+      if ((first & 0xFFE0FFFF) == 0xD9C00000 && registers(at, record, 0xD8000000, 0xF8000000)) {  // stfd f14,0(record)
+        // In front are mflr r0 and mfcr r4, and in most games a jump to another setjmp if one was set: lis, lwz, cmpwi, mtctr, bnectr.
+        u32 begin = at - 8;
+        if (word(begin) != 0x7C0802A6 || word(begin + 4) != 0x7C800026 || record != 3) continue;
+        if (word(begin - 4) == 0x4C820420 && word(begin - 8) == 0x7C0903A6 && word(begin - 12) == 0x2C000000 && word(begin - 16) >> 16 == 0x8004 && word(begin - 20) >> 16 == 0x3C80) begin -= 20;
+        saves.push_back(begin);
+      } else if ((first & 0xFFE0FFFF) == 0xC9C00000 && registers(at, record, 0xC8000000, 0xE8000000)) {  // lfd f14,0(record)
+        for (u32 back = 4; back <= 0x80; back += 4) {
+          if (word(at - back) == 0x4E800020) break;
+          if (word(at - back) != 0x7C0802A6) continue;  // mflr r0
+          loads.push_back(at - back);
+          break;
+        }
+      }
+    }
+  }
+  if (saves.size() == 1 && loads.size() == 1) return {{"longjmp", loads.front()}, {"setjmp", saves.front()}};
+  if (!saves.empty() || !loads.empty()) warnings.push_back("The game has functions that jump out of several others at once, and they were not recognized with certainty. It can stop when it uses them.");
+  return {};
+}
+
 std::string Join(const std::vector<std::string>& items) {
   std::string out = "[";
   for (const auto& item : items) out += (out.size() > 1 ? ",\n" : "") + item;
@@ -416,6 +457,8 @@ std::string Describe(const Source& source, const std::string& path) {
   std::string pointed;
   int count = 0;
   for (const u32 address : PointedCode(memory, *pe)) pointed += std::format("{}{}{}", count ? "," : "", count % 100 == 99 ? "\n" : "", address), ++count;
+  std::string jumps;
+  for (const auto& [name, address] : Jumps(memory, *pe, warnings)) jumps += std::format("{}{}:{}", jumps.empty() ? "" : ",", Quoted(name), address);
 
   std::string identity = R"("title_id":null,"media_id":null,"version":null,"base_version":null)";
   if (const auto* info = xex.GetOptHeader<XEXOptExecutionInfo>(kXEXHeaderExecutionInfo)) {
@@ -434,9 +477,10 @@ std::string Describe(const Source& source, const std::string& path) {
 "imports":{},
 "exports":{},
 "fiber_functions":{{{}}},
+"jump_functions":{{{}}},
 "pointed_code":[{}],
 "warnings":{})", Quoted(path), file.size(), SHA256(file), identity, original ? Quoted(original->name) : "null", (flags & kXEXModuleTitle) != 0, (flags & kXEXModuleDLLModule) != 0, memory.base, xex.GetImageSize(),
-                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), fibers, pointed, Join(quoted));
+                     xex.GetOptHeaderValue(kXEXHeaderEntryPoint).value_or(0), has_digest ? Quoted(Hex(digest)) : "null", Join(sections), Join(imports), Join(exports), fibers, jumps, pointed, Join(quoted));
 }
 
 /** Bytes in hex, as a list of strings. The app reads the output by lines, and cuts a line that is too long. */

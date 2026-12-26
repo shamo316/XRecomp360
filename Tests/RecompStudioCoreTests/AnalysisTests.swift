@@ -188,6 +188,8 @@ import Testing
         #expect(text.hasSuffix("[functions]\n0x82001000 = {}\n# line 0x1 = {}\n0x82002000 = { name = \"Later\", size = 0x40 }\n"))
         #expect(ProjectFiles.config([], replacing: ["SwitchToFiber": 0x82003000, "CreateFiber": 0x82002000]).hasSuffix("[shim]\nCreateFiber = 0x82002000\nSwitchToFiber = 0x82003000\n"))
         #expect(!ProjectFiles.config([]).contains("[shim]"))
+        #expect(ProjectFiles.config([], jumps: ["setjmp": 0x82002000, "longjmp": 0x82001000]).hasSuffix("\nlongjmp_address = 0x82001000\nsetjmp_address = 0x82002000\n\n[functions]\n"))
+        #expect(!ProjectFiles.config([]).contains("jmp"))
     }
 
     @Test func releaseNames() throws {

@@ -53,7 +53,7 @@ enum ProjectFiles {
         for release in releases {
             for module in release.modules {
                 let file = project.rexFolder.appending(path: configPath(release, module, several: several))
-                let wanted = config(hints[module.id] ?? [], replacing: module.info?.fiberFunctions ?? [:])
+                let wanted = config(hints[module.id] ?? [], replacing: module.info?.fiberFunctions ?? [:], jumps: module.info?.jumpFunctions ?? [:])
                 let present = try? String(contentsOf: file, encoding: .utf8)
                 guard present != wanted, present != nil || several || hasContents(module, hints) else { continue }
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -74,15 +74,20 @@ enum ProjectFiles {
     }
 
     private static func hasContents(_ module: GameModule, _ hints: [Int64: [FunctionHint]]) -> Bool {
-        hints[module.id]?.isEmpty == false || module.info?.fiberFunctions?.isEmpty == false
+        hints[module.id]?.isEmpty == false || module.info?.fiberFunctions?.isEmpty == false || module.info?.jumpFunctions?.isEmpty == false
     }
 
     /// The `[functions]` table that ReXGlue includes, and the functions of the game that ReXGlue has its own versions of.
-    static func config(_ hints: [FunctionHint], replacing own: [String: UInt32] = [:]) -> String {
+    static func config(_ hints: [FunctionHint], replacing own: [String: UInt32] = [:], jumps: [String: UInt32] = [:]) -> String {
         var lines = [
             "# Written by XRecomp360 from the hints on the Game Analyzer page. Changes here are overwritten.",
-            "# Put your own entries into another file and add it to includes in the manifest.", "", "[functions]",
+            "# Put your own entries into another file and add it to includes in the manifest.", "",
         ]
+        if !jumps.isEmpty {
+            lines += ["# The game leaves several functions at once with these, for example after an error in a picture. ReXGlue must know both."]
+            lines += jumps.sorted { $0.key < $1.key }.map { "\($0.key)_address = \($0.value.hexAddress)" } + [""]
+        }
+        lines.append("[functions]")
         for hint in hints.sorted(by: { $0.address < $1.address }) {
             var keys: [String] = []
             if let name = hint.name { keys.append("name = \(RexManifestEditor.quoted(name))") }
