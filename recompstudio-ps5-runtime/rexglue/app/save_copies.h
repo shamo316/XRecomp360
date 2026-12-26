@@ -8,7 +8,7 @@
 // again before it takes its place. Copies belong to the installation whose saves they hold: when they could not be read at the start, or
 // are from another installation, two other files are used and the old ones stay as they are.
 //
-// The console's own saved data was tried first. Its functions are not there for our apps: they were linked, and their addresses were 0.
+// The console's own saved data was tried first. Its functions were linked, but their addresses were 0.
 #pragma once
 #include <cstdint>
 #include <filesystem>

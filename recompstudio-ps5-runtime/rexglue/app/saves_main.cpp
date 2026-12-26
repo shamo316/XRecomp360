@@ -92,7 +92,6 @@ int main() {
   WatchForCrashes();
   if (!RunOnDeepStack([](void*) -> void* { return Test(), nullptr; })) Say("The test could not be started.");
   std::this_thread::sleep_for(5s);
-  if (log_file) std::fclose(log_file);
-  log_file = nullptr;
+  CloseApp();
   return 0;
 }

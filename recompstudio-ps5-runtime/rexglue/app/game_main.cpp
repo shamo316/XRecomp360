@@ -206,7 +206,6 @@ int main(int argc, char** argv) {
   SayMemory();
   static const char* const argument = argc > 0 && argv ? argv[0] : nullptr;
   if (!RunOnDeepStack([](void*) -> void* { return RunGame(argument), nullptr; })) Say("The main thread could not be started.");
-  if (log_file) std::fclose(log_file);
-  log_file = nullptr;
+  CloseApp();
   return 0;
 }

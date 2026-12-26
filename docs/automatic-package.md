@@ -167,8 +167,10 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 - Two copies take turns, each with a checksum and read again after writing, so an interrupted or refused save never harms the last good copy. When earlier copies cannot be read, they stay as they are, and new ones go to other places.
 - Shaders and content from the discs are not copied. Together the saves can have 400 MB.
 - The log has lines that start with "Saves:". When `/data` is closed to the app, the game runs as before, and a message says that its saves are not copied.
-- The PS5's own saved data was tried first. A test app crashed on a jailbroken PS5 on system 13.60, because the console did not provide those functions to it: their addresses were 0. The same test showed that `/data` is open to an app from a .pkg.
-- **Not seen on a PS5 yet:** that the copy is still there after deleting a game. On Linux and on a Mac 55 checks passed, with writes that fail or are cut off at every step (`rexglue/tests/save_copies.cpp`). `MAIN=saves_main.cpp APP_ID=PPSA99876 rexglue/build-on-mac.sh` builds a small app that checks it on a console without a game.
+- **Seen on a jailbroken PS5 on system 13.60:** a small app without a game found its save again after it was deleted and installed again. `MAIN=saves_main.cpp APP_ID=PPSA99876 rexglue/build-on-mac.sh` builds it. With a real game this has not been seen yet. On Linux and on a Mac 55 checks passed, with writes that fail or are cut off at every step (`rexglue/tests/save_copies.cpp`).
+- These copies do not show in the PS5's list of saved games, which only has the PS5's own saved data. That was tried first, and the test app crashed because the addresses of those functions were 0. A likely reason, not tested yet: PS5 games ask for them under the library name `libSceSaveData_native`, and the converter in PS5_Vulkan cut the name to `libSceSaveData`.
+
+**Ending.** The PS5 refuses the normal end of a program (signal 12), which since the crash messages looked like a crash after everything was done. A game that ends itself now asks the system to close it. How that looks on a PS5 has not been seen yet.
 
 **Start.** The patch for whole numbers also repairs a crash that could happen when a game named a thread while the thread was starting.
 

@@ -112,6 +112,24 @@ void Notify([[maybe_unused]] const char* text) {
 }
 
 #ifdef __PROSPERO__
+extern "C" int sceSystemServiceLoadExec(const char* path, const char* const* arguments);
+#endif
+
+/// The last step of main. Returning from it is refused with signal 12 on the console, which looked like a crash after everything was done.
+/// Homebrew asks the system to close the app instead. If that does nothing, the program ends without a message.
+void CloseApp() {
+  if (log_file) std::fclose(log_file);
+  log_file = nullptr;
+#ifdef __PROSPERO__
+  std::fflush(nullptr);
+  for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) signal(number, SIG_DFL);
+  int (*volatile close_app)(const char*, const char* const*) = sceSystemServiceLoadExec;  // 0 if the console does not have it
+  if (close_app && close_app("exit", nullptr) == 0) std::this_thread::sleep_for(5s);
+  EndNow();
+#endif
+}
+
+#ifdef __PROSPERO__
 extern "C" __attribute__((visibility("hidden"))) unsigned char __image_start[], __text_end[];
 
 void WriteLine(const char* text, int length) {

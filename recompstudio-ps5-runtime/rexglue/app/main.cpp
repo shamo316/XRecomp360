@@ -424,7 +424,6 @@ int main(int argc, char** argv) {
   char result[80];
   std::snprintf(result, sizeof result, "%d passed, %d FAILED", passed, failed);
   Notify(result);
-  if (log_file) std::fclose(log_file);
-  log_file = nullptr;
+  CloseApp();
   return failed ? 1 : 0;
 }
