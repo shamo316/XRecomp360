@@ -3,6 +3,7 @@
 // Xbox 360 program that was recompiled with ReXGlue 0.15.0. It shows a moving picture through ReXGlue's graphics code and the
 // console's Vulkan driver. It also plays tones, reads the pad and reads
 // a large file. There is no game data in it.
+#include "gpu/xenos/host/picture_counts.h"
 #include "gpu/xenos/host/title_picture.h"
 
 #include "console_drivers.h"
@@ -381,7 +382,7 @@ void RunAll(int argc, char** argv) {
     });
     {
       const auto guard = rex::GetLogger().AddSink(watcher);
-      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto"});
+      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true"});
     }
     ended = true;
     picture_check.join();
@@ -391,6 +392,8 @@ void RunAll(int argc, char** argv) {
     Check(watcher.joined, "the first thread waited for it and read the console language");
     Check(watcher.pictures, "it showed 120 painted pictures");
     Check(watcher.drawings, "it showed 600 pictures drawn with Xbox 360 shaders, %.1f a second", watcher.seconds > 0 ? 600 / watcher.seconds : 0.0);
+    const auto& counts = rex::gpu::vulkan::picture_counts;
+    Check(counts.shaders_made > 0 && counts.shaders_improved > 0, "it made %u shaders quickly, and optimized ones took the place of %u", counts.shaders_made.load(), counts.shaders_improved.load());
     Check(watcher.corner == 0xff202040, "ReXGlue noticed that the program reads a drawing, and gave it back (%08x)", watcher.corner.load());
     CheckSoundAndPad();
     Check(exit_reason >= 0 && code == 0, "it ended by itself and ReXGlue shut down (reason %d, code %d)", exit_reason.load(), code);

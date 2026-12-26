@@ -71,8 +71,9 @@ void SayPictures() {
   Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture", counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6,
       all ? draws / all : 0);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
-  Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them", made, counts.longest_shader_us.exchange(0) / 1e3, made_us / 1e3,
-      counts.waited_for_shaders_us.exchange(0) / 1e3);
+  const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
+  Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later", made, longest_us / 1e3, made_us / 1e3, waited_us / 1e3,
+      counts.shaders_improved.exchange(0));
   unsigned stayed[5];
   for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
   Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],
@@ -83,6 +84,7 @@ void SayPictures() {
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
+                                    "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
   if (!file) return words;

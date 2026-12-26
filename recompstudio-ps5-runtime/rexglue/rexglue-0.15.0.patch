@@ -861,7 +861,7 @@
    bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);
 --- /dev/null
 +++ b/src/gpu/xenos/host/picture_counts.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,84 @@
 +/**
 + * @file        gpu/xenos/host/picture_counts.h
 + *
@@ -899,6 +899,7 @@
 +  std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
 +  std::atomic<u32> longest_shader_us = 0;
 +  std::atomic<u32> all_shaders_us = 0;
++  std::atomic<u32> shaders_improved = 0; /**< Optimized pipelines that replaced quickly made ones. */
 +  std::atomic<u32> results_read = 0; /**< Parts of pictures that the title reads. */
 +
 +  /** Call on a creation thread after each pipeline. */
@@ -1514,13 +1515,16 @@
     * @param new_surface_width The width of new_surface in pixels.
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-@@ -32,6 +32,9 @@ class VulkanSettings : public SettingOwner {
+@@ -32,6 +32,12 @@ class VulkanSettings : public SettingOwner {
    REX_SETTING(bool, async_skip_incomplete_frames, true,
                "Skip presenting frames that skipped draws whose pipelines were still being "
                "created");
 +  REX_SETTING(i32, async_wait_ms, 100,
 +              "How long one frame may wait for the pipelines that its draws need, before the draws "
 +              "whose pipelines are still being created are skipped. In ms, 0 skips them at once");
++  REX_SETTING(bool, quick_pipelines, false,
++              "Create the pipelines that a draw waits for without the driver's optimizations, and "
++              "replace them with optimized ones created in the background");
    REX_SETTING(bool, submit_on_primary_buffer_end, true,
                "Submit command buffer when PM4 primary buffer ends");
    REX_SETTING(bool, dynamic_rendering, true,
@@ -2563,7 +2567,15 @@
          if (wait_result != VK_SUCCESS) {
            REXGPU_ERROR("Failed to await submission completion Vulkan fences");
            if (wait_result == VK_ERROR_DEVICE_LOST) {
-@@ -4989,6 +5042,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4951,6 +5004,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+ 
+   if (!submission_open_) {
+     submission_open_ = true;
++    pipeline_cache_->UseImprovedPipelines(GetCurrentSubmission(), submission_completed_);
+ 
+     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
+     deferred_command_buffer_.Reset();
+@@ -4989,6 +5043,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    if (is_opening_frame) {
      frame_open_ = true;
      frame_used_async_placeholder_pipeline_ = false;
@@ -2572,7 +2584,7 @@
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -5042,7 +5097,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5042,7 +5098,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
      }
  
      EvictOldReadbackBuffers(readback_buffers_);
@@ -2580,7 +2592,7 @@
  
      primitive_processor_->BeginFrame();
  
-@@ -5052,6 +5106,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -5052,6 +5107,18 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
    return true;
  }
  
@@ -2599,7 +2611,7 @@
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("gpu");
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-@@ -5122,14 +5188,11 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5122,14 +5189,11 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    if (submission_open_) {
      REX_ASSERT(!scratch_buffer_used_);
  
@@ -2838,7 +2850,66 @@
  #include "gpu/xenos/pipeline_priority.h"
  #include "gpu/xenos/pipeline_storage.h"
  #include "gpu/xenos/pipeline/shader/spirv_builder.h"
-@@ -971,6 +972,27 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
+@@ -157,6 +158,7 @@ bool VulkanPipelineCache::Initialize() {
+           static_cast<u32>(command_processor_.GetVulkanSettings().pipeline_creation_threads.Get()),
+           logical_processor_count);
+     }
++    creation_thread_count_ = creation_thread_count;
+     for (size_t i = 0; i < creation_thread_count; ++i) {
+       std::unique_ptr<rex::platform::Thread> creation_thread =
+           rex::platform::Thread::Create({}, [this, i]() { CreationThread(i); });
+@@ -572,6 +574,8 @@ void VulkanPipelineCache::Shutdown() {
+     while (!creation_queue_.empty()) {
+       creation_queue_.pop();
+     }
++    improvement_queue_.clear();
++    improving_threads_ = 0;
+     creation_threads_busy_ = 0;
+     creation_completion_set_event_ = false;
+     creation_threads_shutdown_from_ = SIZE_MAX;
+@@ -592,6 +596,15 @@ void VulkanPipelineCache::Shutdown() {
+     }
+   }
+   pipelines_.clear();
++  for (const auto& [place, pipeline] : improved_pipelines_) {
++    dfn.vkDestroyPipeline(device, pipeline, nullptr);
++  }
++  improved_pipelines_.clear();
++  has_improved_pipelines_ = false;
++  for (const auto& [submission, pipeline] : replaced_pipelines_) {
++    dfn.vkDestroyPipeline(device, pipeline, nullptr);
++  }
++  replaced_pipelines_.clear();
+ 
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                              depth_only_fragment_shader_);
+@@ -888,7 +901,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+     if (!pending && found_pipeline == VK_NULL_HANDLE) {
+       PipelineCreationArguments creation_arguments;
+       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
+-          !CreatePipeline(creation_arguments)) {
++          !CreatePipelineNow(creation_arguments)) {
+         return false;
+       }
+       REX_PERF_INC("pipelines_created_on_gpu_thread");
+@@ -916,6 +929,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+ 
+   if (use_async) {
+     creation_arguments_real.priority = async_priority;
++    creation_arguments_real.quick = command_processor_.GetVulkanSettings().quick_pipelines.Get();
+     // Draws are skipped until a creation thread creates the pipeline.
+     pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
+                                           std::memory_order_release);
+@@ -926,7 +940,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+     }
+     creation_request_cond_.notify_one();
+   } else {
+-    if (!CreatePipeline(creation_arguments_real)) {
++    if (!CreatePipelineNow(creation_arguments_real)) {
+       pipelines_.erase(description);
+       return false;
+     }
+@@ -971,6 +985,47 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
    rex::platform::Wait(creation_completion_event_.get(), false);
  }
  
@@ -2863,14 +2934,127 @@
 +  return result;
 +}
 +
++void VulkanPipelineCache::UseImprovedPipelines(u64 submission_current, u64 submission_completed) {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  while (!replaced_pipelines_.empty() && replaced_pipelines_.front().first <= submission_completed) {
++    vulkan_device->GetFunctions().vkDestroyPipeline(vulkan_device->GetDevice(),
++                                                    replaced_pipelines_.front().second, nullptr);
++    replaced_pipelines_.pop_front();
++  }
++  if (!has_improved_pipelines_.load(std::memory_order_acquire)) {
++    return;
++  }
++  std::lock_guard<std::mutex> lock(creation_request_lock_);
++  for (const auto& [place, pipeline] : improved_pipelines_) {
++    replaced_pipelines_.emplace_back(
++        submission_current, place->pipeline.exchange(pipeline, std::memory_order_acq_rel));
++    ++gpu::vulkan::picture_counts.shaders_improved;
++  }
++  improved_pipelines_.clear();
++  has_improved_pipelines_.store(false, std::memory_order_release);
++}
++
  void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
      void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
      bool* is_placeholder_out) const {
-@@ -3108,7 +3130,10 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+@@ -2608,8 +2663,9 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+ }
+ 
+ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creation_arguments) {
+-  if (creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire) !=
+-      VK_NULL_HANDLE) {
++  if (!creation_arguments.improves &&
++      creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire) !=
++          VK_NULL_HANDLE) {
+     return true;
+   }
+ 
+@@ -3035,7 +3091,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+   VkGraphicsPipelineCreateInfo pipeline_create_info;
+   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+   pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
+-  pipeline_create_info.flags = 0;
++  pipeline_create_info.flags =
++      creation_arguments.quick ? VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT : 0;
+   pipeline_create_info.stageCount = shader_stage_count;
+   pipeline_create_info.pStages = shader_stages.data();
+   pipeline_create_info.pVertexInputState = &vertex_input_state;
+@@ -3079,6 +3136,12 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+         creation_arguments.tessellation_patch_control_points, description.render_pass_key.key,
+         static_cast<u32>(use_dynamic_rendering));
+   }
++  if (creation_arguments.improves) {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    improved_pipelines_.emplace_back(&creation_arguments.pipeline->second, pipeline);
++    has_improved_pipelines_.store(true, std::memory_order_release);
++    return true;
++  }
+   creation_arguments.pipeline->second.pipeline.store(pipeline, std::memory_order_release);
+   creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,
+                                                             std::memory_order_release);
+@@ -3087,7 +3150,27 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
+   return true;
+ }
+ 
++bool VulkanPipelineCache::CreatePipelineNow(PipelineCreationArguments& creation_arguments) {
++  creation_arguments.quick = command_processor_.GetVulkanSettings().quick_pipelines.Get() &&
++                             !creation_threads_.empty();
++  const auto from = std::chrono::steady_clock::now();
++  const bool created = CreatePipeline(creation_arguments);
++  const u32 us = gpu::vulkan::MicrosecondsSince(from);
++  gpu::vulkan::picture_counts.ShaderMade(us);
++  gpu::vulkan::picture_counts.waited_for_shaders_us += us;
++  if (created && creation_arguments.quick) {
++    {
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      improvement_queue_.push_back(creation_arguments);
++    }
++    creation_request_cond_.notify_one();
++  }
++  return created;
++}
++
+ void VulkanPipelineCache::CreationThread(size_t thread_index) {
++  // Most threads stay free for pipelines that draws wait for.
++  const size_t most_improving_threads = std::max<size_t>(creation_thread_count_ / 4, 1);
+   while (true) {
+     PipelineCreationArguments creation_arguments;
+     {
+@@ -3100,15 +3183,36 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+         if (thread_index >= creation_threads_shutdown_from_) {
+           return;
+         }
+-        creation_request_cond_.wait(lock);
+-        continue;
++        // A thread that is done looks here again, so none has to be woken when the limit is reached.
++        if (improvement_queue_.empty() || improving_threads_ >= most_improving_threads) {
++          creation_request_cond_.wait(lock);
++          continue;
++        }
++        creation_arguments = improvement_queue_.front();
++        improvement_queue_.pop_front();
++        creation_arguments.quick = false;
++        creation_arguments.improves = true;
++        ++improving_threads_;
++      } else {
++        creation_arguments = creation_queue_.top();
++        creation_queue_.pop();
+       }
+-      creation_arguments = creation_queue_.top();
+-      creation_queue_.pop();
        ++creation_threads_busy_;
      }
  
 -    if (!CreatePipeline(creation_arguments)) {
++    if (creation_arguments.improves) {
++      // The quick pipeline stays when this fails.
++      CreatePipeline(creation_arguments);
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      --improving_threads_;
++      --creation_threads_busy_;
++      continue;
++    }
++
 +    const auto creation_from = std::chrono::steady_clock::now();
 +    const bool created = CreatePipeline(creation_arguments);
 +    gpu::vulkan::picture_counts.ShaderMade(gpu::vulkan::MicrosecondsSince(creation_from));
@@ -2878,9 +3062,13 @@
        // The next draw retries on the command processor thread.
        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
        creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
-@@ -3118,6 +3143,7 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+@@ -3117,7 +3221,11 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+     {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        --creation_threads_busy_;
++      if (created && creation_arguments.quick) {
++        improvement_queue_.push_back(creation_arguments);
++      }
      }
 +    creation_done_cond_.notify_all();
    }
@@ -2896,7 +3084,7 @@
  #include <xxhash.h>
  
  #include <atomic>
-@@ -103,6 +104,16 @@ class VulkanPipelineCache {
+@@ -103,6 +104,21 @@ class VulkanPipelineCache {
        const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
    /** Waits until the creation threads have created every queued pipeline. */
    void AwaitPipelineCreation();
@@ -2910,10 +3098,35 @@
 +   * @return True when none is a placeholder.
 +   */
 +  bool AwaitPipelines(const std::vector<void*>& handles, std::chrono::microseconds longest);
++  /**
++   * Puts optimized pipelines in the places of quickly created ones, which are destroyed once
++   * submission_completed has reached submission_current. Command processor thread only.
++   */
++  void UseImprovedPipelines(u64 submission_current, u64 submission_completed);
    void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                      const IPipelineLayoutProvider*& pipeline_layout_out,
                                      bool* is_placeholder_out = nullptr) const;
-@@ -389,6 +400,8 @@ class VulkanPipelineCache {
+@@ -250,6 +266,10 @@ class VulkanPipelineCache {
+   /** Creation request passed from the command processor thread to the creation threads. */
+   struct PipelineCreationArguments {
+     u8 priority = 0;
++    /** Created without the driver's optimizations, because a draw waits for it. */
++    bool quick = false;
++    /** Creates the optimized pipeline that replaces a quick one. */
++    bool improves = false;
+     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
+     const VulkanShader::VulkanTranslation* vertex_shader = nullptr;
+@@ -349,6 +369,8 @@ class VulkanPipelineCache {
+    * @return True on success.
+    */
+   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
++  /** Creates a pipeline that the command processor thread needs at once, on that thread. */
++  bool CreatePipelineNow(PipelineCreationArguments& creation_arguments);
+   void CreationThread(size_t thread_index);
+ 
+   VulkanCommandProcessor& command_processor_;
+@@ -389,6 +411,8 @@ class VulkanPipelineCache {
    VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
  
    std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
@@ -2922,6 +3135,22 @@
  
    const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
  
+@@ -400,6 +424,15 @@ class VulkanPipelineCache {
+   std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
+                       PipelineCreationArgumentsPriorityComparator>
+       creation_queue_;
++  /** Quick pipelines to create again with optimizations, when no draw waits for a creation thread. */
++  std::deque<PipelineCreationArguments> improvement_queue_;
++  size_t improving_threads_ = 0;
++  size_t creation_thread_count_ = 0;
++  /** Optimized pipelines that UseImprovedPipelines has not taken yet. */
++  std::vector<std::pair<Pipeline*, VkPipeline>> improved_pipelines_;
++  std::atomic<bool> has_improved_pipelines_{false};
++  /** Replaced quick pipelines and the last submission that may use them. Command processor thread. */
++  std::deque<std::pair<u64, VkPipeline>> replaced_pipelines_;
+   size_t creation_threads_busy_ = 0;
+   std::unique_ptr<rex::platform::Event> creation_completion_event_;
+   bool creation_completion_set_event_ = false;
 --- a/src/gpu/xenos/vulkan/shared_memory.cpp
 +++ b/src/gpu/xenos/vulkan/shared_memory.cpp
 @@ -304,11 +304,29 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
