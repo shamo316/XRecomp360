@@ -6,6 +6,8 @@ struct PackageQueueView: View {
     @Environment(AppModel.self) private var model
     let queue: PackageQueueModel
     let canStart: Bool
+    /// Something is being made, so a game can only get in line.
+    let isBusy: Bool
 
     var body: some View {
         GroupBox {
@@ -18,7 +20,7 @@ struct PackageQueueView: View {
                         Button("Clear Finished") { queue.removeFinished() }.accessibilityIdentifier("queue.clear")
                     }
                     if queue.queue.chosen > 0 {
-                        Button("Start") { queue.start() }
+                        Button(isBusy ? "Add to Queue" : "Start") { queue.start() }
                             .buttonStyle(.borderedProminent).controlSize(.large).disabled(!canStart || !queue.queue.canStart).accessibilityIdentifier("queue.start")
                     }
                 }
@@ -34,8 +36,7 @@ struct PackageQueueView: View {
     private var summary: String {
         let waiting = queue.queue.waiting, chosen = queue.queue.chosen
         if chosen > 0 {
-            let ready = "\(chosen) not started"
-            return !queue.isRunning ? ready : ready + (waiting > 0 ? ", \(waiting) waiting" : ". After Start they are made next")
+            return (isBusy ? "\(chosen) not in the queue yet" : "\(chosen) not started") + (waiting > 0 ? ", \(waiting) waiting" : "")
         }
         if queue.isHeld { return "The next game starts when the open sheet is closed and other work has ended" }
         return waiting > 0 ? "\(waiting) waiting" : queue.isRunning ? "Last game" : "Finished"
@@ -107,7 +108,7 @@ struct PackageQueueView: View {
         switch state {
         case .chosen: "Not started"
         case .waiting: "Waiting"
-        case .running: "Being made. Cancel stops this game, and the waiting ones need a new Start"
+        case .running: "Being made. Cancel stops this game" + (queue.queue.waiting > 0 ? ", and the waiting ones need a new Start" : "")
         case .done(let package): "Ready: \(package.lastPathComponent)"
         case .failed(let error): "\(error.title). \(error.explanation) \(error.suggestion)"
         case .cancelled: "Cancelled"

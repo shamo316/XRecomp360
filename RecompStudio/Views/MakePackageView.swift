@@ -38,7 +38,7 @@ struct AutomaticPackageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Make a .pkg from Your Game").font(.largeTitle.weight(.semibold)).accessibilityIdentifier("ps5.auto.title")
-            Text(needsSetup ? "Set up the tools once on this Mac. After that, choose games and press Start." : "Choose one or more games, look them over, and press Start.").font(.title3)
+            Text(needsSetup ? "Set up the tools once on this Mac. After that, choose games and press Start." : recompiler.isBusy ? "Add more games to the queue while the app works." : "Choose one or more games, look them over, and press Start.").font(.title3)
             Text("The package holds your game. It is for your own console, already opened for homebrew, and not for sharing. Sony has not signed it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if needsSetup { PS5SetupView(setup: model.ps5.setup) }
@@ -56,7 +56,7 @@ struct AutomaticPackageView: View {
                     }
                     .disabled(needsSetup)
                     .controlSize(.large)
-                    Text("Nothing is made before you press Start. Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
+                    Text("\(recompiler.isBusy ? "A game you add now is made only after you press Add to Queue." : "Nothing is made before you press Start.") Several games are made one after another. The app does every step by itself, adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. It stops and says why when it cannot. If ReXGlue is not set up, it is downloaded (36 MB).")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     // Chosen games have their own switches in the list.
                     if !hasChosen, let project = recompiler.project, recompiler.hasGame, project.origin == .created, recompiler.ps5 != nil {
@@ -83,7 +83,7 @@ struct AutomaticPackageView: View {
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.queue.queue.items.count > 1 || hasChosen {
-                PackageQueueView(queue: model.queue, canStart: !needsSetup && !model.isAskingForDiscs && !recompiler.isCancelling)
+                PackageQueueView(queue: model.queue, canStart: !needsSetup && !model.isAskingForDiscs && !recompiler.isCancelling, isBusy: recompiler.isBusy)
             }
             if let state {
                 GroupBox {

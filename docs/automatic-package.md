@@ -58,7 +58,7 @@ The app follows no links, and never removes a disc image, a package or a file it
 - The list shows the name, files and discs of each game, and the switches for PS5 buttons and 30 pictures a second. A game that has a project already comes with the name and switches of that project. The switches are saved in the project when the game's turn comes.
 - When a disc is missing, the app asks for it as soon as the game is added. Start leaves out a game for which that question has no answer. A disc that was left out can still be added in the list.
 - Before ReXGlue is set up, the app cannot read a game. The list says so, and a missing disc is then asked for after Start, before any code is made.
-- Games can be added while the app works. They wait for **Start** too, and are then made after the ones that wait already.
+- Games can be added while the app works. The button is then called **Add to Queue**, and nothing is made from them before it is pressed. Their turn comes after the games that wait already.
 
 The app makes one package after another, because all builds share one Linux system.
 
