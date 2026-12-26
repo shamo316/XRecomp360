@@ -129,7 +129,7 @@ final class AppModel {
         }
     }
 
-    /// The title in the game itself. Reading it needs ReXGlue, so there is none before its setup.
+    /// The title in the game itself, or `nil` when it cannot be read.
     private func title(of source: GameSource) async -> String? {
         guard let entrypoint = source.defaultEntrypoint, let sdk = await recompiler.installedSDK() else { return nil }
         return await gameAnalyzer.card(source, entrypoint: entrypoint, sdk: sdk)?.title
@@ -355,7 +355,7 @@ final class AppModel {
         let source = try GameSourceDetector.detect(url)
         guard let entrypoint = source.defaultEntrypoint else { throw Self.noExecutable(url) }
         guard let sdk = await recompiler.installedSDK() else {
-            throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue is not set up yet, and the app downloads it then.", suggestion: "")
+            throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue could not be unpacked from the app yet.", suggestion: "")
         }
         return try await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)
     }

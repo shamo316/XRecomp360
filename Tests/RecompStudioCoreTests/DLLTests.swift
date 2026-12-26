@@ -47,7 +47,7 @@ import Testing
 
     @Test func anErrorBelongsToTheFileItIsIn() {
         let main = module(1, "default.xex"), first = module(2, "bin/first.dll"), second = module(3, "second.dll")
-        var parser = ReXGlueOutputParser(sdkVersion: "0.15.0")
+        var parser = ReXGlueOutputParser(sdkVersion: "0.16.0")
         for (file, address) in [("default.xex", "0x82001000"), ("first.dll", "0x88001000")] {
             for line in ["  phase  \(file): Validate", "=== ANALYSIS ERRORS ===", "UnresolvedCall (1):", "  \(address) from 0x88002000: x"] { parser.read(OutputLine(.stderr, line)) }
         }

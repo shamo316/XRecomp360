@@ -6,9 +6,10 @@ import Testing
 /// Runs the real ReXGlue tools on made up executables. These tests need the SDK in `ThirdParty` and Xcode.
 enum LiveSDK {
     static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
-    static let folder = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.15.0/mac-arm64", directoryHint: .isDirectory)
+    static let folder = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.16.0/mac-arm64", directoryHint: .isDirectory)
+    static let package = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.16.0/\(SDKCatalog.current.packageName)")
     static let isPresent = SDKManager.looksLikeSDK(folder)
-    static let sdk = SDKInstallation(folder: folder, version: "0.15.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
+    static let sdk = SDKInstallation(folder: folder, version: "0.16.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
     /// Kept between runs, because building the helper takes a while. The key of a build changes with its source and the SDK.
     static let helpers = repository.appending(path: ".build/xexinfo-tests", directoryHint: .isDirectory)
 
@@ -62,7 +63,7 @@ enum LiveSDK {
         #expect(manifest.entrypointPath == project.executable?.path)
 
         project = try await store.load(project.id)
-        #expect(project.sdkVersion == "0.15.0" && project.sdkCommit == SDKCatalog.current.commit)
+        #expect(project.sdkVersion == "0.16.0" && project.sdkCommit == SDKCatalog.current.commit)
         let events = Events()
         let codegen = try await recompiler.generate(project, sdk: LiveSDK.sdk, onEvent: events.handler)
         #expect(codegen.isCleanSuccess && codegen.exitCode == 0 && codegen.errorCount == 0, "\(codegen)")

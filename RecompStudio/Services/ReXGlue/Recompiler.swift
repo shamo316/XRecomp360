@@ -251,7 +251,7 @@ public actor Recompiler {
     }
 
     /// Records the SDK in the project the first time, and after the person agreed to use another one.
-    private func pin(_ project: Project, to sdk: SDKInstallation) async throws -> Project {
+    func pin(_ project: Project, to sdk: SDKInstallation) async throws -> Project {
         guard project.sdkVersion != sdk.version || (sdk.commit != nil && project.sdkCommit != sdk.commit) else { return project }
         var changed = project
         changed.sdkVersion = sdk.version

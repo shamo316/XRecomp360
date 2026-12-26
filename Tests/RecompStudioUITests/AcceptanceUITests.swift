@@ -14,7 +14,7 @@ final class AcceptanceUITests: XCTestCase {
         try write("ext/ext_manifest.toml", Data("""
             [project]
             name = "ext"
-            sdk_version = "0.15.0"
+            sdk_version = "0.16.0"
             game_root = "../game"
             [entrypoint]
             file_path = "../game/default.xex"
@@ -224,26 +224,19 @@ final class AcceptanceUITests: XCTestCase {
     // MARK: Recompiler
 
     private static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
-    private static let sdk = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.15.0/mac-arm64")
+    private static let sdk = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.16.0/mac-arm64")
     /// Made by tools/uitest.sh, because the test runner itself is sandboxed.
     private static let executables = repository.appending(path: "DerivedData/synthetic")
 
-    /// Downloads the SDK in the app, then takes a made up executable from project files to a Mac program.
-    func testDownloadGenerateAndBuild() throws {
+    /// The app unpacks its SDK by itself, then takes a made up executable from project files to a Mac program.
+    func testInstallGenerateAndBuild() throws {
         app.launch()
         create("Good game", game: Self.executables.appending(path: "good").path)
         section("recompiler")
-        snap("50-no-sdk")
-        app.buttons["recompiler.setup"].click()
-        XCTAssertTrue(app.buttons["sdk.download"].waitForExistence(timeout: 10))
-        snap("51-sdk-setup")
-        app.buttons["sdk.download"].click()
-        XCTAssertTrue(app.buttons["recompiler.cancel"].waitForExistence(timeout: 10))
-        snap("52-sdk-download")
         XCTAssertTrue(element("recompiler.sdk").waitForExistence(timeout: 180), app.debugDescription)
-        let tool = root.appending(path: "Support/SDKs/0.15.0-0a5135fa/bin/rexglue")
+        let tool = root.appending(path: "Support/SDKs/0.16.0-f46d2b82/bin/rexglue")
         XCTAssertTrue(FileManager.default.fileExists(atPath: tool.path))
-        XCTAssertLessThan(getxattr(tool.path, "com.apple.quarantine", nil, 0, 0, 0), 0, "The download has a quarantine mark")
+        XCTAssertLessThan(getxattr(tool.path, "com.apple.quarantine", nil, 0, 0, 0), 0, "The SDK has a quarantine mark")
 
         app.buttons["recompiler.create"].click()
         waitForResult("Create project files: Succeeded")

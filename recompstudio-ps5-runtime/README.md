@@ -1,6 +1,6 @@
 # PS5 runtime for PS5 RecompForge
 
-Experimental PS5 code for ReXGlue 0.15.0, under GPL-3.0-or-later (`LICENSE`). With `REXGLUE_VERSION=0.16.0` the scripts in `rexglue` build with ReXGlue 0.16.0 instead, which has not run on a console yet. It is separate from the Mac app. **It holds test programs and a build of ReXGlue that ran one real game, N3, on a console on 24 December 2026.** The console test ran on a PS5 (system 13.60) on 23 December 2026, and the console accepted every part. The system test passed there too, 32 of 32 checks.
+Experimental PS5 code for ReXGlue 0.16.0, under GPL-3.0-or-later (`LICENSE`). **The console results below are from ReXGlue 0.15.0. With 0.16.0 nothing has run on a console yet.** With `REXGLUE_VERSION=0.15.0` the scripts in `rexglue` use the older patches. It is separate from the Mac app. **It holds test programs and a build of ReXGlue that ran one real game, N3, on a console on 24 December 2026.** The console test ran on a PS5 (system 13.60) on 23 December 2026, and the console accepted every part. The system test passed there too, 32 of 32 checks.
 
 ## The console test
 
@@ -33,11 +33,12 @@ If the screen stays black, press the PS button and close the app. The time limit
 
 ## The ReXGlue test
 
-`rexglue/` holds the PS5 changes to ReXGlue 0.15.0 and a program that checks them and then runs a small recompiled Xbox 360 program that was made up for this. **Build `f0caba77` passed 20 of 20 checks on a PS5 on 23 December 2026, and the recompiled program ran there.** There is no graphics, sound or controller driver yet.
+`rexglue/` holds the PS5 changes to ReXGlue 0.16.0 and a program that checks them and then runs a small recompiled Xbox 360 program that was made up for this. **Build `f0caba77` passed 20 of 20 checks on a PS5 on 23 December 2026, and the recompiled program ran there.** There is no graphics, sound or controller driver yet.
 
 | Path | Use |
 |---|---|
-| `rexglue/rexglue-0.15.0.patch` | Changes to ReXGlue's own files (BSD-3-Clause) |
+| `rexglue/rexglue-0.16.0.patch` | Changes to ReXGlue's own files (BSD-3-Clause). It holds what the five patches for 0.15.0 did, as far as 0.16.0 does not do it itself |
+| `rexglue/rexglue-0.15.0.patch` | The same for 0.15.0, with the next three and `rexglue-0.15.0-button-icons.patch` |
 | `rexglue/rexglue-0.15.0-discs-and-prompts.patch` | Changes discs without a question, and makes the windows of a game readable on a TV and usable with a controller |
 | `rexglue/rexglue-0.15.0-linked-modules.patch` | Links the DLL files of a game into the program and loads those that the main executable needs |
 | `rexglue/rexglue-0.15.0-whole-numbers-and-large-packages.patch` | Copies pictures as whole numbers when a game asks for it, reads packages of any size, and repairs a crash while a thread starts |

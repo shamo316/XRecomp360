@@ -49,8 +49,8 @@ final class AppEnvironment {
             let stored = (suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard).string(forKey: SettingsModel.Key.toolsFolder)
             return ToolFinder(extraFolder: stored.map { URL(filePath: $0, directoryHint: .isDirectory) }, ownFolders: ownTools.programFolders)
         }
-        sdks = SDKManager(libraryURL: support.appending(path: "library.sqlite"), sdkFolder: support.appending(path: "SDKs", directoryHint: .isDirectory), logger: logger, tools: tools)
-        let reader = ExecutableReader(cache: support.appending(path: "Helpers", directoryHint: .isDirectory), ready: Bundle.main.bundleURL.appending(path: "Contents/Helpers/xexinfo-0.15.0"), logger: logger, tools: tools)
+        sdks = SDKManager(libraryURL: support.appending(path: "library.sqlite"), sdkFolder: support.appending(path: "SDKs", directoryHint: .isDirectory), packages: Bundle.main.resourceURL, logger: logger, tools: tools)
+        let reader = ExecutableReader(cache: support.appending(path: "Helpers", directoryHint: .isDirectory), ready: Bundle.main.bundleURL.appending(path: "Contents/Helpers/xexinfo-\(SDKCatalog.current.version)"), logger: logger, tools: tools)
         recompiler = Recompiler(store: store, logger: logger, reader: reader, tools: tools)
         analyzer = GameAnalyzer(store: store, reader: reader, logger: logger)
     }

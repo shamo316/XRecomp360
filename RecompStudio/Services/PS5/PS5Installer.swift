@@ -4,7 +4,7 @@ import os
 import Virtualization
 
 public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
-    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, finish
+    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, rexglue, finish
 
     public var id: String { rawValue }
 
@@ -14,10 +14,11 @@ public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
         case .macTools: "Get Lima and the package tools"
         case .linux: "Set up the Linux system"
         case .packages: "Install the compiler in Linux"
-        case .sources: "Get the source code"
+        case .sources: "Get the source code of the tools"
         case .toolkit: "Build the PS5 toolkit"
         case .cxx: "Build the C++ library"
         case .graphics: "Build the graphics driver"
+        case .rexglue: "Get the source code of ReXGlue"
         case .finish: "Check the result"
         }
     }
@@ -83,8 +84,11 @@ public actor PS5Installer {
         (try? Data(contentsOf: record)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
+    /// Up to V0.4.5 the step `sources` got ReXGlue too and wrote down this commit. It stays, so that an update does not build the tools of those setups again.
+    private static let firstReXGlue = "0a5135fadf3befbf7782a7417cef68c730c5b443"
+
     /// What each step was made from. A step is repeated when this changes.
-    private nonisolated func stamps() throws -> [String: String] {
+    nonisolated func stamps() throws -> [String: String] {
         guard let backend else { throw Self.noBackend }
         var driver = SHA256()
         for name in ["build-driver.sh", "build-test.sh", "build-app.sh"] { driver.update(data: try Data(contentsOf: backend.appending(path: "graphics/\(name)"))) }
@@ -95,10 +99,11 @@ public actor PS5Installer {
             .macTools: Catalog.macTools.map(\.sha256).joined(separator: " "),
             .linux: "1 \(Catalog.linuxImage.sha256) \(Catalog.linuxBase.sha256)",
             .packages: "1",
-            .sources: "1 \(Catalog.commits.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")) \(Catalog.meson.sha256)",
+            .sources: "1 \(Catalog.commits.merging(["REXGLUE_COMMIT": Self.firstReXGlue]) { $1 }.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")) \(Catalog.meson.sha256)",
             .toolkit: "1",
             .cxx: "1 \(Catalog.llvm.sha256)",
             .graphics: "1 " + driver.finalize().map { String(format: "%02x", $0) }.joined(),
+            .rexglue: "1 \(SDKCatalog.current.commit)",
         ]
         return Dictionary(uniqueKeysWithValues: made.map { ($0.key.rawValue, $0.value) })
     }
@@ -264,6 +269,7 @@ public actor PS5Installer {
         case .cxx:
             try place(try await fetch(PS5SetupCatalog.llvm, onEvent), "llvm.tar.xz")
             try await inLinux("cxx", onEvent)
+        case .rexglue: try await inLinux("rexglue", onEvent)
         case .graphics:
             try await startLinux(onEvent)
             try await tool(kit.backend.appending(path: "graphics/build-on-mac.sh"), [], extra: ["OUT": "none"], onEvent)
@@ -337,7 +343,8 @@ public actor PS5Installer {
 
     private func inLinux(_ step: String, _ onEvent: @escaping Handler) async throws {
         try await startLinux(onEvent)
-        let commits = PS5SetupCatalog.commits.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let rexglue = ["REXGLUE_COMMIT": SDKCatalog.current.commit, "REXGLUE_VERSION": SDKCatalog.current.version]
+        let commits = PS5SetupCatalog.commits.merging(rexglue) { $1 }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         try await tool(toolchain.appending(path: "vm.sh"), ["x64", "env"] + commits + ["bash", "/shared/setup/linux.sh", step], onEvent)
     }
 

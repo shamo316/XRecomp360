@@ -14,9 +14,9 @@ public extension OutputParser {
 }
 
 /// The output of `rexglue`. The text differs between releases, so each known release is listed.
-/// Source for 0.15: `src/rexglue/ui/progress.cpp`, `src/codegen/analyze.cpp` and `codegen_command.cpp`.
+/// Source for 0.15 and 0.16, which write the same: `src/rexglue/ui/progress.cpp`, `src/codegen/analyze.cpp` and `codegen_command.cpp`.
 public struct ReXGlueOutputParser: OutputParser {
-    public static func knows(version: String) -> Bool { version.hasPrefix("0.15.") }
+    public static func knows(version: String) -> Bool { ["0.15.", "0.16."].contains { version.hasPrefix($0) } }
 
     public private(set) var activity: RunActivity?
     public private(set) var diagnostics: [Diagnostic] = []

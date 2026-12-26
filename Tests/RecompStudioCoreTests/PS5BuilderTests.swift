@@ -10,7 +10,7 @@ import Testing
     let sandbox: Sandbox
     let store: ProjectStore
     let recompiler: Recompiler
-    let sdk = SDKInstallation(folder: LiveSDK.folder, version: "0.15.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
+    let sdk = SDKInstallation(folder: LiveSDK.folder, version: "0.16.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
 
     init() throws {
         sandbox = try Sandbox()

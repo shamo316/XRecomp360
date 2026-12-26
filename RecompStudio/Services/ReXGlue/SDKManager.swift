@@ -24,15 +24,20 @@ public actor SDKManager {
     private let tools: @Sendable () -> ToolFinder
     private let registry: URL
     private var openLibrary: LibraryDatabase?
+    /// Two games that are read at once wait for the same setup.
+    private var settingUp: Task<SDKInstallation, any Error>?
     public nonisolated let sdkFolder: URL
+    /// The folder with the package that comes with the app.
+    private let packages: URL?
 
     /// `registry` is CMake's list of installed packages. The app reads it to find an SDK that is already on this Mac.
     public init(
-        libraryURL: URL, sdkFolder: URL, logger: AppLogger, tools: @escaping @Sendable () -> ToolFinder,
+        libraryURL: URL, sdkFolder: URL, packages: URL?, logger: AppLogger, tools: @escaping @Sendable () -> ToolFinder,
         registry: URL = URL.homeDirectory.appending(path: ".cmake/packages/rexglue")
     ) {
         self.libraryURL = libraryURL
         self.sdkFolder = sdkFolder
+        self.packages = packages
         self.logger = logger
         self.tools = tools
         self.registry = registry
@@ -65,6 +70,16 @@ public actor SDKManager {
         guard let version else { return .ready(newest) }
         if let match = installed.first(where: { $0.satisfies(version: version, commit: commit) }) { return .ready(match) }
         return .pinnedMissing(version: version, commit: commit, available: newest)
+    }
+
+    /// The SDK that this version of the app was made for, which the PS5 version needs. Sets it up from the app when it is not there.
+    public func current(onEvent: @escaping Handler) async throws -> SDKInstallation {
+        let release = SDKCatalog.current
+        if let sdk = try installed().first(where: { $0.satisfies(version: release.version, commit: release.commit) }) { return sdk }
+        let task = settingUp ?? Task { try await installPackage(release, onEvent: onEvent) }
+        settingUp = task
+        defer { settingUp = nil }
+        return try await task.value
     }
 
     /// Removes an SDK from the list. Its files stay where they are.
@@ -138,7 +153,7 @@ public actor SDKManager {
 
     // MARK: Prebuilt package
 
-    /// Downloads the package, checks its SHA-256 before it is unpacked, and adds it to the list.
+    /// Checks the SHA-256 of the package in the app, unpacks it and adds it to the list.
     public func installPackage(_ release: SDKCatalog.Release = SDKCatalog.current, onEvent: @escaping Handler) async throws -> SDKInstallation {
         let destination = sdkFolder.appending(path: release.folderName, directoryHint: .isDirectory)
         if Self.looksLikeSDK(destination) {
@@ -149,18 +164,16 @@ public actor SDKManager {
         let work = try workFolder()
         defer { try? FileManager.default.removeItem(at: work) }
 
-        onEvent(.step("Downloading"))
-        logger.info("SDK", "Downloading \(release.packageURL.absoluteString)")
-        let package = work.appending(path: "package.zip")
-        try await FileDownloader.download(release.packageURL, to: package) { onEvent(.bytes($0)) }
-
         onEvent(.step("Checking the SHA-256"))
+        guard let package = packages?.appending(path: release.packageName), FileManager.default.fileExists(atPath: package.path) else {
+            throw AppError(title: "ReXGlue is not in this copy of the app", explanation: "\(release.packageName) is missing.", suggestion: "Install XRecomp360 again from its .dmg.")
+        }
         let checksum = try await FileFingerprinter.fingerprint(package).sha256
         guard checksum == release.packageSHA256 else {
             throw AppError(
-                title: "The download is not the expected file",
-                explanation: "Its SHA-256 does not match the published one, so it was deleted without being unpacked.",
-                suggestion: "Try again. If it happens again, do not use the file.",
+                title: "The ReXGlue package in the app is damaged",
+                explanation: "Its SHA-256 is not the expected one, so it was not unpacked.",
+                suggestion: "Install XRecomp360 again from its .dmg.",
                 details: "Expected \(release.packageSHA256)\nReceived \(checksum ?? "nothing")"
             )
         }
@@ -227,6 +240,11 @@ public actor SDKManager {
                 explanation: "\(source.path) is at commit \(commit ?? "unknown"), and this app expects \(release.commit).",
                 suggestion: "Move that folder away and try again."
             )
+        }
+        if let patch = SDKCatalog.patch(for: release) {
+            // After a build that was stopped, the change is there already.
+            let isThere = try await ProcessRunner.capture(ToolCommand(git, ["apply", "--reverse", "--check", patch.path], folder: source, environment: environment)).result.succeeded
+            if !isThere { try await require(ToolCommand(git, ["apply", patch.path], folder: source, environment: environment), "The change for the Mac does not fit the source code", onEvent) }
         }
         onEvent(.step("Configuring"))
         try await require(ToolCommand(cmake, ["--preset", preset], folder: source, environment: environment), "ReXGlue could not be configured", onEvent)

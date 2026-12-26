@@ -54,7 +54,7 @@ Any other game is untested. It may work, need fixes, or not start. It has to sta
 ## From a game to a Mac program
 
 1. Create a project and choose the game: a folder, a package or a disc image.
-2. Open **Recompiler** and choose **Set Up** to download ReXGlue (36 MB), or use a copy you already have.
+2. Open **Recompiler** and choose **Set Up** to see the ReXGlue version. The app carries it and unpacks it by itself. You can also use a copy you already have.
 3. Choose **Create**, then **Generate**, then **Build**. The output, problems and history are at the bottom of the page.
 4. Open **Game Analyzer** and **Compatibility** to see the functions and what is missing.
 
@@ -94,7 +94,7 @@ The app only reads the original game files. It refuses to put project data or ou
 | Project list, and ReXGlue in `SDKs` | `~/Library/Application Support/RecompStudio` |
 | CMake and Ninja, if the app downloaded them | `Tools` in the same folder |
 | PS5 build tools with their Linux system | `~/Library/XRecomp360`. **Remove…** on the PS5 Builder page deletes it |
-| Helper that reads executables, for an SDK that the app did not download itself | `Helpers` in `~/Library/Application Support/RecompStudio` |
+| Helper that reads executables, for an SDK that did not come with the app | `Helpers` in `~/Library/Application Support/RecompStudio` |
 | Generated code, hooks and builds | `rexglue` in the project folder |
 | Unpacked game, PS5 program and packages | `rexglue/ps5` in the project folder |
 | Files from before a change for several releases | `backups` in the project folder |
@@ -133,7 +133,7 @@ swift test
 tools/uitest.sh
 ```
 
-The second one opens the app and controls the mouse and keyboard for about six minutes, and downloads ReXGlue once. Its files are made up and are deleted afterwards. Some core tests need ReXGlue in `ThirdParty` and are skipped without it. Results: [Phase 1](docs/phase-1-results.md), [Phase 2](docs/phase-2-results.md), [Phase 3](docs/phase-3-results.md), [Phase 4](docs/phase-4-results.md).
+The second one opens the app and controls the mouse and keyboard for about six minutes. Its files are made up and are deleted afterwards. Some core tests need ReXGlue in `ThirdParty` and are skipped without it. Results: [Phase 1](docs/phase-1-results.md), [Phase 2](docs/phase-2-results.md), [Phase 3](docs/phase-3-results.md), [Phase 4](docs/phase-4-results.md).
 
 To take a game of your own from its image to a built program in a new folder, without starting it:
 
@@ -155,8 +155,9 @@ To set up the PS5 tools in a new folder and make a package with them as on a Mac
 |---|---|
 | `RecompStudio/Models`, `Services` | The core, with no interface code. Built and tested as a Swift package |
 | `RecompStudio/App`, `ViewModels`, `Views` | The app |
-| `RecompStudio/SDKData` | Export lists of ReXGlue, the list of PS5 areas, game profiles, licences and the source of the helper |
+| `RecompStudio/SDKData` | Export lists of ReXGlue, its change for the Mac, the list of PS5 areas, game profiles, licences and the source of the helper |
 | `Tests` | Core and interface tests |
+| `tools/make_mac_sdk.sh` | Builds the Mac package of ReXGlue that the app carries |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
 | `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
 | `recompstudio-ps5-runtime` | Separate GPL-3.0 folder for PS5 code. Holds two console test programs |

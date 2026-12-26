@@ -1,12 +1,14 @@
 import Foundation
 
-/// The ReXGlue release this version of the app was tested with.
-/// The values were checked on 2026-12-23 against the GitHub release and the tag of the source repository.
+/// The ReXGlue release that this version of the app works with.
+/// ReXGlue has published no package for the Mac for it, so the app carries one that `tools/make_mac_sdk.sh` built from the tag, with the small change in
+/// `SDKData/sdk-patches`. The commit was checked on 2026-12-25 against the tag of the source repository.
 public enum SDKCatalog {
     public struct Release: Sendable, Equatable {
         public let version: String
         public let commit: String
-        public let packageURL: URL
+        /// A file in the app's resources.
+        public let packageName: String
         public let packageBytes: Int64
         public let packageSHA256: String
         /// The folder inside the package.
@@ -18,18 +20,24 @@ public enum SDKCatalog {
     }
 
     public static let current = Release(
-        version: "0.15.0",
-        commit: "0a5135fadf3befbf7782a7417cef68c730c5b443",
-        packageURL: URL(string: "https://github.com/rexglue/rexglue-sdk/releases/download/v0.15.0/rexglue-sdk-0.15.0-mac-arm64.zip")!,
-        packageBytes: 35_691_721,
-        packageSHA256: "19bb730bb1c5a29f0b58be37d08a9d53b071932e781481bef80ce54f11a05365",
+        version: "0.16.0",
+        commit: "f46d2b821c3339c5c00bf5f486ef08365a8a5042",
+        packageName: "rexglue-sdk-0.16.0-mac-arm64.zip",
+        packageBytes: 39_842_762,
+        packageSHA256: "71f3a199d766d0e22c154cb9fe83f76725d724509eba8d58ae6f01767ab10058",
         packageRoot: "mac-arm64",
         sourceURL: URL(string: "https://github.com/rexglue/rexglue-sdk.git")!,
-        sourceTag: "v0.15.0"
+        sourceTag: "v0.16.0"
     )
 }
 
 extension SDKCatalog {
     /// The CMake configure preset in ReXGlue and in the projects it creates. The app is for Apple silicon only.
     public static let preset = "mac-arm64"
+
+    /// What the app changes in the source of a release to build it on a Mac, or `nil`.
+    static func patch(for release: Release) -> URL? {
+        let file = AppData.folder.appending(path: "sdk-patches/\(release.version)-mac.patch")
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
 }

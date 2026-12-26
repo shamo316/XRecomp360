@@ -147,9 +147,10 @@ final class RecompilerModel {
         }
     }
 
-    /// The newest SDK, whatever the active project uses.
+    /// The SDK for this version of the app, whatever the active project uses. The first time it is unpacked from the app.
     func installedSDK() async -> SDKInstallation? {
-        guard case .ready(let sdk) = try? await manager.resolve(version: nil, commit: nil) else { return nil }
+        guard let sdk = try? await manager.current(onEvent: { _ in }) else { return nil }
+        if !isBusy, !sdks.contains(sdk) { await refresh() }
         return sdk
     }
 
@@ -257,7 +258,7 @@ final class RecompilerModel {
                 if let log {
                     automatic?.notes += try await packager.learn(from: log, project: project)
                 }
-                let sdk = try await readySDK { setup.add($0) }
+                let sdk = try await manager.current { setup.add($0) }
                 let ask = askForDiscs
                 let package = try await packager.run(id, sdk: sdk, kit: kit, askForDiscs: { withoutMissingDiscs ? $0 : try await ask($0) }) { queue.add($0) }
                 automatic?.package = package
@@ -287,15 +288,6 @@ final class RecompilerModel {
         settings.setPS5ToolchainFolder(kit.toolchain)
         ps5KitFound()
         return kit
-    }
-
-    private func readySDK(_ onEvent: @escaping SDKManager.Handler) async throws -> SDKInstallation {
-        switch resolution {
-        case .ready(let sdk): return sdk
-        case .noneInstalled: return try await manager.installPackage(onEvent: onEvent)
-        case .pinnedMissing(let version, _, _):
-            throw AppError(title: "The ReXGlue version of this project is missing", explanation: "The project uses \(version).", suggestion: "Choose the version to use on the Recompiler page.")
-        }
     }
 
     private func receive(_ event: AutomaticEvent) {
@@ -482,7 +474,7 @@ final class RecompilerModel {
         Task { await refreshTools() }
     }
 
-    func downloadSDK() { setUp { try await self.manager.installPackage(onEvent: $0) } }
+    func installSDK() { setUp { try await self.manager.installPackage(onEvent: $0) } }
     func buildSDK() { setUp { try await self.manager.buildFromSource(onEvent: $0) } }
     func addSDK(_ folder: URL) { setUp { _ in try await self.manager.add(folder: folder) } }
 

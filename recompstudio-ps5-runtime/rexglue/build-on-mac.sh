@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the ReXGlue test for the PS5 into out/. With "test" it runs the program on x86-64 Linux instead, with the PS5 files that can run there.
 # For the PS5, ../graphics/build-on-mac.sh must have run first: it builds the graphics driver.
-# Needs the Linux virtual machine of ThirdParty/ps5-check with the ReXGlue source, 0.15.0 in /root/sdk and others in /root/sdk-<version>, and the ReXGlue tools for the Mac,
+# Needs the Linux virtual machine of ThirdParty/ps5-check with the ReXGlue source in /root/sdk-<version>, and the ReXGlue tools for the Mac,
 # which recompile the made-up program of tools/make_test_xex.py.
 set -e
-VERSION=${REXGLUE_VERSION:-0.15.0}; SDK=/root/sdk; [ "$VERSION" = 0.15.0 ] || SDK=/root/sdk-$VERSION
+VERSION=${REXGLUE_VERSION:-0.16.0}; SDK=/root/sdk-$VERSION
 # MAIN=saves_main.cpp builds the saves test instead, which needs a console to delete and install it on.
 # APP_ID and APP_TITLE give the app another id and title, so that it can stand next to an installed one.
 APP_ID=${APP_ID:-PPSA99872}

@@ -4,15 +4,15 @@
 # What is new comes from releases/V<version>-notes.md, which has to be there before. The signing key is in the Keychain of the release Mac,
 # made with Sparkle's generate_keys --account XRecomp360. macOS asks once whether generate_appcast may use it.
 # The build runs in a neutral folder and leaves out debug information. It stops when the app holds a path or name of this Mac or its user.
-# REXGLUE_SDK is the unpacked ReXGlue package, by default ThirdParty/rexglue-prebuilt-0.15.0. It is needed for the helper xexinfo.
+# REXGLUE_SDK is the unpacked ReXGlue package, by default ThirdParty/rexglue-prebuilt-0.16.0. It goes into the app, and the helper xexinfo is built with it.
 set -e
 export TZ=UTC LC_ALL=C
 ROOT=$(cd "$(dirname "$0")/.." && pwd); COMMIT=$(git -C "$ROOT" rev-parse --verify "${1:-HEAD}^{commit}")
-SDK=$(cd "${REXGLUE_SDK:-$ROOT/ThirdParty/rexglue-prebuilt-0.15.0}" && pwd)
+SDK=$(cd "${REXGLUE_SDK:-$ROOT/ThirdParty/rexglue-prebuilt-0.16.0}" && pwd)
 WORK=/private/tmp/xrecomp360-release; rm -rf "$WORK"; mkdir -m 700 "$WORK"; trap 'hdiutil detach -quiet "$WORK/disk" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/src/ThirdParty"; git -C "$ROOT" archive "$COMMIT" | tar -x -C "$WORK/src"
 # A copy and not a link, because the compiler would write the real path into the helper. APFS shares the data.
-cp -cR "$SDK" "$WORK/src/ThirdParty/rexglue-prebuilt-0.15.0"
+cp -cR "$SDK" "$WORK/src/ThirdParty/rexglue-prebuilt-0.16.0"
 # One test reads a sample package of ReXGlue's source, which is next to the ReXGlue package.
 SAMPLES=rexglue-sdk/tests/fixtures/filesystem; mkdir -p "$WORK/src/ThirdParty/$SAMPLES"; cp "$SDK/../$SAMPLES/stfs_con.bin" "$WORK/src/ThirdParty/$SAMPLES/"
 cd "$WORK/src"
@@ -24,7 +24,8 @@ for only in --skip --filter; do
 done
 echo "Building"; xcodebuild -project RecompStudio.xcodeproj -scheme RecompStudio -configuration Release -derivedDataPath "$WORK/data" build > "$WORK/build.log" 2>&1 || { grep -E "error:" "$WORK/build.log"; exit 1; }
 APP=$WORK/data/Build/Products/Release/XRecomp360.app
-[ -x "$APP/Contents/Helpers/xexinfo-0.15.0" ] || { echo "The helper xexinfo is not in the app"; exit 1; }
+[ -x "$APP/Contents/Helpers/xexinfo-0.16.0" ] || { echo "The helper xexinfo is not in the app"; exit 1; }
+[ -f "$APP/Contents/Resources/rexglue-sdk-0.16.0-mac-arm64.zip" ] || { echo "ReXGlue is not in the app"; exit 1; }
 # The debug information names source folders. The signature has to be made again after it is gone.
 strip "$APP/Contents/MacOS/XRecomp360"
 codesign --force --sign - --options runtime --preserve-metadata=identifier,entitlements "$APP"

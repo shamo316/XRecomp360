@@ -40,7 +40,6 @@ sources() { # the commits come from the app
   get /root/payload https://github.com/ps5-payload-dev/sdk "$PAYLOAD_COMMIT" & jobs+=($!)
   get /root/radv/src https://github.com/mihawk-99/PS5_Mesa "$MESA_COMMIT" & jobs+=($!)
   get /root/ps5-vulkan https://github.com/mihawk-99/PS5_Vulkan "$VULKAN_COMMIT" & jobs+=($!)
-  get /root/sdk https://github.com/rexglue/rexglue-sdk "$REXGLUE_COMMIT" & jobs+=($!)
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   [ $failed = 0 ] || { echo "Not all source code could be downloaded"; exit 1; }
   echo "$MESA_COMMIT" > /root/radv/src/.revision
@@ -68,4 +67,12 @@ cxx() {
   rm -rf /root/llvm
 }
 
-case "$1" in base|packages|sources|toolkit|cxx) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac
+rexglue() { # The scripts of the PS5 runtime look in /root/sdk-<version>.
+  local folder=/root/sdk-$REXGLUE_VERSION old
+  git config --global --replace-all safe.directory '*'
+  get "$folder" https://github.com/rexglue/rexglue-sdk "$REXGLUE_COMMIT"
+  # Older versions that this setup got. Without the file with the commit it was somebody else.
+  for old in /root/sdk /root/sdk-*; do [ "$old" = "$folder" ] || [ ! -f "$old.commit" ] || rm -rf "$old" "$old.commit"; done
+}
+
+case "$1" in base|packages|sources|toolkit|cxx|rexglue) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac

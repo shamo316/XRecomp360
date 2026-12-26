@@ -12,7 +12,7 @@ public struct PS5ToolReport: Identifiable, Sendable, Equatable {
             case .compiler: "Clang and lld"
             case .toolkit: "PS5 homebrew toolkit (ps5-payload-sdk)"
             case .cxxLibrary: "C++ library for the PS5"
-            case .rexglueSource: "ReXGlue 0.15.0 source"
+            case .rexglueSource: "ReXGlue \(SDKCatalog.current.version) source"
             case .graphics: "Vulkan driver for the PS5 (RADV)"
             case .packager: "Package tools (PS5 UltraPack and Packwright)"
             case .testProgram: "Console test program"
@@ -50,8 +50,10 @@ public struct PS5Toolchain: Sendable {
 
     private var isPartOfApp: Bool { backend?.path.contains(".app/Contents/") == true }
 
-    /// The oldest compiler whose C++ library has what ReXGlue 0.15.0 uses (`std::atomic_ref`).
+    /// The oldest compiler whose C++ library has what ReXGlue uses (`std::atomic_ref`).
     static let oldestLLVM = 19
+
+    private static let sourceFolder = "/root/sdk-\(SDKCatalog.current.version)"
 
     static let probe = """
         S=/root/ps5sdk; T=$S/target
@@ -59,7 +61,7 @@ public struct PS5Toolchain: Sendable {
         [ -x $S/bin/prospero-clang ] && [ -f $T/lib/crt1.o ] && echo toolkit=yes
         [ -f $T/lib/libc++.a ] && echo "cxx=$(sed -n 's/^#.*define _LIBCPP_VERSION \\([0-9]*\\).*/\\1/p' $T/include/c++/v1/__config | head -1)"
         R=/root/radv/work; [ -f $R/test/libradv.a ] && [ -x $R/app/tool ] && echo driver=yes
-        [ -f /root/sdk/CMakeLists.txt ] && echo source=yes; echo end=yes
+        [ -f /root/sdk-\(SDKCatalog.current.version)/CMakeLists.txt ] && echo source=yes; echo end=yes
         """
 
     public func report() async -> [PS5ToolReport] {
@@ -122,7 +124,7 @@ public struct PS5Toolchain: Sendable {
         } else {
             reports.append(PS5ToolReport(part: .cxxLibrary, state: .missing, detail: "Not found in the toolkit."))
         }
-        reports.append(PS5ToolReport(part: .rexglueSource, state: value("source") == nil ? .missing : .present, detail: value("source") == nil ? "Not found in /root/sdk." : "/root/sdk in the Linux build system"))
+        reports.append(PS5ToolReport(part: .rexglueSource, state: value("source") == nil ? .missing : .present, detail: value("source") == nil ? "Not found in \(sourceFolder)." : "\(sourceFolder) in the Linux build system"))
         let driver = value("driver") != nil
         reports.append(PS5ToolReport(part: .graphics, state: driver ? .present : .missing, detail: driver ? "/root/radv/work in the Linux build system" : "Not built yet. Games need it, and the console test program does not.",
                                      command: driver ? nil : backend.map { quoted($0.appending(path: "graphics/build-on-mac.sh").path) }))

@@ -110,7 +110,7 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 
 - If the main program needs a DLL that is not in the chosen files, the copy of the game is not complete. The app says so before the long build.
 - ReXGlue puts a table for calls behind each program in the game's memory. When another DLL lies there, the app chooses a free place and writes it to the manifest as `function_table_base`.
-- ReXGlue 0.15.0 does not load the DLL files that the main program names. `rexglue-0.15.0-linked-modules.patch` adds that, and the table of linked DLL files.
+- ReXGlue does not load the DLL files that the main program names. `rexglue-0.16.0.patch` adds that, and the table of linked DLL files.
 - When ReXGlue writes an address into a DLL's import table, it gives the page its old protection back. The PS5's memory code could not tell the old one, so up to version 0.4.4 the page became unreadable and the game crashed when the DLL started. Halo 3 did so on Linux and, with the PS5's answer copied, on a Mac. With the repair it reaches its main menu on the Mac. Not seen on a PS5 yet.
 - `rexglue/tests/run-dlls.sh` builds and runs a made-up game with three DLL files on Linux.
 
@@ -134,7 +134,7 @@ Tested with Splinter Cell: Blacklist:
 
 ## Questions and messages of a game
 
-ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-and-prompts.patch` makes them large enough for a TV and lets the controller use them: the D-pad or left stick chooses, and ✕ confirms. A window that asks for text takes the suggested text or is cancelled, because there is no keyboard on the screen yet.
+ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.16.0.patch` makes them large enough for a TV and lets the controller use them: the D-pad or left stick chooses, and ✕ confirms. A window that asks for text takes the suggested text or is cancelled, because there is no keyboard on the screen yet.
 
 ## Problems that were found in one game and concern others
 
@@ -153,11 +153,11 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.15.0-discs-an
 | Stutter from new shaders, and from a screen with 59.94 instead of 60 refreshes a second | Not needed | Repaired in the PS5 runtime for every game |
 | The game runs too fast | No, only a hint. A game that moves one step per picture asks the console for the same as a game that is made for 60 | **Hold at 30 pictures a second** on the Make .pkg page, off at first |
 
-**Light and shadows.** Some games write depth from a pixel shader, for example to put back the depth of a picture that was drawn in strips. ReXGlue keeps 24-bit floating point depth of 0 to 1 as 0 to 0.5 on the graphics processor. Its Vulkan shaders did not halve the depth that a shader writes, so it was twice as large as the depth of everything else, and light and shadows drawn after it failed their depth test. Its Direct3D shaders do halve it. The change is in `rexglue-0.15.0.patch`, file `spirv_translator_rb.cpp`. A game that writes no such depth gets the same shaders as before.
+**Light and shadows.** Some games write depth from a pixel shader, for example to put back the depth of a picture that was drawn in strips. ReXGlue keeps 24-bit floating point depth of 0 to 1 as 0 to 0.5 on the graphics processor. Its Vulkan shaders did not halve the depth that a shader writes, so it was twice as large as the depth of everything else, and light and shadows drawn after it failed their depth test. Its Direct3D shaders do halve it. The change is in `rexglue-0.16.0.patch`, file `spirv_translator_rb.cpp`. A game that writes no such depth gets the same shaders as before.
 
 **Old data over a new picture.** The Xbox 360 has memory pages of 4 KB, and the PS5 and Macs with Apple silicon have pages of 16 KB. When a game writes into a page, ReXGlue sends the whole page to the graphics processor again. A small picture that the graphics processor drew in the same page was then replaced by what the game's memory held there, which is old. Rainbow Six: Vegas measures its brightness in such a picture, and each measurement starts from the last one, so one such write turned the picture white for good. The runtime now remembers what the game's memory held in the 4 KB blocks next to other data, and leaves out blocks that the game did not change. If a game writes exactly the same bytes again into such a block, the picture stays.
 
-**Black picture.** A game can ask the graphics processor to store a picture as whole numbers instead of fractions of 1. ReXGlue did not look at that choice, so a scene that was copied this way with a multiplier became white in every place, and the game read that as -1, which is black. Splinter Cell: Blacklist copies its lit scene like this. The runtime now takes the number of bits out of the multiplier. Values below zero still become 0. The change is in `rexglue-0.15.0-whole-numbers-and-large-packages.patch`, file `draw_state.cpp`.
+**Black picture.** A game can ask the graphics processor to store a picture as whole numbers instead of fractions of 1. ReXGlue did not look at that choice, so a scene that was copied this way with a multiplier became white in every place, and the game read that as -1, which is black. Splinter Cell: Blacklist copies its lit scene like this. The runtime now takes the number of bits out of the multiplier. Values below zero still become 0. The change is in `rexglue-0.16.0.patch`, file `draw_state.cpp`.
 
 **Large content packages.** ReXGlue maps a whole package into memory. The PS5 runtime cannot map a file and loads it instead, up to 256 MB. The same patch reads packages and disc images at the place that is asked for, so their size does not matter.
 
@@ -189,7 +189,7 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 **What limits the speed.** Every 10 seconds `game.log` says how long the graphics thread computed, how long it had no work, how long it waited for the graphics processor, and how many draws a picture has. When it computes nearly all the time, ReXGlue's graphics thread is the limit. When it waits for the graphics processor, that one is, and when it has no work for long, the game's own threads are.
 
-**Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.15.0.patch`, and the PS5 program uses it for every game:
+**Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
 - A part that was read is copied to the game from then on. `game.log` says "The title reads the picture part at …".
@@ -213,7 +213,7 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 ### PS5 button icons
 
-Two games have icons made for them by hand, see below. For every other game the program looks for them by itself while the game runs (`rexglue-0.15.0-button-icons.patch`):
+Two games have icons made for them by hand, see below. For every other game the program looks for them by itself while the game runs (`rexglue-0.16.0.patch`):
 
 - It looks at every small picture (16 to 128 pixels wide) that the game hands to the graphics chip, and compares round ones with the letters A, B, X and Y. It holds the letters as lines, not as pictures from a game.
 - It changes nothing until it has seen all four letters in pictures of the same size and kind. Two are enough when both have their usual colour (green A, red B, blue X, yellow Y) and prove each other: Y with another one, or A with X. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.

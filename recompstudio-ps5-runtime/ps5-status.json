@@ -1,10 +1,10 @@
 {
  "format": 1,
- "sdk_version": "0.15.0",
+ "sdk_version": "0.16.0",
  "areas": {
   "entry": {
-   "status": "tested on hardware",
-   "note": "Started by websrv from /data/homebrew, and as an installed app from its tile.",
+   "status": "compiles",
+   "note": "Started by websrv from /data/homebrew, and as an installed app from its tile. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -25,8 +25,8 @@
    ]
   },
   "start": {
-   "status": "tested on hardware",
-   "note": "With stand-ins for screen, sound and controller, and the null graphics driver.",
+   "status": "compiles",
+   "note": "With stand-ins for screen, sound and controller, and the null graphics driver. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -39,7 +39,7 @@
    ]
   },
   "memory": {
-   "status": "tested on hardware",
+   "status": "compiles",
    "tests": [
     {
      "date": "2026-12-23",
@@ -49,11 +49,12 @@
      "passed": true,
      "result": "4.5 GB mapped at 0x400000000 and 0x500000000, and the recompiled program used it"
     }
-   ]
+   ],
+   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
   },
   "threads": {
-   "status": "tested on hardware",
-   "note": "Thread priorities are stored and not applied.",
+   "status": "compiles",
+   "note": "Thread priorities are stored and not applied. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -66,7 +67,7 @@
    ]
   },
   "fibers": {
-   "status": "tested on hardware",
+   "status": "compiles",
    "tests": [
     {
      "date": "2026-12-23",
@@ -76,11 +77,12 @@
      "passed": true,
      "result": "1000 of 1000 visits, each with an exception inside the fiber"
     }
-   ]
+   ],
+   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
   },
   "faults": {
-   "status": "tested on hardware",
-   "note": "Vector registers are not read.",
+   "status": "compiles",
+   "note": "Vector registers are not read. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -93,7 +95,7 @@
    ]
   },
   "clock": {
-   "status": "tested on hardware",
+   "status": "compiles",
    "tests": [
     {
      "date": "2026-12-23",
@@ -103,11 +105,12 @@
      "passed": true,
      "result": "0.2001 s counted in 0.2001 s"
     }
-   ]
+   ],
+   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
   },
   "files": {
-   "status": "tested on hardware",
-   "note": "The game has to be unpacked into the app's folder. Disc images and packages over 256 MB cannot be opened.",
+   "status": "compiles",
+   "note": "The game has to be unpacked into the app's folder. Disc images and packages over 256 MB cannot be opened. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -124,8 +127,8 @@
    "note": "The log text was seen in websrv. ReXGlue's own crash report was not tried on the console."
   },
   "graphics": {
-   "status": "tested on hardware",
-   "note": "Checked with a made-up test program. N3's first mission was also played on the console on 24 December 2026.",
+   "status": "compiles",
+   "note": "Checked with a made-up test program. N3's first mission was also played on the console on 24 December 2026. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -138,7 +141,7 @@
    ]
   },
   "display": {
-   "status": "tested on hardware",
+   "status": "compiles",
    "tests": [
     {
      "date": "2026-12-24",
@@ -148,11 +151,12 @@
      "passed": true,
      "result": "The test program's pictures were shown on the TV"
     }
-   ]
+   ],
+   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
   },
   "sound": {
-   "status": "tested on hardware",
-   "note": "Stereo.",
+   "status": "compiles",
+   "note": "Stereo. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -165,8 +169,8 @@
    ]
   },
   "controller": {
-   "status": "tested on hardware",
-   "note": "The touch pad takes the place of Back.",
+   "status": "compiles",
+   "note": "The touch pad takes the place of Back. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
    "tests": [
     {
      "date": "2026-12-24",

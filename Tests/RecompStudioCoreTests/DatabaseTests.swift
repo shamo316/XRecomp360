@@ -95,7 +95,7 @@ import Testing
         let store = sandbox.store()
         let project = try await store.create(sandbox.draft())
         var run = ToolRun(kind: .codegen, command: "tool a", folder: project.rexFolder, logFile: project.runLogFolder.appending(path: "a.log"),
-                          sdkVersion: "0.15.0", sdkCommit: "abc")
+                          sdkVersion: "0.16.0", sdkCommit: "abc")
         try await store.saveRun(run, diagnostics: [], for: project.id)
         #expect(try await store.runs(for: project.id, limit: 5) == [run])
         // The run belongs to this store, so opening the project does not call it interrupted.

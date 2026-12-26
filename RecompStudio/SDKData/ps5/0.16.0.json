@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "sdk_version": "0.15.0",
-  "sdk_commit": "0a5135fadf3befbf7782a7417cef68c730c5b443",
+  "sdk_version": "0.16.0",
+  "sdk_commit": "f46d2b821c3339c5c00bf5f486ef08365a8a5042",
   "areas": [
     {
       "id": "entry",
@@ -135,7 +135,7 @@
       "title": "ReXGlue linked into one program",
       "platform": "Linux x86-64",
       "date": "2026-12-24",
-      "result": "A made up test program ran with every ReXGlue module linked in. It drew nothing and no game was used."
+      "result": "A made up test program ran with every module of ReXGlue 0.15.0 linked in. It drew nothing and no game was used."
     }
   ]
 }

@@ -99,7 +99,7 @@ import Testing
         }
         try map()
         try sandbox.file("g/codegen.partition.json", #"{"assignments":{"82001000":0,"82001014":0},"file_count":1}"#)
-        let batch = try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.15.0")
+        let batch = try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.16.0")
         #expect(batch.functions.map(\.address) == [0x82001000, 0x82001014] && batch.reported == 2)
         #expect(batch.functions[0].imports == ["DbgPrint"] && batch.calls == [FunctionCall(caller: 0x82001000, callee: 0x82001014)])
         #expect(batch.codeIdentity == "01" + String(repeating: "00", count: 19))
@@ -107,7 +107,7 @@ import Testing
         let stamp = FunctionImporter.stamp(of: sandbox.url("g"))
         try map("\t{ 0x82001030, sub_82001030 },\n")
         #expect(FunctionImporter.stamp(of: sandbox.url("g")) != stamp)
-        await #expect { try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.15.0") } throws: { ($0 as? AppError)?.title == "The function list does not match codegen's" }
+        await #expect { try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.16.0") } throws: { ($0 as? AppError)?.title == "The function list does not match codegen's" }
     }
 
     @Test func removesTheReleaseNameFromNames() throws {
@@ -147,13 +147,13 @@ import Testing
 
 @Suite struct ProfileAndHintTests {
     static func info(sha: String = String(repeating: "a", count: 64), digest: String? = String(repeating: "b", count: 40), path: String = "default.xex", title: String = "12345678", imports: [ExecutableInfo.Library] = []) -> ExecutableInfo {
-        ExecutableInfo(format: 1, sdkVersion: "0.15.0", path: path, byteCount: 10, sha256: sha, titleID: title, mediaID: nil, version: "0.0.0.1", baseVersion: nil, originalName: nil, isTitle: true, isDLL: false,
+        ExecutableInfo(format: 1, sdkVersion: "0.16.0", path: path, byteCount: 10, sha256: sha, titleID: title, mediaID: nil, version: "0.0.0.1", baseVersion: nil, originalName: nil, isTitle: true, isDLL: false,
                        loadAddress: 0x82000000, imageSize: 65536, entryPoint: 0x82001000, sectionDigest: digest, sections: [.init(name: ".text", address: 0x82001000, size: 2048, executable: true, writable: false)], imports: imports, exports: [], warnings: [])
     }
 
     static func profile(_ functions: [GameProfile.Function] = [.init(address: "0x82001000", name: "Start", size: nil, reason: "a\n[project]", source: "s")]) -> GameProfile {
         GameProfile(name: "Example", game: .init(titleID: nil, version: nil, region: nil, executableSHA256: String(repeating: "a", count: 64), sectionDigest: String(repeating: "b", count: 40)),
-                    testedWithSDK: ["0.15.0"], functions: functions, knownProblems: [], sources: [.init(id: "s", title: "Test", author: "Nobody", licence: "CC0", link: nil)])
+                    testedWithSDK: ["0.16.0"], functions: functions, knownProblems: [], sources: [.init(id: "s", title: "Test", author: "Nobody", licence: "CC0", link: nil)])
     }
 
     @Test func aProfileMatchesOnlyTheSameCode() {
@@ -236,11 +236,11 @@ import Testing
             item.instructions = 4
             item.digest = "d"
             return item
-        }, calls: [FunctionCall(caller: addresses[0], callee: addresses.last!)], reported: addresses.count, sdkVersion: "0.15.0", stamp: "1", codeIdentity: identity)
+        }, calls: [FunctionCall(caller: addresses[0], callee: addresses.last!)], reported: addresses.count, sdkVersion: "0.16.0", stamp: "1", codeIdentity: identity)
     }
 
     private func build(_ project: Project) async throws {
-        var run = ToolRun(kind: .build, command: "x", folder: project.folder, sdkVersion: "0.15.0")
+        var run = ToolRun(kind: .build, command: "x", folder: project.folder, sdkVersion: "0.16.0")
         run.outcome = .succeeded
         run.endedAt = .now
         try await store.saveRun(run, diagnostics: [], for: project.id)
@@ -266,7 +266,7 @@ import Testing
         #expect(try await store.callers(of: 0x82002000, module: module.id, for: project.id).isEmpty)
         #expect(try await store.notes(for: project.id) == [subject: "Draws the menu"])
         #expect(try await store.hints(module: module.id, for: project.id).count == 1)
-        #expect(try await store.evidence(for: project.id).first?.sdkVersion == "0.15.0")
+        #expect(try await store.evidence(for: project.id).first?.sdkVersion == "0.16.0")
         try await store.setNote("", on: subject, for: project.id)
         #expect(try await store.notes(for: project.id).isEmpty)
     }
@@ -334,7 +334,7 @@ import Testing
         try await build(first)
         var draft = EvidenceDraft()
         draft.method = "Heard sound"
-        try await store.addEvidence(draft, on: .import("XamOne"), codeDigest: "0.15.0/", for: first.id)
+        try await store.addEvidence(draft, on: .import("XamOne"), codeDigest: "0.16.0/", for: first.id)
         let second = try await store.create(sandbox.draft("Second", folder: "projects/second", game: sandbox.url("game")))
         #expect(try await store.importsTestedElsewhere(than: second.id) == ["XamOne": ["Example Game"]])
         #expect(try await store.importsTestedElsewhere(than: first.id).isEmpty)
@@ -343,12 +343,12 @@ import Testing
 }
 
 @Suite struct CompatibilityTests {
-    private let exports = SDKExports.load(version: "0.15.0", commit: SDKCatalog.current.commit)
+    private let exports = SDKExports.load(version: "0.16.0", commit: SDKCatalog.current.commit)
 
     private func facts(_ names: [(ordinal: Int, name: String?)]?, evidence: [Subject: [Evidence]] = [:], hooks: HookScanner = HookScanner(), exports: SDKExports?) -> ProjectFacts {
         let info = names.map { names in ProfileAndHintTests.info(imports: [.init(library: "xboxkrnl.exe", version: "2.0.0.0", minimumVersion: "2.0.0.0", isKernel: true, functions: names.map { .init(ordinal: $0.ordinal, name: $0.name, exportedBySDK: $0.name != nil, variable: false, slot: 1, thunk: 2) })]) }
-        let module = GameModule(id: 1, releaseID: 1, name: "default", info: info, functions: FunctionSummary(count: 1, reported: 1, importedAt: .now, sdkVersion: "0.15.0", stamp: ""))
-        return ProjectFacts(releases: [GameRelease(id: 1, name: "main", isMain: true, modules: [module])], hooks: hooks, exports: exports, sdkVersion: "0.15.0", notes: [:], evidence: evidence, lastBuild: nil, buildProblems: [], lostHooks: [])
+        let module = GameModule(id: 1, releaseID: 1, name: "default", info: info, functions: FunctionSummary(count: 1, reported: 1, importedAt: .now, sdkVersion: "0.16.0", stamp: ""))
+        return ProjectFacts(releases: [GameRelease(id: 1, name: "main", isMain: true, modules: [module])], hooks: hooks, exports: exports, sdkVersion: "0.16.0", notes: [:], evidence: evidence, lastBuild: nil, buildProblems: [], lostHooks: [])
     }
 
     private func evidence(_ passed: Bool, _ digest: String, _ subject: Subject) -> Evidence { Evidence(id: 1, subject: subject, at: .now, passed: passed, method: "m", result: "", sdkVersion: nil, buildRunID: nil, codeDigest: digest) }
@@ -358,7 +358,7 @@ import Testing
         #expect(exports.count == 922 + 1735 + 255)
         #expect(exports["DbgPrint"]?.state == .code && exports["DbgPrint"]?.ordinal == 3)
         #expect(exports["XamContentResolve"]?.state == .stub && exports["NtReadFile"]?.category == .filesystem)
-        #expect(SDKExports.load(version: "0.14.0", commit: nil) == nil && SDKExports.load(version: "0.15.0", commit: "other") == nil && SDKExports.load(version: "../x", commit: nil) == nil)
+        #expect(SDKExports.load(version: "0.14.0", commit: nil) == nil && SDKExports.load(version: "0.16.0", commit: "other") == nil && SDKExports.load(version: "../x", commit: nil) == nil)
     }
 
     @Test func everyCategoryStartsUnknown() {
@@ -373,9 +373,9 @@ import Testing
         let plain = facts(names, exports: exports)
         #expect(status(.filesystem, plain) == .untested, "Code in the SDK is not a test")
         #expect(status(.kernel, plain) == .needsWork && status(.audio, plain) == .notUsed)
-        #expect(status(.filesystem, facts(names, evidence: [.category(.filesystem): [evidence(true, "0.15.0", .category(.filesystem))]], exports: exports)) == .tested)
+        #expect(status(.filesystem, facts(names, evidence: [.category(.filesystem): [evidence(true, "0.16.0", .category(.filesystem))]], exports: exports)) == .tested)
         #expect(status(.filesystem, facts(names, evidence: [.category(.filesystem): [evidence(true, "0.14.0", .category(.filesystem))]], exports: exports)) == .untested, "A test with another SDK does not count")
-        #expect(status(.filesystem, facts(names, evidence: [.import("NtReadFile"): [evidence(false, "0.15.0/", .import("NtReadFile"))]], exports: exports)) == .failed)
+        #expect(status(.filesystem, facts(names, evidence: [.import("NtReadFile"): [evidence(false, "0.16.0/", .import("NtReadFile"))]], exports: exports)) == .failed)
         let kernel = try #require(CompatibilityOverview.make(plain, callers: ["NtReadFile": 7]).first { $0.category == .kernel })
         #expect(kernel.missing.map(\.state).sorted { $0.rawValue < $1.rawValue } == [.missing, .stub])
     }
@@ -393,7 +393,7 @@ import Testing
         function.digest = "new"
         function.imports = ["RtlCaptureContext"]
         let subject = Subject.function(0x82001000, module: 1)
-        for (digest, expected) in [("0.15.0/new/", FunctionStatus.tested), ("0.15.0/old/", .needsImplementation)] {
+        for (digest, expected) in [("0.16.0/new/", FunctionStatus.tested), ("0.16.0/old/", .needsImplementation)] {
             let entries = facts([], evidence: [subject: [evidence(true, digest, subject)]], exports: exports).entries([function], module: module, folder: URL(filePath: "/none"))
             #expect(entries[0].primary == expected && entries[0].evidence.count == 1)
             #expect(entries[0].problems == ["Calls RtlCaptureContext, which the SDK does not implement"])
@@ -402,8 +402,8 @@ import Testing
 
     @Test func reports() throws {
         let sandbox = try Sandbox()
-        var project = Project(id: UUID(), displayName: "=A | game", rexName: "x", details: "", origin: .created, folder: sandbox.url("secret place"), rexProjectFolder: nil, gameSource: nil, entrypointPath: nil, outputFolder: sandbox.url("o"), sdkVersion: "0.15.0", sdkCommit: nil, createdAt: .now, updatedAt: .now)
-        project.sdkVersion = "0.15.0"
+        var project = Project(id: UUID(), displayName: "=A | game", rexName: "x", details: "", origin: .created, folder: sandbox.url("secret place"), rexProjectFolder: nil, gameSource: nil, entrypointPath: nil, outputFolder: sandbox.url("o"), sdkVersion: "0.16.0", sdkCommit: nil, createdAt: .now, updatedAt: .now)
+        project.sdkVersion = "0.16.0"
         let facts = facts([(3, "DbgPrint"), (281, "RtlCaptureContext")], exports: exports)
         var function = GameFunction(address: 0x82001000, name: "sub_82001000")
         function.instructions = 3

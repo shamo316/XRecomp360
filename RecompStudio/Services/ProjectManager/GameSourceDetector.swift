@@ -4,7 +4,7 @@ import Foundation
 public enum GameSourceDetector {
     private static let packageMagics = ["CON ", "LIVE", "PIRS"].map { Data($0.utf8) }
     private static let discMagic = Data("MICROSOFT*XBOX*MEDIA".utf8)
-    /// Start positions of the game partition in ReXGlue 0.15.0, `src/filesystem/gdfx.cpp`.
+    /// Start positions of the game partition in ReXGlue 0.16.0, `src/filesystem/gdfx.cpp`.
     static let discOffsets: [UInt64] = [0x0, 0xFB20, 0x20600, 0x208_0000, 0xFD9_0000]
     /// The text is in sector 32 of the partition, with 2048 bytes in each sector.
     static let discMagicOffset: UInt64 = 0x10000

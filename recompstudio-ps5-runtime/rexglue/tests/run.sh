@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs the program on x86-64 Linux with the PS5 files for memory, fibers, files, text and thread variables. The PS5 files for signals, threads
-# and the clock need the console. REXGLUE_VERSION is 0.15.0 or 0.16.0. usage: run.sh <rexglue source of that version> <generated folder> <game name> <folder with default.xex> <work folder>
+# and the clock need the console. usage: run.sh <rexglue source of that version> <generated folder> <game name> <folder with default.xex> <work folder>
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd); SOURCE=$1; GENERATED=$2; GAME=$3; FILES=$4; WORK=$5
 mkdir -p "$WORK"; rm -rf "$WORK/new"; mkdir "$WORK/new"
 (cd "$SOURCE" && tar cf - --exclude=./out --exclude=./.git .) | tar xf - -C "$WORK/new"
-for change in "$HERE"/rexglue-${REXGLUE_VERSION:-0.15.0}*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
+for change in "$HERE"/rexglue-${REXGLUE_VERSION:-0.16.0}*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
 cp "$HERE"/src/* "$WORK/new/src/base/"
 # The fiber file keeps a stack pointer instead of a ucontext_t.
 sed -i '/^#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC$/{n;s/^#if REX_PLATFORM_PS5$/#if 1/}' "$WORK/new/include/rex/platform/thread.h"

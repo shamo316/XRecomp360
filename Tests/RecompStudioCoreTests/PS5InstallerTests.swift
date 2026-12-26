@@ -43,6 +43,15 @@ import Testing
         #expect(installer.kit == nil && installer.hasStarted)
     }
 
+    /// The step as V0.4.5 wrote it down. If this changes, an update builds all tools in Linux again, which takes most of the setup's time.
+    @Test func keepsTheToolsOfAnOlderSetup() throws {
+        let stamps = try PS5Installer(root: sandbox.url("tools"), backend: repositoryRuntime, logger: logger).stamps()
+        #expect(stamps["sources"] == "1 25771336e69cad54f8d8a6dacdfa198fd00cf9a9 dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0 0a5135fadf3befbf7782a7417cef68c730c5b443 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc 1eca49eb6c26d58bbee67fd3337d8ef557c0804e30a6d16bfdf269db997464de")
+        #expect(stamps["rexglue"]?.contains(SDKCatalog.current.commit) == true)
+        let steps = PS5SetupStep.allCases
+        #expect(steps.firstIndex(of: .rexglue)! > steps.firstIndex(of: .graphics)!, "Every step after a changed one runs again")
+    }
+
     @Test func removesOnlyItsOwnFolders() async throws {
         try sandbox.file("tools/ps5-check/shared/x", "")
         try sandbox.file("tools/pkg-tools/y", "")
@@ -97,11 +106,11 @@ import Testing
         let tools: @Sendable () -> ToolFinder = { ToolFinder(standardFolders: []) }
         let library = folder.appending(path: "library.sqlite"), logger = AppLogger(folder: folder.appending(path: "applogs"))
         let store = ProjectStore(libraryURL: library, logger: logger, projectsFolder: { folder }), recompiler = Recompiler(store: store, logger: logger, tools: tools)
-        let reader = ExecutableReader(cache: folder.appending(path: "Helpers"), ready: app.appending(path: "Contents/Helpers/xexinfo-0.15.0"), logger: logger, tools: tools)
+        let reader = ExecutableReader(cache: folder.appending(path: "Helpers"), ready: app.appending(path: "Contents/Helpers/xexinfo-0.16.0"), logger: logger, tools: tools)
         let analyzer = GameAnalyzer(store: store, reader: reader, logger: logger)
         let installer = PS5Installer(root: URL(filePath: try #require(environment["PS5_SETUP_ROOT"]), directoryHint: .isDirectory), backend: app.appending(path: "Contents/Resources/PS5Runtime"), logger: logger)
         let kit = try #require(installer.kit)
-        let sdk = try await SDKManager(libraryURL: library, sdkFolder: folder.appending(path: "SDKs"), logger: logger, tools: tools, registry: folder.appending(path: "none")).installPackage { _ in }
+        let sdk = try await SDKManager(libraryURL: library, sdkFolder: folder.appending(path: "SDKs"), packages: app.appending(path: "Contents/Resources"), logger: logger, tools: tools, registry: folder.appending(path: "none")).installPackage { _ in }
         var draft = ProjectDraft(folder: folder.appending(path: "project"))
         draft.displayName = "Fresh Mac"
         draft.rexName = environment["FRESH_NAME"] ?? "fresh"

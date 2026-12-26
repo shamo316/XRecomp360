@@ -36,12 +36,11 @@ public enum PS5SetupCatalog {
     static let cmake = file("https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-macos-universal.tar.gz", 92_800_526, "55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778")
     static let ninja = file("https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip", 314_051, "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b")
 
-    /// The names that `linux.sh` uses. Git checks the source code against these commits.
+    /// The names that `linux.sh` uses. Git checks the source code against these commits. The one of ReXGlue has a step of its own.
     static let commits = [
         "PAYLOAD_COMMIT": "dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0",
         "MESA_COMMIT": "25771336e69cad54f8d8a6dacdfa198fd00cf9a9",
         "VULKAN_COMMIT": "7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc",
-        "REXGLUE_COMMIT": SDKCatalog.current.commit,
     ]
 
     static let macTools: [File] = [lima, ultraPack, packwright]
@@ -55,7 +54,7 @@ public enum PS5SetupCatalog {
         part("LLVM 20.1.8", "The C++ library for the PS5", "Apache-2.0 with LLVM exception", "https://github.com/llvm/llvm-project"),
         part("PS5_Mesa", "The graphics driver", "MIT, and others in Mesa", "https://github.com/mihawk-99/PS5_Mesa"),
         part("PS5_Vulkan", "Turns a program into the form that the PS5 starts", "GPL-3.0-or-later", "https://github.com/mihawk-99/PS5_Vulkan"),
-        part("ReXGlue 0.15.0 source", "Runs the recompiled game", "BSD-3-Clause", "https://github.com/rexglue/rexglue-sdk"),
+        part("ReXGlue \(SDKCatalog.current.version) source", "Runs the recompiled game", "BSD-3-Clause", "https://github.com/rexglue/rexglue-sdk"),
         part("Meson 1.6.1", "Builds the graphics driver", "Apache-2.0", "https://github.com/mesonbuild/meson"),
         part("PS5 UltraPack 3.0.0", "Makes the .pkg", "GPL-3.0-or-later", "https://github.com/knutwurst/ps5-ultrapack"),
         part("Packwright 1.5.3", "Checks the .pkg", "GPL-3.0", "https://github.com/itsmemac/Packwright"),

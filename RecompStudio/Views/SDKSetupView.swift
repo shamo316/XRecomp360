@@ -1,7 +1,7 @@
 import RecompStudioCore
 import SwiftUI
 
-/// Says what will be downloaded or built, from where and to where, before anything happens.
+/// Says what will be unpacked, downloaded or built, from where and to where, before anything happens.
 struct SDKSetupView: View {
     let recompiler: RecompilerModel
     @Environment(\.dismiss) private var dismiss
@@ -48,10 +48,10 @@ struct SDKSetupView: View {
     private var package: some View {
         Section {
             LabeledContent("Version", value: "\(release.version), commit \(release.commit.prefix(8))")
-            LabeledContent("From") { Text(release.packageURL.absoluteString).textSelection(.enabled) }
+            LabeledContent("From", value: "This app. Built for XRecomp360 from \(release.sourceTag), because ReXGlue published no Mac package")
             LabeledContent("Size", value: release.packageBytes.formatted(.byteCount(style: .file)))
             LabeledContent("SHA-256") { Text(release.packageSHA256).font(.callout.monospaced()).textSelection(.enabled) }
-            Button("Download and Install") { recompiler.downloadSDK() }.accessibilityIdentifier("sdk.download")
+            Button("Install") { recompiler.installSDK() }.accessibilityIdentifier("sdk.install")
         } header: {
             Text("Prebuilt package (recommended)")
         } footer: {

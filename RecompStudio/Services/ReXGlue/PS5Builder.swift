@@ -307,8 +307,8 @@ extension Recompiler {
             try requireWritable(project)
             try await requireOneRelease(project)
             try kit.require([kit.buildScript, kit.startScript, kit.toolchain.appending(path: "vm.sh")])
-            guard sdk.version == "0.15.0" else {
-                throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version), and its code does not fit the PS5 changes.", suggestion: "Use ReXGlue 0.15.0 in this project and generate the code again.")
+            guard sdk.version == SDKCatalog.current.version else {
+                throw AppError(title: "The PS5 version needs ReXGlue \(SDKCatalog.current.version)", explanation: "This project uses \(sdk.version), and its code does not fit the PS5 changes.", suggestion: "Use ReXGlue \(SDKCatalog.current.version) in this project and generate the code again.")
             }
             guard let codegen = try await store.lastSuccessfulCodegen(for: project.id) else {
                 throw AppError(title: "There is no generated code yet", explanation: "Code generation has not succeeded for this project in XRecomp360.", suggestion: "Generate code on the Recompiler page first.")

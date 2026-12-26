@@ -68,7 +68,7 @@ public struct PS5Overview: Sendable, Equatable {
     public func count(_ status: PS5AreaStatus) -> Int { areas.count { $0.status == status } }
 
     /// `backend` is the folder of the PS5 backend, or `nil` when there is none.
-    public static func load(version: String = "0.15.0", backend: URL?) throws -> PS5Overview {
+    public static func load(version: String = SDKCatalog.current.version, backend: URL?) throws -> PS5Overview {
         var overview = try parse(Data(contentsOf: AppData.folder.appending(path: "ps5/\(version).json")))
         if let backend { try overview.apply(readStatus(in: backend)) }
         return overview

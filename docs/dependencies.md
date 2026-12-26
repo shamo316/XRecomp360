@@ -10,30 +10,32 @@ It uses one outside package, [Sparkle](https://github.com/sparkle-project/Sparkl
 
 | What | From | Licence |
 |---|---|---|
-| `SDKData/exports/0.15.0.json`, the names, ordinals and state of the console functions | The source of ReXGlue 0.15.0, read by `tools/make_sdk_exports.py` | BSD-3-Clause, `SDKData/licences/ReXGlue-SDK.txt` |
+| `SDKData/exports`, one file for each ReXGlue version, the names, ordinals and state of the console functions | The source of ReXGlue, read by `tools/make_sdk_exports.py` | BSD-3-Clause, `SDKData/licences/ReXGlue-SDK.txt` |
 | `SDKData/profiles/4D5307DB-0.0.0.3.json`, four addresses and two known problems | https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp, commit `c285986` | BSD-3-Clause, `SDKData/licences/N3-Ninety-Nine-Nights-Recomp.txt` |
 
-`SDKData/xexinfo` is this project's own code. `tools/add_app_parts.sh` compiles it into the app for the ReXGlue package that the app downloads. For any other SDK the app builds it with CMake and Ninja on the Mac of the person using it.
+`SDKData/xexinfo` is this project's own code. `tools/add_app_parts.sh` compiles it into the app for the ReXGlue package that the app carries. For any other SDK the app builds it with CMake and Ninja on the Mac of the person using it.
 
 ## Tools the app runs
 
-They run as separate programs. The app contains none of them, but it has a copy of its own helper, `xexinfo`, linked to the ReXGlue libraries.
+They run as separate programs. The app contains ReXGlue and its own helper, `xexinfo`, which is linked to the ReXGlue libraries. It contains none of the others.
+
+ReXGlue published no Mac package for 0.16.0, because its Mac build stops at a function that needs macOS 26. So `tools/make_mac_sdk.sh` builds one from the unchanged tag with `SDKData/sdk-patches/0.16.0-mac.patch`, and the app carries it. The libraries are BSD-3-Clause and the tool `rexglue` is GPL-2.0-or-later. Its source is the tag and that patch. The package holds the licences, the patch and a note that ReXGlue's authors did not make it.
 
 | Dependency | Version | Where | Source |
 |---|---|---|---|
-| ReXGlue SDK, built from source | 0.15.0, commit `0a5135fadf3befbf7782a7417cef68c730c5b443` | `ThirdParty/rexglue-sdk` | https://github.com/rexglue/rexglue-sdk |
-| ReXGlue SDK, prebuilt | 0.15.0 | `ThirdParty/rexglue-prebuilt-0.15.0` for tests. The app downloads its own copy to `~/Library/Application Support/RecompStudio/SDKs` | The project's GitHub release. SHA-256 `19bb730bb1c5a29f0b58be37d08a9d53b071932e781481bef80ce54f11a05365` |
+| ReXGlue source | 0.16.0, commit `f46d2b821c3339c5c00bf5f486ef08365a8a5042` | `ThirdParty/rexglue-sdk-0.16.0` | https://github.com/rexglue/rexglue-sdk |
+| ReXGlue SDK for the Mac | 0.16.0 | `ThirdParty/rexglue-prebuilt-0.16.0` for the build and the tests. The app unpacks its own copy to `~/Library/Application Support/RecompStudio/SDKs` | Built by `tools/make_mac_sdk.sh`. The SHA-256 is in `SDKCatalog.swift` |
 | Apple Clang | 21.0.0 | Xcode | Apple |
 | Git, for a source build only | | Xcode | Apple |
 | Vulkan SDK with MoltenVK | 1.4.363.1 | `~/VulkanSDK/1.4.363.1` | https://vulkan.lunarg.com |
 | CMake | 4.5.2 | Homebrew | https://cmake.org |
 | Ninja | 1.13.2 | Homebrew | https://ninja-build.org |
 
-- ReXGlue brings its own libraries as Git submodules. They are listed in `ThirdParty/rexglue-sdk/.gitmodules`, each with its own licence.
+- ReXGlue brings its own libraries as Git submodules. They are listed in its `.gitmodules`, each with its own licence.
 - Building ReXGlue also created an entry in `~/.cmake/packages/rexglue`, so that CMake finds it.
 - ReXGlue's maintainers do not accept code, issues or pull requests written by AI. Keep changes to it out of this project.
 - The app pins one ReXGlue release in `RecompStudio/Services/ReXGlue/SDKCatalog.swift`. Each project records the version and commit it uses.
-- Read `ThirdParty/rexglue-sdk/LICENSE` before sharing anything built with it.
+- Read ReXGlue's `LICENSE` before sharing anything built with it.
 
 ## Tools for the PS5 build
 

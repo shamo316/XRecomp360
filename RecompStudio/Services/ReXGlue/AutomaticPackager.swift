@@ -78,11 +78,15 @@ public struct AutomaticPackager: Sendable {
         try analyzer.requireOwnFiles(project)
         try await recompiler.requireOneRelease(project)
         try kit.requireAll()
-        guard sdk.version == "0.15.0" else {
-            throw AppError(title: "The PS5 version needs ReXGlue 0.15.0", explanation: "This project uses \(sdk.version).", suggestion: "Set up ReXGlue 0.15.0 on the Recompiler page.")
+        guard sdk.version == SDKCatalog.current.version else {
+            throw AppError(title: "The PS5 version needs ReXGlue \(SDKCatalog.current.version)", explanation: "This project uses \(sdk.version).", suggestion: "Set up ReXGlue \(SDKCatalog.current.version) on the Recompiler page.")
         }
         guard let source = project.gameSource else {
             throw AppError(title: "No game is chosen", explanation: "The project has no game files.", suggestion: "Choose the game on the Dashboard.")
+        }
+        if let before = project.sdkVersion, before != sdk.version {
+            project = try await recompiler.pin(project, to: sdk)
+            try await note(.info, "The game was made with ReXGlue \(before) before. This version of the app uses \(sdk.version), so its code is made again.")
         }
         var isUnpacked = try await requireSpace(project, source, sdk: sdk)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
@@ -162,7 +166,7 @@ public struct AutomaticPackager: Sendable {
         let modules = try await store.releases(for: project.id).first?.modules ?? []
         if modules.count > before { try await note(.fixed, "Added \(Self.count(modules.count - before, "DLL file")) of the game: \(Self.list(modules.dropFirst(before).compactMap(\.filePath))).") }
         if let twins = Self.sameNames(modules).first {
-            throw AppError(title: "Two DLL files of the game have the same name", explanation: "They are \(Self.list(twins)). ReXGlue 0.15 tells the DLL files of a game apart by their names alone.", suggestion: "Nothing is wrong with your copy, and there is nothing to download. This game does not work with XRecomp360 yet.")
+            throw AppError(title: "Two DLL files of the game have the same name", explanation: "They are \(Self.list(twins)). ReXGlue tells the DLL files of a game apart by their names alone.", suggestion: "Nothing is wrong with your copy, and there is nothing to download. This game does not work with XRecomp360 yet.")
         }
         for (index, module) in modules.enumerated() {
             let missing = Self.missingLibraries(module, among: modules)

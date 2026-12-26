@@ -9,7 +9,7 @@ import Testing
         return parser
     }
 
-    /// Printed by ReXGlue 0.15.0 for the synthetic executable with a call into empty space.
+    /// Printed by ReXGlue 0.16.0 for the synthetic executable with a call into empty space.
     @Test func readsAFailedCodegen() {
         let parser = read("""
             Recompiling syn
@@ -26,7 +26,7 @@ import Testing
               0x82001600 from 0x82001000: bl 0x82001600 from 0x82001000 has a target in no function
             Total: 1 errors
             Failed: Validation failed: 1 unresolved calls, 0 millicode errors
-            """, ReXGlueOutputParser(sdkVersion: "0.15.0"))
+            """, ReXGlueOutputParser(sdkVersion: "0.16.0"))
         #expect(parser.activity == RunActivity("default.xex: Validate"))
         #expect(parser.diagnostics == [Diagnostic(.error, "bl 0x82001600 from 0x82001000 has a target in no function", address: "0x82001600", callSite: "0x82001000", category: "UnresolvedCall")])
         #expect(parser.summary == "Validation failed: 1 unresolved calls, 0 millicode errors")
@@ -45,7 +45,7 @@ import Testing
 
               odd
 
-            -- Found ReXGlue SDK 0.15.0 at (/a b/sdk)
+            -- Found ReXGlue SDK 0.16.0 at (/a b/sdk)
             [2/9] Building CXX object CMakeFiles/x.dir/Release/src/main.cpp.o
             /p/src/main.cpp:12:5: error: use of undeclared identifier 'x'
             /p/src/main.cpp:12:5: error: use of undeclared identifier 'x'

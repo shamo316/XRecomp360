@@ -1,0 +1,44 @@
+--- a/src/shadergen/hlsl_translator.cpp
++++ b/src/shadergen/hlsl_translator.cpp
+@@ -631,8 +631,13 @@
+   folded = true;
+   std::string text = FormatFloat(value);
+   // The text has to read back as the same float whether the compiler rounds it once or twice.
++#if REX_PLATFORM_MAC
++  // std::from_chars reads floating point only from macOS 26 on.
++  const double parsed = std::strtod(text.c_str(), nullptr);
++#else
+   double parsed = 0.0;
+   std::from_chars(text.data(), text.data() + text.size(), parsed);
++#endif
+   if (static_cast<f32>(parsed) != value || std::signbit(parsed) != std::signbit(value)) {
+     return std::format("asfloat(0x{:X}u)", std::bit_cast<u32>(value));
+   }
+--- a/resources/templates/codegen/register_cpp.inja
++++ b/resources/templates/codegen/register_cpp.inja
+@@ -10,6 +10,12 @@
+   rex::kernel::ResolveModuleImport(target)(ctx, base);
+ }
+ {% endif %}{% endfor %}
++// One call for each function of the title. Clang needs minutes to optimize it and it runs once.
++#ifdef __clang__
++#define REX_RUNS_ONCE __attribute__((optnone, noinline))
++#else
++#define REX_RUNS_ONCE
++#endif
+ {% if is_dll %}
+ #ifdef _WIN32
+ #define REX_MODULE_EXPORT __declspec(dllexport)
+@@ -17,10 +23,10 @@
+ #define REX_MODULE_EXPORT __attribute__((visibility("default")))
+ #endif
+ 
+-extern "C" REX_MODULE_EXPORT
++extern "C" REX_MODULE_EXPORT REX_RUNS_ONCE
+ void ReXRegisterModule(rex::kernel::IFunctionRegistrar* registrar) {
+ {% else %}
+-void {{ register_function }}(rex::kernel::IFunctionRegistrar* registrar) {
++REX_RUNS_ONCE void {{ register_function }}(rex::kernel::IFunctionRegistrar* registrar) {
+ {% endif %}
+ {% for fn in functions %}{% if not fn.below_code_base or fn.is_import %}  registrar->SetFunction({{ fn.address }}, {{ fn.name }});
+ {% endif %}{% endfor %}}

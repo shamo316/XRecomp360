@@ -33,7 +33,7 @@ enum FunctionTables {
         return result
     }
 
-    /// Eight bytes for each instruction from the first to the last executable section, and for 64 KB more, as in ReXGlue 0.15.
+    /// Eight bytes for each instruction from the first to the last executable section, and for 64 KB more, as in ReXGlue.
     private static func size(for info: ExecutableInfo) -> UInt64? {
         let code = info.sections.filter(\.executable)
         guard let first = code.map({ UInt64($0.address) }).min(), let last = code.map({ UInt64($0.address) + UInt64($0.size) }).max() else { return nil }
