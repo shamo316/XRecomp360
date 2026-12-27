@@ -239,6 +239,8 @@ On a Mac this makes about 300 protections in place of 800 and about 370 copied p
 
 On a Mac the game stopped at the same place as on the PS5, and its sound thread already hung in the menu. With the repair the races can be driven, on a PS5 too.
 
+**Memory for threads.** Red Dead Redemption showed a black picture on a PS5 with version 0.5.7. An Xbox 360 game has 480 MB, and ReXGlue refuses everything beyond that, as the console does. This game asks once how much is free, takes all but 91 MB of it for itself, and needs nearly all of the rest for its threads, sounds and pictures. ReXGlue counted the memory of a thread's stack in steps of 64 KB, the Xbox 360 in steps of 4 KB. That is up to 60 KB too much for each thread and 1.4 MB for the about 30 threads of this game. The last threads could not start, and the game tried again four times a second. `rexglue/rexglue-0.16.0.z-zzzz-thread-stacks.patch` counts what the console counts, with tests. On a Mac the game now gets to its first scenes with about 0.3 MB left. Not run on a PS5 yet.
+
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.

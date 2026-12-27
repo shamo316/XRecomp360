@@ -1,0 +1,205 @@
+--- a/include/rex/kernel/heap.h
++++ b/include/rex/kernel/heap.h
+@@ -159,6 +159,11 @@ union PageEntry {
+   struct {
+     /** Base page of the allocated region in pages of the heap's page size. */
+     u32 base_address : 20;
++    /**
++     * How much of a committed page counts against the title memory budget, in 4 KB units. Only
++     * heaps with pages of 4 KB and 64 KB count.
++     */
++    u32 title : 12;
+     /** Page count of the allocated region in pages of the heap's page size. */
+     u32 region_page_count : 20;
+     /** MemoryProtectFlag bits given at allocation. */
+@@ -167,11 +172,11 @@ union PageEntry {
+     u32 current_protect : 4;
+     /** MemoryAllocationFlag bit mask of the page state. */
+     u32 state : 2;
+-    /** Set on a committed page that counts against the title memory budget. */
+-    u32 title : 1;
+-    u32 reserved : 13;
++    u32 reserved : 2;
+   };
+ };
++// qword has to hold every field, because an entry is written through it.
++static_assert(sizeof(PageEntry) == sizeof(u64));
+ 
+ class REX_KERNEL_API BaseHeap {
+  public:
+@@ -257,6 +262,17 @@ class REX_KERNEL_API BaseHeap {
+   virtual bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                bool top_down, u32* out_address);
+ 
++  /**
++   * Counts part of a committed range against the title memory budget, for memory that takes less
++   * room on the console than its pages do here. The range must not count yet. Decommit and Release
++   * return the count.
++   *
++   * @param address First byte of the range, at the start of a page.
++   * @param size Bytes that count, rounded up to 4 KB.
++   * @return True when the budget had room.
++   */
++  bool CountTitleMemory(u32 address, u32 size);
++
+   /** Decommits pages in the given range. Partially overlapped pages are decommitted. */
+   virtual bool Decommit(u32 address, u32 size);
+ 
+--- a/src/kernel/guest_stack.cpp
++++ b/src/kernel/guest_stack.cpp
+@@ -38,14 +38,15 @@ Result<GuestStack> AllocateGuestStack(GuestAddressSpace& memory, u32 size, u32 t
+                         kMemoryProtectNoAccess, false, &alloc_base)) {
+     return Err<GuestStack>(StatusError(X_STATUS_NO_MEMORY));
+   }
+-  const u32 commit =
+-      kMemoryAllocationCommit | (title_memory ? static_cast<u32>(kMemoryAllocationTitle) : 0u);
++  // The console gives a stack 4 KB pages, so the rest of its last 64 KB page here is not counted.
++  // Titles that leave just enough room for their threads run out of memory otherwise.
+   const u32 read_write = kMemoryProtectRead | kMemoryProtectWrite;
+   if (!heap->AllocFixed(alloc_base + kGuestStackPageSize, committed_size, kGuestStackPageSize,
+-                        commit, read_write) ||
++                        kMemoryAllocationCommit, read_write) ||
+       !heap->AllocFixed(alloc_base, kGuestStackPageSize, kGuestStackPageSize,
+                         kMemoryAllocationCommit, read_write) ||
+-      !heap->Protect(alloc_base, kGuestStackPageSize, kMemoryProtectNoAccess)) {
++      !heap->Protect(alloc_base, kGuestStackPageSize, kMemoryProtectNoAccess) ||
++      (title_memory && !heap->CountTitleMemory(alloc_base + kGuestStackPageSize, size + tls_size))) {
+     heap->Release(alloc_base);
+     return Err<GuestStack>(StatusError(X_STATUS_NO_MEMORY));
+   }
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -1352,7 +1352,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
+   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
+     PageEntry page_entry = page_table_[page_number];
+     if (title_pages && (page_entry.state & kernel::kMemoryAllocationCommit) == 0) {
+-      page_entry.title = 1;
++      page_entry.title = page_size_ >> 12;
+     }
+     if ((allocation_type & kernel::kMemoryAllocationCommit) &&
+         !(page_entry.state & kernel::kMemoryAllocationCommit)) {
+@@ -1523,7 +1523,7 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
+     page_entry.allocation_protect = protect;
+     page_entry.current_protect = protect;
+     page_entry.state = kernel::kMemoryAllocationReserve | allocation_type;
+-    page_entry.title = title_pages != 0;
++    page_entry.title = title_pages ? page_size_ >> 12 : 0;
+     StorePageEntry(page_table_[page_number], page_entry);
+   }
+ 
+@@ -1535,6 +1535,25 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
+   return true;
+ }
+ 
++bool BaseHeap::CountTitleMemory(u32 address, u32 size) {
++  const DeferredLogScope deferred_logs;
++  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
++  u32 left = rex::RoundUpNonZero(size, 4096u) >> 12;
++  if (!memory_->ReserveBudgetPages(left)) {
++    DeferLog(rex::log::Level::kWarn, "BaseHeap::CountTitleMemory over the title memory budget");
++    return false;
++  }
++  for (u32 page_number = (address - heap_base_) >> page_size_shift_; left; ++page_number) {
++    PageEntry page_entry = page_table_[page_number];
++    REX_ASSERT((page_entry.state & kernel::kMemoryAllocationCommit) && !page_entry.title);
++    const u32 counted = std::min(left, page_size_ >> 12);
++    page_entry.title = counted;
++    StorePageEntry(page_table_[page_number], page_entry);
++    left -= counted;
++  }
++  return true;
++}
++
+ bool BaseHeap::Decommit(u32 address, u32 size) {
+   const DeferredLogScope deferred_logs;
+   auto reconcile_lock = AcquireHostPageReconcileLock();
+@@ -1563,7 +1582,7 @@ bool BaseHeap::DecommitLocked(u32 address, u32 size) {
+     page_entry.state &= ~kernel::kMemoryAllocationCommit;
+     StorePageEntry(page_table_[page_number], page_entry);
+   }
+-  memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
++  memory_->ReleaseBudgetPages(released);
+ 
+   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
+     return false;
+@@ -1623,7 +1642,7 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
+     StorePageEntry(page_table_[page_number], PageEntry{});
+     unreserved_page_count_++;
+   }
+-  memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
++  memory_->ReleaseBudgetPages(released);
+ 
+   if (!SyncHostPageAccess(base_page_number, end_page_number)) {
+     return false;
+@@ -1693,7 +1712,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32*
+     StorePageEntry(page_table_[page_number], PageEntry{});
+     unreserved_page_count_++;
+   }
+-  memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
++  memory_->ReleaseBudgetPages(released);
+ 
+   if (first_page > region_first) {
+     for (u32 page_number = region_first; page_number < first_page; ++page_number) {
+--- a/tests/unit/kernel/guest_stack_range_test.cpp
++++ b/tests/unit/kernel/guest_stack_range_test.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include "rex_test.h"
+ 
++#include <tuple>
++
+ #include <rex/kernel/object/kernel_thread.h>
+ 
+ #include "kernel/guest_stack.h"
+@@ -39,6 +41,40 @@ REX_TEST_CASE("A thread stack lies inside the stack range", "[kernel][stack]") {
+   rex::kernel::FreeGuestStack(memory, stack->alloc_base);
+ }
+ 
++REX_TEST_CASE("A stack counts its 4 KB pages against the title budget", "[kernel][stack]") {
++  auto& memory = rex::test::GetTestMemory();
++  const rex::u32 before = memory.GetTitlePages();
++  for (const auto& [size, tls_size, pages] :
++       {std::tuple{0x4000u, 0u, 4u}, {0x4000u, 0x400u, 5u}, {0x10000u, 0u, 16u},
++        {0x10000u, 0x400u, 17u}, {0x20000u, 0x1100u, 34u}}) {
++    auto stack = rex::kernel::AllocateGuestStack(memory, size, tls_size, true);
++    REQUIRE(stack);
++    CHECK(memory.GetTitlePages() - before == pages);
++    rex::kernel::FreeGuestStack(memory, stack->alloc_base);
++    CHECK(memory.GetTitlePages() == before);
++  }
++  auto stack = rex::kernel::AllocateGuestStack(memory, 0x4000, 0, false);
++  REQUIRE(stack);
++  CHECK(memory.GetTitlePages() == before);
++  rex::kernel::FreeGuestStack(memory, stack->alloc_base);
++}
++
++REX_TEST_CASE("A stack past the title budget fails and leaves nothing", "[kernel][stack]") {
++  auto& memory = rex::test::GetTestMemory();
++  const rex::u32 budget_pages = memory.GetBudgetPages();
++  const rex::u32 before = memory.GetTitlePages();
++  memory.SetBudget(before / 256 + 1);
++  const rex::u32 room = memory.GetBudgetPages() - before;
++  CHECK_FALSE(rex::kernel::AllocateGuestStack(memory, (room + 1) * 4096, 0, true));
++  CHECK(memory.GetTitlePages() == before);
++  auto stack = rex::kernel::AllocateGuestStack(memory, room * 4096, 0, true);
++  REQUIRE(stack);
++  CHECK(memory.GetTitlePages() == memory.GetBudgetPages());
++  rex::kernel::FreeGuestStack(memory, stack->alloc_base);
++  CHECK(memory.GetTitlePages() == before);
++  memory.SetBudget(budget_pages / 256);
++}
++
+ REX_TEST_CASE("A stack made for deferred procedures lies inside the stack range",
+               "[kernel][stack]") {
+   auto& memory = rex::test::GetTestMemory();
+--- a/tests/unit/kernel/threads_test.cpp
++++ b/tests/unit/kernel/threads_test.cpp
+@@ -537,7 +537,7 @@ REX_TEST_CASE(
+       return;
+     }
+     CHECK(c.Kernel("MmIsAddressValid", {base - 0x4000}) == 1);
+-    CHECK(memory->GetTitlePages() == before + 16);
++    CHECK(memory->GetTitlePages() == before + 4);
+     CHECK(c.Kernel("MmDeleteKernelStack", {base, base - 0x4000}) == 0);
+     CHECK(memory->GetTitlePages() == before);
+   });
