@@ -1,0 +1,104 @@
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -1254,8 +1254,9 @@
+   // The copy shaders write fixed-point components as fractions, scaled so that 1.0 is the largest
+   // value a component holds. A destination of whole numbers wants the scaled value itself, which
+   // is the fraction with the width of the component taken off the exponent. Without that all but
+-  // the darkest values reach the limit. Negative values still become 0 in the shaders. Without
+-  // a bias, whole numbers could only be 0 and 1, so that is left as the plain copy it was.
++  // the darkest values reach the limit. The shaders keep signed 16 bit numbers between -32768 and
++  // 32767, everything else from 0. Without a bias, whole numbers could only be 0 and 1, so that is
++  // left as the plain copy it was.
+   if (!is_depth && rb_copy_dest_info.copy_dest_exp_bias &&
+       (rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kUnsignedInteger ||
+        rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger)) {
+@@ -1280,6 +1281,11 @@
+   info_out.copy_dest_info = rb_copy_dest_info;
+   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
+   info_out.copy_dest_info.copy_dest_exp_bias = exp_bias;
++  if (!rb_copy_dest_info.copy_dest_exp_bias &&
++      rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger) {
++    info_out.copy_dest_info.copy_dest_number =
++        xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
++  }
+   if (is_depth) {
+     info_out.copy_dest_info.copy_dest_swap = false;
+   }
+--- a/src/gpu/xenos/shaders/resolve_full.hlsli
++++ b/src/gpu/xenos/shaders/resolve_full.hlsli
+@@ -276,6 +276,17 @@
+ 
+ // Each component of a color rounded to an integer after a scale.
+ uint4 XeToUNorm(float4 color, float4 scale) { return uint4(saturate(color) * scale + 0.5); }
++// xenos::SurfaceNumberFormat::kSignedInteger. draw_state.cpp keeps it only where the exponent bias
++// makes whole numbers.
++bool XeResolveIsSignedInteger() { return ((xe_resolve_dest_info >> 13u) & 7u) == 3u; }
++// The 16 bit codes of a color. Signed whole numbers stop at -32768 and 32767. A limit of 65535 would
++// turn 32768, which is 32.0 with a bias of 10, into the lowest value.
++uint4 XeTo16Bits(float4 color) {
++  XE_BRANCH if (XeResolveIsSignedInteger()) {
++    return uint4(int4(floor(clamp(color * 65536.0, -32768.0, 32767.0) + 0.5))) & 0xFFFFu;
++  }
++  return XeToUNorm(color, float4(65535.0, 65535.0, 65535.0, 65535.0));
++}
+ uint XePackUNorm8888(float4 color) {
+   uint4 n = XeToUNorm(color, float4(255.0, 255.0, 255.0, 255.0));
+   return n.x | (n.y << 8u) | (n.z << 16u) | (n.w << 24u);
+--- a/src/gpu/xenos/shaders/resolve_full_16bpp.hlsli
++++ b/src/gpu/xenos/shaders/resolve_full_16bpp.hlsli
+@@ -28,7 +28,7 @@
+   return n.x | (n.y << 4u) | (n.z << 8u) | (n.w << 12u);
+ }
+ uint XePackUNorm16(float4 color) {
+-  return XeToUNorm(color, float4(65535.0, 0.0, 0.0, 0.0)).x;
++  return XeTo16Bits(color).x;
+ }
+ 
+ #define XE_RESOLVE_PACK(function) \
+--- a/src/gpu/xenos/shaders/resolve_full_32bpp.hlsli
++++ b/src/gpu/xenos/shaders/resolve_full_32bpp.hlsli
+@@ -20,7 +20,7 @@
+   return n.x | (n.y << 10u) | (n.z << 21u);
+ }
+ uint XePackUNorm1616(float4 color) {
+-  uint4 n = XeToUNorm(color, float4(65535.0, 65535.0, 0.0, 0.0));
++  uint4 n = XeTo16Bits(color);
+   return n.x | (n.y << 16u);
+ }
+ uint XePackFloat1616(float4 color) { return XeFloat2ToHalf(color.xy); }
+--- a/src/gpu/xenos/shaders/resolve_full_64bpp.hlsli
++++ b/src/gpu/xenos/shaders/resolve_full_64bpp.hlsli
+@@ -8,7 +8,7 @@
+ XE_DEST_VECTORS(uint4, xe_resolve_dest, 1);
+ 
+ uint2 XePackUNorm16161616(float4 color) {
+-  uint4 n = XeToUNorm(color, float4(65535.0, 65535.0, 65535.0, 65535.0));
++  uint4 n = XeTo16Bits(color);
+   return n.xz | (n.yw << 16u);
+ }
+ uint2 XePackFloat16161616(float4 color) {
+--- a/tests/unit/gpu/draw_state_test.cpp
++++ b/tests/unit/gpu/draw_state_test.cpp
+@@ -255,6 +255,22 @@
+   }
+ }
+ 
++REX_TEST_CASE("The copy shaders learn of signed whole numbers only with an exponent bias", "[gpu]") {
++  using enum rex::xenos::SurfaceNumberFormat;
++  const auto number = [](rex::xenos::SurfaceNumberFormat wanted, rex::i32 exp_bias) {
++    reg::RB_COPY_DEST_INFO dest_info{};
++    dest_info.copy_dest_format = rex::xenos::ColorFormat::k_16_16;
++    dest_info.copy_dest_number = wanted;
++    dest_info.copy_dest_exp_bias = exp_bias;
++    return ResolveTo(dest_info, 0, kCopyDestBase).copy_dest_info.copy_dest_number;
++  };
++  CHECK(number(kSignedInteger, 10) == kSignedInteger);
++  // The bias that is left for the shaders is 0 here.
++  CHECK(number(kSignedInteger, 16) == kSignedInteger);
++  CHECK(number(kSignedInteger, 0) == kUnsignedRepeatingFraction);
++  CHECK(number(kUnsignedInteger, 10) == kUnsignedInteger);
++}
++
+ REX_TEST_CASE("A resolve to whole numbers takes the component width off the exponent", "[gpu]") {
+   using rex::xenos::ColorFormat;
+   using rex::xenos::SurfaceNumberFormat;
