@@ -44,14 +44,14 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
-| Halo 3 | Plays well | 0.5.6 |
-| Assassin's Creed II | Plays well | 0.5.5 |
-| Splinter Cell: Blacklist, two discs | Runs without problems | 0.5.6 |
-| Gears of War | Runs without problems | 0.5.6 |
-| Forza Motorsport 3 | Runs without problems | 0.5.5 |
-| Rainbow Six: Vegas | Runs without problems | 0.5.0 |
-| Batman: Arkham Asylum | Runs without problems | 0.4.2 |
-| N3: Ninety-Nine Nights | Runs without problems | 0.5.5 |
+| Halo 3 | Playable | 0.5.6 |
+| Assassin's Creed II | Playable | 0.5.5 |
+| Splinter Cell: Blacklist, two discs | Playable | 0.5.6 |
+| Gears of War | Playable | 0.5.6 |
+| Forza Motorsport 3 | Playable | 0.5.5 |
+| Rainbow Six: Vegas | Playable | 0.5.0 |
+| Batman: Arkham Asylum | Playable | 0.4.2 |
+| N3: Ninety-Nine Nights | Playable | 0.5.5 |
 
 No game was played to its end. All games that were tried with version 0.5.6 played well.
 
