@@ -1,0 +1,715 @@
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -41,6 +41,9 @@
+   REX_SETTING(bool, quick_pipelines, false,
+               "Create the pipelines that a draw waits for without the driver's optimizations, and "
+               "replace them with optimized ones created in the background");
++  REX_SETTING(bool, translate_with_pipelines, false,
++              "Translate the shaders of the title on the threads that create the pipelines, so that "
++              "the thread that draws goes on.");
+   REX_SETTING(bool, pipeline_halves, false,
+               "Create the vertex half and the pixel half of a quick pipeline at the same time, and "
+               "keep them for other pipelines with the same shader",
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -1296,6 +1296,93 @@
+   return module_bytes;
+ }
+ 
++namespace {
++
++template <typename Known, typename Other>
++bool IsSameBinding(const Known& known, const Other& other) {
++  if (known.fetch_constant != other.fetch_constant) {
++    return false;
++  }
++  if constexpr (requires { known.is_signed; }) {
++    return known.dimension == other.dimension && bool(known.is_signed) == bool(other.is_signed);
++  } else {
++    return known.mag_filter == other.mag_filter && known.min_filter == other.min_filter &&
++           known.mip_filter == other.mip_filter && known.aniso_filter == other.aniso_filter;
++  }
++}
++
++}  // namespace
++
++void SPIRVShaderTranslator::SetUpBindings(SPIRVShader& shader) {
++  REX_ASSERT(shader.IsUcodeAnalyzed());
++  if (shader.bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
++    return;
++  }
++  // As ProcessTextureFetchInstruction, FindOrAddSamplerBinding and FindOrAddTextureBinding do it.
++  const bool is_pixel_shader = shader.GetType() == xenos::ShaderType::kPixel;
++  for (const Shader::TextureBinding& texture : shader.GetTextureBindings()) {
++    const ParsedTextureFetchInstruction& instr = texture.fetch_instr;
++    if ((instr.opcode != xenos::ucode::FetchOpcode::kTextureFetch &&
++         instr.opcode != xenos::ucode::FetchOpcode::kGetTextureComputedLOD) ||
++        !instr.GetNonZeroResultComponents()) {
++      continue;
++    }
++    const bool use_computed_lod = instr.attributes.use_computed_lod &&
++                                  (is_pixel_shader || instr.attributes.use_register_gradients);
++    if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD &&
++        (!use_computed_lod || instr.attributes.use_register_gradients)) {
++      continue;
++    }
++    const u32 fetch_constant = instr.operands[1].storage_index;
++    if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
++        instr.IsFilteringForced(use_computed_lod)) {
++      shader.forced_filtering_texture_mask_ |= UINT32_C(1) << fetch_constant;
++    }
++
++    SPIRVShader::SamplerBinding sampler = {};
++    sampler.fetch_constant = fetch_constant;
++    sampler.mag_filter = instr.attributes.mag_filter;
++    sampler.min_filter = instr.attributes.min_filter;
++    sampler.mip_filter = instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD
++                             ? xenos::TextureFilter::kLinear
++                             : instr.attributes.mip_filter;
++    xenos::AnisoFilter aniso_filter =
++        use_computed_lod ? instr.attributes.aniso_filter : xenos::AnisoFilter::kDisabled;
++    if (aniso_filter != xenos::AnisoFilter::kUseFetchConst) {
++      aniso_filter = std::min(aniso_filter, xenos::AnisoFilter::kMax161);
++    }
++    sampler.aniso_filter = aniso_filter;
++    if (std::ranges::none_of(shader.sampler_bindings_, [&](const SPIRVShader::SamplerBinding& known) {
++          return IsSameBinding(known, sampler);
++        })) {
++      shader.sampler_bindings_.push_back(sampler);
++    }
++
++    const auto add_texture = [&](xenos::FetchOpDimension dimension, bool is_signed) {
++      SPIRVShader::TranslatedTextureBinding binding;
++      std::memset(&binding, 0, sizeof(binding));
++      binding.fetch_constant = fetch_constant;
++      binding.dimension =
++          dimension == xenos::FetchOpDimension::k1D ? xenos::FetchOpDimension::k2D : dimension;
++      binding.is_signed = is_signed;
++      if (std::ranges::none_of(shader.translated_texture_bindings_,
++                               [&](const SPIRVShader::TranslatedTextureBinding& known) {
++                                 return IsSameBinding(known, binding);
++                               })) {
++        shader.translated_texture_bindings_.push_back(binding);
++      }
++    };
++    const bool is_3d = instr.dimension == xenos::FetchOpDimension::k3DOrStacked;
++    add_texture(is_3d ? xenos::FetchOpDimension::k2D : instr.dimension, false);
++    add_texture(is_3d ? xenos::FetchOpDimension::k2D : instr.dimension, true);
++    if (is_3d) {
++      add_texture(xenos::FetchOpDimension::k3DOrStacked, false);
++      add_texture(xenos::FetchOpDimension::k3DOrStacked, true);
++    }
++    shader.used_texture_mask_ |= UINT32_C(1) << fetch_constant;
++  }
++}
++
+ void SPIRVShaderTranslator::PostTranslation() {
+   Shader::Translation& translation = GetCurrentTranslation();
+   if (!translation.IsValid()) {
+@@ -1325,6 +1412,18 @@
+       shader_binding.min_filter = translator_binding.min_filter;
+       shader_binding.mip_filter = translator_binding.mip_filter;
+       shader_binding.aniso_filter = translator_binding.aniso_filter;
++    }
++  } else if (spirv_shader) {
++    // The draws use the bindings that were set before.
++    const auto is_same = [](const auto& known, const auto& translated) {
++      return IsSameBinding(known, translated);
++    };
++    if (!std::ranges::equal(spirv_shader->translated_texture_bindings_, texture_bindings_,
++                            is_same) ||
++        !std::ranges::equal(spirv_shader->sampler_bindings_, sampler_bindings_, is_same) ||
++        spirv_shader->forced_filtering_texture_mask_ != forced_filtering_texture_mask_) {
++      REXGPU_ERROR("Shader {:016X} has other textures than expected",
++                   spirv_shader->GetUcodeDataHash());
+     }
+   }
+ }
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -31,6 +31,8 @@
+ 
+ namespace rex::gpu {
+ 
++class SPIRVShader;
++
+ class SPIRVShaderTranslator : public ShaderTranslator {
+  public:
+   union Modification {
+@@ -515,6 +517,12 @@
+         draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
+ 
+   const Features& GetFeatures() const { return features_; }
++
++  /**
++   * Added for XRecomp360: sets the bindings of an analyzed shader without translating it, the same
++   * ones and in the same order as a translation. Does nothing when they are known.
++   */
++  static void SetUpBindings(SPIRVShader& shader);
+ 
+   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
+                                          Shader::HostVertexShaderType host_vertex_shader_type =
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -497,12 +497,13 @@
+     std::atomic<size_t> created_pipeline_count(0);
+     auto creation_worker = [this, &pipeline_creations, &next_creation_index,
+                             &created_pipeline_count]() {
++      const std::unique_ptr<SPIRVShaderTranslator> translator = CreateShaderTranslator();
+       while (true) {
+         size_t creation_index = next_creation_index.fetch_add(1);
+         if (creation_index >= pipeline_creations.size()) {
+           break;
+         }
+-        if (CreatePipeline(pipeline_creations[creation_index])) {
++        if (CreatePipeline(pipeline_creations[creation_index], *translator)) {
+           created_pipeline_count.fetch_add(1);
+         } else {
+           pipeline_creations[creation_index].pipeline->second.failure.MarkFailed();
+@@ -840,37 +841,61 @@
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
+              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
+-  const auto from = std::chrono::steady_clock::now();
+-  const bool is_new =
+-      !vertex_shader->IsTranslated() || (pixel_shader && !pixel_shader->IsTranslated());
+-  if (!vertex_shader->IsTranslated()) {
+-    vertex_shader->GetShader().AnalyzeUcode(
+-        ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+-    if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
+-      REXGPU_FAIL(false, "Failed to translate the vertex shader!");
++  const bool is_late = command_processor_.GetVulkanSettings().translate_with_pipelines.Get() &&
++                       !creation_threads_.empty();
++  for (VulkanShader::VulkanTranslation* translation : {vertex_shader, pixel_shader}) {
++    if (!translation) {
++      continue;
+     }
+-  }
+-  if (!vertex_shader->IsValid()) {
+-    return false;
+-  }
+-  if (pixel_shader != nullptr) {
+-    if (!pixel_shader->IsTranslated()) {
+-      pixel_shader->GetShader().AnalyzeUcode(
+-          ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+-      if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
+-        REXGPU_FAIL(false, "Failed to translate the pixel shader!");
++    if (!translation->IsTranslated()) {
++      auto& shader = static_cast<VulkanShader&>(translation->GetShader());
++      AnalyzeShaderUCode(shader);
++      if (!is_late || !shader.IsUcodeValid()) {
++        const auto from = std::chrono::steady_clock::now();
++        const bool translated = TranslateOnce(*shader_translator_, *translation);
++        gpu::vulkan::picture_counts.translated_us += gpu::vulkan::MicrosecondsSince(from);
++        if (!translated) {
++          REXGPU_FAIL(false, "Failed to translate the {} shader!",
++                      translation == vertex_shader ? "vertex" : "pixel");
++        }
++      } else {
++        IsTranslatedOrReady(*translation);
++        continue;
+       }
+     }
+-    if (!pixel_shader->IsValid()) {
++    if (!translation->IsValid()) {
+       return false;
+     }
+   }
+-  if (is_new) {
+-    gpu::vulkan::picture_counts.translated_us += gpu::vulkan::MicrosecondsSince(from);
++  return true;
++}
++
++bool VulkanPipelineCache::IsTranslatedOrReady(VulkanShader::VulkanTranslation& translation) {
++  if (translation.IsTranslated()) {
++    return translation.IsValid();
+   }
++  // The layout of the pipeline needs the bindings.
++  auto& shader = static_cast<VulkanShader&>(translation.GetShader());
++  if (!shader.IsUcodeAnalyzed() || !shader.IsUcodeValid()) {
++    return false;
++  }
++  SPIRVShaderTranslator::SetUpBindings(shader);
++  SetUpBindingLayoutUIDs(shader);
+   return true;
+ }
+ 
++bool VulkanPipelineCache::TranslateOnce(SPIRVShaderTranslator& translator,
++                                        VulkanShader::VulkanTranslation& translation) {
++  if (!translation.IsTranslated()) {
++    std::lock_guard<std::mutex> lock(
++        translation_locks_[std::hash<void*>{}(&translation) % translation_locks_.size()]);
++    if (!translation.IsTranslated()) {
++      TranslateAnalyzedShader(translator, translation);
++    }
++  }
++  return translation.IsValid();
++}
++
+ bool VulkanPipelineCache::ConfigurePipeline(
+     VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+@@ -1131,26 +1156,7 @@
+   }
+ }
+ 
+-bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
+-                                                  VulkanShader::VulkanTranslation& translation) {
+-  REX_PROFILE_SCOPE("Shader translation");
+-  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
+-  VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
+-
+-  if (!translator.TranslateAnalyzedShader(translation)) {
+-    translation.MarkTranslated();
+-    REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
+-                shader.GetUcodeDataHash());
+-  }
+-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+-      !dump_path.empty()) {
+-    translation.DumpTranslation(dump_path, "vulkan");
+-  }
+-  if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
+-    translation.MarkTranslated();
+-    return false;
+-  }
+-
++void VulkanPipelineCache::SetUpBindingLayoutUIDs(VulkanShader& shader) {
+   if (shader.EnterBindingLayoutUserUIDSetup()) {
+     size_t texture_binding_layout_uid = kLayoutUIDEmpty;
+     const std::vector<VulkanShader::TranslatedTextureBinding>& texture_bindings =
+@@ -1194,7 +1200,29 @@
+                   "UID is their count");
+     shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
+   }
++}
+ 
++bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
++                                                  VulkanShader::VulkanTranslation& translation) {
++  REX_PROFILE_SCOPE("Shader translation");
++  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
++  VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
++
++  if (!translator.TranslateAnalyzedShader(translation)) {
++    translation.MarkTranslated();
++    REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
++                shader.GetUcodeDataHash());
++  }
++  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
++      !dump_path.empty()) {
++    translation.DumpTranslation(dump_path, "vulkan");
++  }
++  if (translation.GetOrCreateShaderModule() == VK_NULL_HANDLE) {
++    translation.MarkTranslated();
++    return false;
++  }
++
++  SetUpBindingLayoutUIDs(shader);
+   translation.MarkTranslated();
+   return true;
+ }
+@@ -1681,7 +1709,8 @@
+   }
+   auto* vertex_shader = static_cast<VulkanShader::VulkanTranslation*>(
+       vertex_shader_it->second->GetTranslation(description.vertex_shader_modification));
+-  if (!vertex_shader || !vertex_shader->IsTranslated() || !vertex_shader->IsValid()) {
++  // CreatePipeline translates the ones that are not translated yet.
++  if (!vertex_shader || !IsTranslatedOrReady(*vertex_shader)) {
+     return fail("vertex_shader_translation_missing_or_invalid");
+   }
+   SPIRVShaderTranslator::Modification vertex_shader_modification(
+@@ -1698,7 +1727,7 @@
+     }
+     pixel_shader = static_cast<VulkanShader::VulkanTranslation*>(
+         pixel_shader_it->second->GetTranslation(description.pixel_shader_modification));
+-    if (!pixel_shader || !pixel_shader->IsTranslated() || !pixel_shader->IsValid()) {
++    if (!pixel_shader || !IsTranslatedOrReady(*pixel_shader)) {
+       return fail("pixel_shader_translation_missing_or_invalid");
+     }
+   }
+@@ -1784,7 +1813,8 @@
+   return true;
+ }
+ 
+-bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creation_arguments) {
++bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creation_arguments,
++                                         SPIRVShaderTranslator& translator) {
+   if (!creation_arguments.improves &&
+       creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire) !=
+           VK_NULL_HANDLE) {
+@@ -1820,8 +1850,7 @@
+   std::array<VkPipelineShaderStageCreateInfo, 5> shader_stages;
+   u32 shader_stage_count = 0;
+ 
+-  REX_ASSERT(creation_arguments.vertex_shader->IsTranslated());
+-  if (!creation_arguments.vertex_shader->IsValid()) {
++  if (!TranslateOnce(translator, *creation_arguments.vertex_shader)) {
+     return false;
+   }
+   if (tessellated) {
+@@ -1892,8 +1921,7 @@
+   shader_stage_fragment.pName = "main";
+   shader_stage_fragment.pSpecializationInfo = nullptr;
+   if (creation_arguments.pixel_shader) {
+-    REX_ASSERT(creation_arguments.pixel_shader->IsTranslated());
+-    if (!creation_arguments.pixel_shader->IsValid()) {
++    if (!TranslateOnce(translator, *creation_arguments.pixel_shader)) {
+       return false;
+     }
+     shader_stage_fragment.module = creation_arguments.pixel_shader->GetShaderModule();
+@@ -2458,7 +2486,7 @@
+   creation_arguments.quick = command_processor_.GetVulkanSettings().quick_pipelines.Get() &&
+                              !creation_threads_.empty();
+   const auto from = std::chrono::steady_clock::now();
+-  const bool created = CreatePipeline(creation_arguments);
++  const bool created = CreatePipeline(creation_arguments, *shader_translator_);
+   const u32 us = gpu::vulkan::MicrosecondsSince(from);
+   gpu::vulkan::picture_counts.ShaderMade(us);
+   gpu::vulkan::picture_counts.waited_for_shaders_us += us;
+@@ -2483,6 +2511,7 @@
+   }
+ #endif
+   // Most threads stay free for pipelines that draws wait for.
++  const std::unique_ptr<SPIRVShaderTranslator> translator = CreateShaderTranslator();
+   const size_t most_improving_threads = std::max<size_t>(creation_thread_count_ / 4, 1);
+   while (true) {
+     PipelineCreationArguments creation_arguments;
+@@ -2527,7 +2556,7 @@
+ 
+     if (creation_arguments.improves) {
+       // The quick pipeline stays when this fails.
+-      CreatePipeline(creation_arguments);
++      CreatePipeline(creation_arguments, *translator);
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       --improving_threads_;
+       --creation_threads_busy_;
+@@ -2535,7 +2564,7 @@
+     }
+ 
+     const auto creation_from = std::chrono::steady_clock::now();
+-    const bool created = CreatePipeline(creation_arguments);
++    const bool created = CreatePipeline(creation_arguments, *translator);
+     gpu::vulkan::picture_counts.ShaderMade(gpu::vulkan::MicrosecondsSince(creation_from));
+     if (!created) {
+       // Before the pending flag is cleared, so the next draw sees the failure.
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -103,6 +103,10 @@
+       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
+       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const;
+ 
++  /**
++   * Sets up the bindings of the shaders. Also translates them unless they can be translated
++   * together with the creation of their pipeline.
++   */
+   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
+                         VulkanShader::VulkanTranslation* pixel_shader);
+   /**
+@@ -288,8 +292,8 @@
+     bool improves = false;
+     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
+-    const VulkanShader::VulkanTranslation* vertex_shader = nullptr;
+-    const VulkanShader::VulkanTranslation* pixel_shader = nullptr;
++    VulkanShader::VulkanTranslation* vertex_shader = nullptr;
++    VulkanShader::VulkanTranslation* pixel_shader = nullptr;
+     VkShaderModule tessellation_vertex_shader = VK_NULL_HANDLE;
+     VkShaderModule tessellation_control_shader = VK_NULL_HANDLE;
+     u32 tessellation_patch_control_points = 0;
+@@ -324,6 +328,15 @@
+   /** Creates a translator for this device and render target path. */
+   std::unique_ptr<SPIRVShaderTranslator> CreateShaderTranslator() const;
+ 
++  /** Translates a shader once, also when several threads ask for it. False when it is invalid. */
++  bool TranslateOnce(SPIRVShaderTranslator& translator,
++                     VulkanShader::VulkanTranslation& translation);
++
++  /** Sets up the bindings of a shader that is not translated yet. False when it is invalid. */
++  bool IsTranslatedOrReady(VulkanShader::VulkanTranslation& translation);
++
++  void SetUpBindingLayoutUIDs(VulkanShader& shader);
++
+   // Can be called from multiple threads.
+   bool TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
+                                VulkanShader::VulkanTranslation& translation);
+@@ -363,7 +376,8 @@
+    *
+    * @return True on success.
+    */
+-  bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
++  bool CreatePipeline(const PipelineCreationArguments& creation_arguments,
++                      SPIRVShaderTranslator& translator);
+   /**
+    * What a vertex half or a pixel half of a pipeline is made from. Compared as bytes, so everything
+    * that a half does not use stays 0.
+@@ -428,6 +442,8 @@
+ 
+   string::StringBuffer ucode_disasm_buffer_;
+   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
++  // Chosen by the address of the translation.
++  std::array<std::mutex, 64> translation_locks_;
+ 
+   struct LayoutUID {
+     size_t uid;
+--- a/thirdparty/glslang/SPIRV/SpvBuilder.h
++++ b/thirdparty/glslang/SPIRV/SpvBuilder.h
+@@ -1351,7 +1351,8 @@
+     std::vector<std::unique_ptr<Instruction> > entryPoints;
+     std::vector<std::unique_ptr<Instruction> > executionModes;
+     std::vector<std::unique_ptr<Instruction> > names;
+-    std::set<std::unique_ptr<Instruction>, DecorationInstructionLessThan> decorations;
++    std::set<std::unique_ptr<Instruction>, DecorationInstructionLessThan,
++             KeptAllocator<std::unique_ptr<Instruction>>> decorations;
+     std::vector<std::unique_ptr<Instruction> > constantsTypesGlobals;
+     std::vector<std::unique_ptr<Instruction> > externals;
+     std::vector<std::unique_ptr<Function> > functions;
+--- a/thirdparty/glslang/SPIRV/spvIR.h
++++ b/thirdparty/glslang/SPIRV/spvIR.h
+@@ -54,6 +54,7 @@
+ #include <functional>
+ #include <iostream>
+ #include <memory>
++#include <new>
+ #include <vector>
+ #include <set>
+ #include <optional>
+@@ -96,32 +97,154 @@
+ // SPIR-V IR instruction.
+ //
+ 
+-class Instruction {
++// Added for XRecomp360: keeps the memory of freed objects for the next ones of the same thread.
++// A shader has thousands of them, and each took several calls of malloc and free.
++template <typename Type>
++class KeptMemory {
+ public:
++    static void* take() {
++        List& list = get();
++        if (!list.first)
++            return ::operator new(sizeof(Type));
++        Free* place = list.first;
++        list.first = place->next;
++        --list.count;
++        return place;
++    }
++    static void give(void* place) {
++        List& list = get();
++        if (list.closed || list.count >= mostKept) {
++            ::operator delete(place);
++            return;
++        }
++        if (!list.first)
++            closeAtThreadEnd();
++        list.first = new (place) Free{list.first};
++        ++list.count;
++    }
++
++private:
++    struct Free { Free* next; };
++    static_assert(sizeof(Type) >= sizeof(Free));
++    static constexpr unsigned mostKept = 32768;
++
++    // Without a destructor, so that it can still be used while the thread ends.
++    struct List {
++        Free* first;
++        unsigned count;
++        bool closed;
++    };
++    static List& get() {
++        static thread_local List list = {};
++        return list;
++    }
++    static void closeAtThreadEnd() {
++        struct Closer {
++            bool used = true;
++            ~Closer() {
++                List& list = get();
++                list.closed = true;
++                while (list.first) {
++                    Free* next = list.first->next;
++                    ::operator delete(list.first);
++                    list.first = next;
++                }
++            }
++        };
++        static thread_local Closer closer;
++        (void)closer.used;
++    }
++};
++
++// Added for XRecomp360: for containers whose elements have memory of their own.
++template <typename Type>
++struct KeptAllocator {
++    using value_type = Type;
++    KeptAllocator() = default;
++    template <typename Other>
++    KeptAllocator(const KeptAllocator<Other>&) {}
++    Type* allocate(size_t count) {
++        return static_cast<Type*>(count == 1 ? KeptMemory<Type>::take()
++                                             : ::operator new(count * sizeof(Type)));
++    }
++    void deallocate(Type* place, size_t count) {
++        if (count == 1)
++            KeptMemory<Type>::give(place);
++        else
++            ::operator delete(place);
++    }
++    template <typename Other>
++    bool operator==(const KeptAllocator<Other>&) const { return true; }
++};
++
++// Added for XRecomp360: the operands of an instruction, without memory of their own for up to 6.
++class Operands {
++public:
++    size_t size() const { return count; }
++    void reserve(size_t wanted) {
++        if (wanted > inPlace && many.empty())
++            many.reserve(wanted);
++    }
++    void push_back(unsigned word, bool isId) {
++        if (count < inPlace) {
++            few[count] = word;
++        } else {
++            if (count == inPlace)
++                many.assign(few, few + inPlace);
++            many.push_back(word);
++        }
++        if (count < 64)
++            ids |= (unsigned long long)isId << count;
++        else
++            moreIds.push_back(isId);
++        ++count;
++    }
++    void clear() {
++        count = 0;
++        ids = 0;
++        many.clear();
++        moreIds.clear();
++    }
++    unsigned* data() { return count <= inPlace ? few : many.data(); }
++    const unsigned* data() const { return count <= inPlace ? few : many.data(); }
++    unsigned& operator[](size_t i) { return data()[i]; }
++    const unsigned& operator[](size_t i) const { return data()[i]; }
++    bool isId(size_t i) const { return i < 64 ? (ids >> i) & 1 : moreIds[i - 64]; }
++
++private:
++    static constexpr unsigned inPlace = 6;
++    unsigned count = 0;
++    unsigned few[inPlace];
++    unsigned long long ids = 0;
++    std::vector<unsigned> many;
++    std::vector<bool> moreIds;
++};
++
++class Instruction final {
++public:
++    static void* operator new(size_t) { return KeptMemory<Instruction>::take(); }
++    static void operator delete(void* place) { KeptMemory<Instruction>::give(place); }
++
+     Instruction(Id resultId, Id typeId, Op opCode) : resultId(resultId), typeId(typeId), opCode(opCode), block(nullptr) { }
+     explicit Instruction(Op opCode) : resultId(NoResult), typeId(NoType), opCode(opCode), block(nullptr) { }
+-    virtual ~Instruction() {}
+     void reserveOperands(size_t count) {
+         operands.reserve(count);
+-        idOperand.reserve(count);
+     }
+     void addIdOperand(Id id) {
+         // ids can't be 0
+         assert(id);
+-        operands.push_back(id);
+-        idOperand.push_back(true);
++        operands.push_back(id, true);
+     }
+     // This method is potentially dangerous as it can break assumptions
+     // about SSA and lack of forward references.
+     void setIdOperand(unsigned idx, Id id) {
+         assert(id);
+-        assert(idOperand[idx]);
++        assert(operands.isId(idx));
+         operands[idx] = id;
+     }
+ 
+     void addImmediateOperand(unsigned int immediate) {
+-        operands.push_back(immediate);
+-        idOperand.push_back(false);
++        operands.push_back(immediate, false);
+     }
+ 
+     void addImmediateOperand(spv::StorageClass immediate) {
+@@ -185,13 +308,12 @@
+     }
+ 
+     void setImmediateOperand(unsigned idx, unsigned int immediate) {
+-        assert(!idOperand[idx]);
++        assert(!operands.isId(idx));
+         operands[idx] = immediate;
+     }
+ 
+     void clearOperands() {
+         operands.clear();
+-        idOperand.clear();
+     }
+ 
+     void addStringOperand(const char* str)
+@@ -216,24 +338,23 @@
+             addImmediateOperand(word);
+         }
+     }
+-    bool isIdOperand(int op) const { return idOperand[op]; }
++    bool isIdOperand(int op) const { return operands.isId(op); }
+     void setBlock(Block* b) { block = b; }
+     Block* getBlock() const { return block; }
+     Op getOpCode() const { return opCode; }
+     int getNumOperands() const
+     {
+-        assert(operands.size() == idOperand.size());
+         return (int)operands.size();
+     }
+     Id getResultId() const { return resultId; }
+     Id getTypeId() const { return typeId; }
+     void setTypeId(Id tId) { typeId = tId; }
+     Id getIdOperand(int op) const {
+-        assert(idOperand[op]);
++        assert(operands.isId(op));
+         return operands[op];
+     }
+     unsigned int getImmediateOperand(int op) const {
+-        assert(!idOperand[op]);
++        assert(!operands.isId(op));
+         return operands[op];
+     }
+ 
+@@ -248,16 +369,19 @@
+             ++wordCount;
+         wordCount += (unsigned int)operands.size();
+ 
++        const size_t at = out.size();
++        out.resize(at + wordCount);
++        unsigned int* word = out.data() + at;
++
+         // Write out the beginning of the instruction
+-        out.push_back(((wordCount) << WordCountShift) | (unsigned)opCode);
++        *word++ = ((wordCount) << WordCountShift) | (unsigned)opCode;
+         if (typeId)
+-            out.push_back(typeId);
++            *word++ = typeId;
+         if (resultId)
+-            out.push_back(resultId);
++            *word++ = resultId;
+ 
+         // Write out the operands
+-        for (int op = 0; op < (int)operands.size(); ++op)
+-            out.push_back(operands[op]);
++        std::copy_n(operands.data(), operands.size(), word);
+     }
+ 
+     const char *getNameString() const {
+@@ -274,8 +398,7 @@
+     Id resultId;
+     Id typeId;
+     Op opCode;
+-    std::vector<Id> operands;     // operands, both <id> and immediates (both are unsigned int)
+-    std::vector<bool> idOperand;  // true for operands that are <id>, false for immediates
++    Operands operands;     // operands, both <id> and immediates (both are unsigned int)
+     Block* block;
+ };
+ 
