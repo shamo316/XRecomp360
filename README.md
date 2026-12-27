@@ -82,15 +82,6 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 
 An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, and what the game did. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
 
-## From a game to a Mac program
-
-1. Create a project and choose the game: a folder, a package or a disc image.
-2. Open **Recompiler** and choose **Set Up** to see the ReXGlue version. The app carries it and unpacks it by itself. You can also use a copy you already have.
-3. Choose **Create**, then **Generate**, then **Build**. The output, problems and history are at the bottom of the page.
-4. Open **Game Analyzer** and **Compatibility** to see the functions and what is missing.
-
-Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompiler page downloads the first two when they are missing. The compiler comes with Xcode 26 or newer. A PS5 package needs none of these.
-
 ## What works
 
 - **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. **Free Up Space** removes unpacked games that a finished `.pkg` holds. Each project keeps its own data.
