@@ -32,4 +32,6 @@ On 2026-12-24 on macOS 27.3, with two made-up versions, a test key and a server 
 - A changed disk image, a changed list, a list signed with another key and a missing list were refused, and 0.3.0 stayed.
 - With an open file panel, the restart waited until it was closed.
 
-Not tested: a second Mac, a copy that came from the internet, a download from GitHub, and a full disk.
+On 2026-12-27 an installed app found version 0.5.5 on GitHub and updated itself to it.
+
+Not checked on their own: a second Mac, a copy that a browser downloaded, and a full disk.
