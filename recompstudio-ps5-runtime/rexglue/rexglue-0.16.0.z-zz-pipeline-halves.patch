@@ -1,0 +1,472 @@
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -37,6 +37,8 @@
+   std::atomic<u32> longest_shader_us = 0;
+   std::atomic<u32> all_shaders_us = 0;
+   std::atomic<u32> shaders_improved = 0; /**< Optimized pipelines that replaced quickly made ones. */
++  std::atomic<u32> halves_made = 0; /**< Vertex or pixel halves of pipelines. */
++  std::atomic<u32> halves_known = 0; /**< Halves that another pipeline had already needed. */
+   std::atomic<u32> waits_for_results = 0; /**< The thread waited, because the title reads what a shader wrote. */
+   std::atomic<u32> waited_for_results_us = 0;
+   std::atomic<u32> waited_for_title_us = 0; /**< Waits in the title's commands, mostly for a blank. */
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -163,7 +163,8 @@
+                             .instance_properties2 = get_physical_device_properties2_supported,
+                             .with_gpu_emulation = with_gpu_emulation,
+                             .with_swapchain = with_swapchain,
+-                            .with_calibrated_timestamps = rex::platform::Profiler::IsEnabled()},
++                            .with_calibrated_timestamps = rex::platform::Profiler::IsEnabled(),
++                            .with_pipeline_halves = settings.pipeline_halves.Get()},
+                            supported_extensions);
+   device->extensions_ = request.extensions;
+   const DeviceCreationExtensions& creation = request.creation;
+@@ -243,6 +244,12 @@
+   auto properties_ext_provoking_vertex =
+       objects::BuildStructure<VkPhysicalDeviceProvokingVertexPropertiesEXT>(
+           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
++  VulkanFeatures<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT>
++      features_ext_graphics_pipeline_library;
++  auto properties_ext_graphics_pipeline_library =
++      objects::BuildStructure<VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>(
++          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT);
+   VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
+       features_ext_device_fault;
+@@ -301,6 +308,12 @@
+       properties_ext_provoking_vertex.pNext = properties_2.pNext;
+       properties_2.pNext = &properties_ext_provoking_vertex;
+     }
++    if (device->extensions_.ext_KHR_pipeline_library &&
++        device->extensions_.ext_EXT_graphics_pipeline_library) {
++      features_ext_graphics_pipeline_library.Link(supported_features_2, device_create_info);
++      properties_ext_graphics_pipeline_library.pNext = properties_2.pNext;
++      properties_2.pNext = &properties_ext_graphics_pipeline_library;
++    }
+     if (device->extensions_.ext_EXT_device_fault) {
+       features_ext_device_fault.Link(supported_features_2, device_create_info);
+     }
+@@ -678,6 +691,15 @@
+     if (with_gpu_emulation) {
+       REX_VK_FEATURE_2(features_ext_provoking_vertex, provokingVertexLast)
+       REX_VK_PROPERTY_2(properties_ext_provoking_vertex, provokingVertexModePerPipeline)
++    }
++  }
++
++  if (device->extensions_.ext_KHR_pipeline_library &&
++      device->extensions_.ext_EXT_graphics_pipeline_library) {
++    if (with_gpu_emulation) {
++      REX_VK_FEATURE_2(features_ext_graphics_pipeline_library, graphicsPipelineLibrary)
++      REX_VK_PROPERTY_2(properties_ext_graphics_pipeline_library,
++                        graphicsPipelineLibraryFastLinking)
+     }
+   }
+ 
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -216,6 +216,11 @@
+       return provokingVertexLast && provokingVertexModePerPipeline;
+     }
+ 
++    // VK_EXT_graphics_pipeline_library (#321)
++
++    bool graphicsPipelineLibrary = false;
++    bool graphicsPipelineLibraryFastLinking = false;
++
+     // VK_EXT_device_fault (#342)
+ 
+     bool deviceFault = false;
+@@ -255,6 +260,9 @@
+     bool ext_EXT_depth_bias_control = false;
+     // Optional features need their own flags.
+     bool ext_EXT_provoking_vertex = false;
++    bool ext_KHR_pipeline_library = false;
++    // Usable when Properties::graphicsPipelineLibrary is set.
++    bool ext_EXT_graphics_pipeline_library = false;
+     // Usable when Properties::deviceFault is set.
+     bool ext_EXT_device_fault = false;
+     bool calibrated_timestamps = false;
+--- a/src/gpu/xenos/host/vulkan/vulkan_device_request.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device_request.h
+@@ -53,6 +53,8 @@
+   bool with_swapchain = false;
+   /** Whether a profiler relates GPU timestamps to CPU time. */
+   bool with_calibrated_timestamps = false;
++  /** Whether halves of pipelines are created on their own and joined later. */
++  bool with_pipeline_halves = false;
+ };
+ 
+ /** Extensions only needed while creating the device, true when enabled or core. */
+@@ -167,6 +169,10 @@
+       REX_VK_STRUCT_EXTENSION(EXT_robustness2)
+       // Exact depth bias in constant units on floating point depth buffers.
+       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
++      if (input.with_pipeline_halves) {
++        REX_VK_STRUCT_EXTENSION(KHR_pipeline_library)
++        REX_VK_STRUCT_EXTENSION(EXT_graphics_pipeline_library)
++      }
+       // Flat shading from the last vertex of a primitive.
+       REX_VK_STRUCT_EXTENSION(EXT_provoking_vertex)
+     }
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -41,6 +41,14 @@
+   REX_SETTING(bool, quick_pipelines, false,
+               "Create the pipelines that a draw waits for without the driver's optimizations, and "
+               "replace them with optimized ones created in the background");
++  REX_SETTING(bool, pipeline_halves, false,
++              "Create the vertex half and the pixel half of a quick pipeline at the same time, and "
++              "keep them for other pipelines with the same shader",
++              kInitOnly);
++  REX_SETTING(bool, pipeline_threads_behind, false,
++              "Let the threads that create pipelines run behind the threads of the title, on systems "
++              "where a thread keeps its core until it waits",
++              kInitOnly);
+   REX_SETTING(bool, recording_thread, false,
+               "Write the commands for the driver on a thread of their own, while the next draws are "
+               "prepared", kRequiresRestart);
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -56,6 +56,11 @@
+ #include "gpu/xenos/vulkan/tessellation_glsl.h"
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/packet.h>
++#if REX_PLATFORM_PS5
++#include <pthread.h>
++extern "C" int scePthreadGetprio(pthread_t thread, int* priority);
++extern "C" int scePthreadSetprio(pthread_t thread, int priority);
++#endif
+ #include <rex/xenos/state.h>
+ #include <rex/hash.h>
+ #include <rex/math.h>
+@@ -620,6 +625,13 @@
+   }
+   replaced_pipelines_.clear();
+ 
++  for (const auto& [key, half] : pipeline_halves_) {
++    if (half.library != VK_NULL_HANDLE) {
++      dfn.vkDestroyPipeline(device, half.library, nullptr);
++    }
++  }
++  pipeline_halves_.clear();
++
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+                                              depth_only_fragment_shader_);
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
+@@ -2234,9 +2246,15 @@
+ 
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+-  VkPipeline pipeline;
+-  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+-                                                         &pipeline_create_info, nullptr, &pipeline);
++  VkPipeline pipeline = VK_NULL_HANDLE;
++  VkResult create_result = VK_SUCCESS;
++  if (CanJoinHalves(creation_arguments, pipeline_create_info)) {
++    pipeline = CreatePipelineFromHalves(pipeline_create_info);
++  }
++  if (pipeline == VK_NULL_HANDLE) {
++    create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_create_info,
++                                                  nullptr, &pipeline);
++  }
+   if (create_result != VK_SUCCESS) {
+     u64 ps_hash = creation_arguments.pixel_shader
+                       ? creation_arguments.pixel_shader->GetShader().GetUcodeDataHash()
+@@ -2268,6 +2286,164 @@
+   return true;
+ }
+ 
++bool VulkanPipelineCache::CanJoinHalves(const PipelineCreationArguments& creation_arguments,
++                                        const VkGraphicsPipelineCreateInfo& create_info) const {
++  // Optimized pipelines are created whole, so the driver sees both shaders. With a geometry shader
++  // or tessellation the driver needs as long to join the halves as to create the pipeline.
++  return creation_arguments.quick &&
++         command_processor_.GetVulkanSettings().pipeline_halves.Get() &&
++         command_processor_.GetVulkanDevice()->GetProperties().graphicsPipelineLibrary &&
++         create_info.renderPass == VK_NULL_HANDLE && create_info.stageCount == 2 &&
++         create_info.pStages[0].stage == VK_SHADER_STAGE_VERTEX_BIT &&
++         create_info.pStages[1].stage == VK_SHADER_STAGE_FRAGMENT_BIT;
++}
++
++VkPipeline VulkanPipelineCache::GetPipelineHalf(const PipelineHalfKey& key,
++                                                const VkGraphicsPipelineCreateInfo& create_info) {
++  PipelineHalf* half;
++  {
++    std::unique_lock<std::mutex> lock(pipeline_halves_lock_);
++    half = &pipeline_halves_.try_emplace(key).first->second;
++    if (half->state != PipelineHalf::State::kNew) {
++      ++gpu::vulkan::picture_counts.halves_known;
++      pipeline_half_done_cond_.wait(
++          lock, [half] { return half->state == PipelineHalf::State::kFinished; });
++      return half->library;
++    }
++    half->state = PipelineHalf::State::kInCreation;
++  }
++  VkGraphicsPipelineLibraryCreateInfoEXT library_info = {};
++  library_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT;
++  library_info.pNext = const_cast<void*>(create_info.pNext);
++  library_info.flags = key.is_pixel
++                           ? VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT
++                           : VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
++                                 VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
++  VkGraphicsPipelineCreateInfo half_info = create_info;
++  half_info.pNext = &library_info;
++  half_info.flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
++  half_info.stageCount = 1;
++  half_info.pStages = create_info.pStages + key.is_pixel;
++  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  VkPipeline library = VK_NULL_HANDLE;
++  if (vulkan_device->GetFunctions().vkCreateGraphicsPipelines(vulkan_device->GetDevice(),
++                                                              VK_NULL_HANDLE, 1, &half_info,
++                                                              nullptr, &library) != VK_SUCCESS) {
++    library = VK_NULL_HANDLE;
++  }
++  ++gpu::vulkan::picture_counts.halves_made;
++  {
++    std::lock_guard<std::mutex> lock(pipeline_halves_lock_);
++    half->library = library;
++    half->state = PipelineHalf::State::kFinished;
++  }
++  pipeline_half_done_cond_.notify_all();
++  return library;
++}
++
++VkPipeline VulkanPipelineCache::CreatePipelineFromHalves(
++    const VkGraphicsPipelineCreateInfo& create_info) {
++  PipelineHalfKey vertex_key;
++  vertex_key.layout = create_info.layout;
++  vertex_key.module = create_info.pStages[0].module;
++  vertex_key.quick = create_info.flags;
++  vertex_key.topology = create_info.pInputAssemblyState->topology;
++  vertex_key.primitive_restart = create_info.pInputAssemblyState->primitiveRestartEnable;
++  const VkPipelineRasterizationStateCreateInfo& rasterization = *create_info.pRasterizationState;
++  vertex_key.rasterizer_discard = rasterization.rasterizerDiscardEnable;
++  vertex_key.depth_clamp = rasterization.depthClampEnable;
++  vertex_key.polygon_mode = rasterization.polygonMode;
++  vertex_key.cull_mode = rasterization.cullMode;
++  vertex_key.front_face = rasterization.frontFace;
++  vertex_key.depth_bias = rasterization.depthBiasEnable;
++  // The only structure that is ever chained.
++  vertex_key.provoking_vertex_last = rasterization.pNext != nullptr;
++
++  PipelineHalfKey pixel_key;
++  pixel_key.layout = create_info.layout;
++  pixel_key.module = create_info.pStages[1].module;
++  pixel_key.is_pixel = 1;
++  pixel_key.quick = create_info.flags;
++  const VkPipelineMultisampleStateCreateInfo& multisample = *create_info.pMultisampleState;
++  pixel_key.samples = multisample.rasterizationSamples;
++  pixel_key.sample_mask = multisample.pSampleMask ? *multisample.pSampleMask : UINT32_MAX;
++  pixel_key.sample_shading = multisample.sampleShadingEnable;
++  const VkPipelineDepthStencilStateCreateInfo& depth_stencil = *create_info.pDepthStencilState;
++  pixel_key.depth_test = depth_stencil.depthTestEnable;
++  pixel_key.depth_write = depth_stencil.depthWriteEnable;
++  pixel_key.depth_compare = depth_stencil.depthCompareOp;
++  pixel_key.stencil_test = depth_stencil.stencilTestEnable;
++  pixel_key.front = depth_stencil.front;
++  pixel_key.back = depth_stencil.back;
++
++  bool pixel_half_is_new;
++  {
++    std::lock_guard<std::mutex> lock(pipeline_halves_lock_);
++    pixel_half_is_new = !pipeline_halves_.contains(pixel_key);
++  }
++  PipelineHalfRequest request{&pixel_key, &create_info};
++  if (pixel_half_is_new) {
++    {
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      half_requests_.push_back(&request);
++    }
++    creation_request_cond_.notify_one();
++  }
++  std::array<VkPipeline, 3> parts = {};
++  parts[0] = GetPipelineHalf(vertex_key, create_info);
++  bool pixel_half_is_left = true;
++  if (pixel_half_is_new) {
++    std::unique_lock<std::mutex> lock(creation_request_lock_);
++    // Still there when every creation thread is busy.
++    pixel_half_is_left = std::erase(half_requests_, &request) != 0;
++    if (!pixel_half_is_left) {
++      half_request_done_cond_.wait(lock, [&request] { return request.finished; });
++      parts[1] = request.library;
++    }
++  }
++  if (pixel_half_is_left) {
++    parts[1] = GetPipelineHalf(pixel_key, create_info);
++  }
++  if (parts[0] == VK_NULL_HANDLE || parts[1] == VK_NULL_HANDLE) {
++    return VK_NULL_HANDLE;
++  }
++
++  // Blending and the formats, for which the driver needs almost no time.
++  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  VkGraphicsPipelineLibraryCreateInfoEXT library_info = {};
++  library_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT;
++  library_info.pNext = const_cast<void*>(create_info.pNext);
++  library_info.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
++  VkGraphicsPipelineCreateInfo output_info = create_info;
++  output_info.pNext = &library_info;
++  output_info.flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
++  output_info.stageCount = 0;
++  output_info.pStages = nullptr;
++  if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &output_info, nullptr, &parts[2]) !=
++      VK_SUCCESS) {
++    return VK_NULL_HANDLE;
++  }
++  VkPipelineLibraryCreateInfoKHR parts_info = {};
++  parts_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR;
++  parts_info.libraryCount = static_cast<u32>(parts.size());
++  parts_info.pLibraries = parts.data();
++  VkGraphicsPipelineCreateInfo joined_info = {};
++  joined_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
++  joined_info.pNext = &parts_info;
++  joined_info.flags = create_info.flags;
++  joined_info.layout = create_info.layout;
++  joined_info.basePipelineIndex = -1;
++  VkPipeline pipeline = VK_NULL_HANDLE;
++  if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &joined_info, nullptr, &pipeline) !=
++      VK_SUCCESS) {
++    pipeline = VK_NULL_HANDLE;
++  }
++  dfn.vkDestroyPipeline(device, parts[2], nullptr);
++  return pipeline;
++}
++
+ bool VulkanPipelineCache::CreatePipelineNow(PipelineCreationArguments& creation_arguments) {
+   creation_arguments.quick = command_processor_.GetVulkanSettings().quick_pipelines.Get() &&
+                              !creation_threads_.empty();
+@@ -2287,12 +2463,33 @@
+ }
+ 
+ void VulkanPipelineCache::CreationThread(size_t thread_index) {
++#if REX_PLATFORM_PS5
++  if (command_processor_.GetVulkanSettings().pipeline_threads_behind.Get()) {
++    // The console counts from 256, the first in line, to 767. Threads start at 700.
++    int priority = 0;
++    if (scePthreadGetprio(pthread_self(), &priority) == 0 && priority >= 256 && priority <= 757) {
++      scePthreadSetprio(pthread_self(), priority + 10);
++    }
++  }
++#endif
+   // Most threads stay free for pipelines that draws wait for.
+   const size_t most_improving_threads = std::max<size_t>(creation_thread_count_ / 4, 1);
+   while (true) {
+     PipelineCreationArguments creation_arguments;
+     {
+       std::unique_lock<std::mutex> lock(creation_request_lock_);
++      if (!half_requests_.empty()) {
++        // First, because a thread that is almost done waits for it.
++        PipelineHalfRequest& request = *half_requests_.front();
++        half_requests_.pop_front();
++        lock.unlock();
++        const VkPipeline library = GetPipelineHalf(*request.key, *request.create_info);
++        lock.lock();
++        request.library = library;
++        request.finished = true;
++        half_request_done_cond_.notify_all();
++        continue;
++      }
+       if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
+         if (creation_completion_set_event_ && creation_threads_busy_ == 0) {
+           creation_completion_set_event_ = false;
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -364,6 +364,56 @@
+    * @return True on success.
+    */
+   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
++  /**
++   * What a vertex half or a pixel half of a pipeline is made from. Compared as bytes, so everything
++   * that a half does not use stays 0.
++   */
++  struct PipelineHalfKey {
++    VkPipelineLayout layout;
++    VkShaderModule module;
++    u32 is_pixel;
++    u32 quick;
++    // Vertex half.
++    u32 topology, primitive_restart;
++    u32 rasterizer_discard, depth_clamp, polygon_mode, cull_mode, front_face, depth_bias;
++    u32 provoking_vertex_last;
++    // Pixel half.
++    u32 samples, sample_mask, sample_shading;
++    u32 depth_test, depth_write, depth_compare, stencil_test;
++    VkStencilOpState front, back;
++
++    PipelineHalfKey() { std::memset(this, 0, sizeof(*this)); }
++    bool operator==(const PipelineHalfKey& key) const {
++      return std::memcmp(this, &key, sizeof(*this)) == 0;
++    }
++    struct Hasher {
++      size_t operator()(const PipelineHalfKey& key) const {
++        return static_cast<size_t>(XXH3_64bits(&key, sizeof(key)));
++      }
++    };
++  };
++  static_assert(std::has_unique_object_representations_v<PipelineHalfKey>);
++  struct PipelineHalf {
++    enum class State { kNew, kInCreation, kFinished };
++    State state = State::kNew;
++    /** VK_NULL_HANDLE when creation failed. */
++    VkPipeline library = VK_NULL_HANDLE;
++  };
++  /** The pixel half of a pipeline whose vertex half is being created on another thread. */
++  struct PipelineHalfRequest {
++    const PipelineHalfKey* key;
++    const VkGraphicsPipelineCreateInfo* create_info;
++    VkPipeline library = VK_NULL_HANDLE;
++    bool finished = false;
++  };
++  /** Whether the pipeline can be joined from halves in less time than it takes to create it. */
++  bool CanJoinHalves(const PipelineCreationArguments& creation_arguments,
++                     const VkGraphicsPipelineCreateInfo& create_info) const;
++  /** Joins the pipeline from its two halves, VK_NULL_HANDLE when that is not possible. */
++  VkPipeline CreatePipelineFromHalves(const VkGraphicsPipelineCreateInfo& create_info);
++  /** Returns the half, which is created when no pipeline needed it before. */
++  VkPipeline GetPipelineHalf(const PipelineHalfKey& key,
++                             const VkGraphicsPipelineCreateInfo& create_info);
+   /** Creates a pipeline that the command processor thread needs at once, on that thread. */
+   bool CreatePipelineNow(PipelineCreationArguments& creation_arguments);
+   void CreationThread(size_t thread_index);
+@@ -422,6 +472,13 @@
+   std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
+                       PipelineCreationArgumentsPriorityComparator>
+       creation_queue_;
++  /** Pixel halves that a creation thread can take over. The requests live in the waiting threads. */
++  std::deque<PipelineHalfRequest*> half_requests_;
++  std::condition_variable half_request_done_cond_;
++  /** Kept until shutdown. Elements stay in place when others are added. */
++  std::unordered_map<PipelineHalfKey, PipelineHalf, PipelineHalfKey::Hasher> pipeline_halves_;
++  std::mutex pipeline_halves_lock_;
++  std::condition_variable pipeline_half_done_cond_;
+   /** Quick pipelines to create again with optimizations, when no draw waits for a creation thread. */
+   std::deque<PipelineCreationArguments> improvement_queue_;
+   size_t improving_threads_ = 0;
+--- a/tests/unit/gpu/vulkan_device_request_test.cpp
++++ b/tests/unit/gpu/vulkan_device_request_test.cpp
+@@ -368,4 +368,20 @@
+   const DeviceRequest on = Resolve(input, available);
+   CHECK(CountEnabled(on, kCalibratedTimestamps) == 1);
+   CHECK(on.extensions.calibrated_timestamps);
+-}
+\ No newline at end of file
++}
++
++REX_TEST_CASE("Vulkan pipeline libraries are requested only for pipeline halves", "[gpu]") {
++  std::vector<std::string> available = AllAvailable();
++  available.emplace_back("VK_KHR_pipeline_library");
++  available.emplace_back("VK_EXT_graphics_pipeline_library");
++  DeviceRequestInput input = MakeInput(kApi13);
++  const DeviceRequest off = Resolve(input, available);
++  CHECK(CountEnabled(off, "VK_EXT_graphics_pipeline_library") == 0);
++  CHECK_FALSE(off.extensions.ext_EXT_graphics_pipeline_library);
++
++  input.with_pipeline_halves = true;
++  const DeviceRequest on = Resolve(input, available);
++  CHECK(CountEnabled(on, "VK_KHR_pipeline_library") == 1);
++  CHECK(CountEnabled(on, "VK_EXT_graphics_pipeline_library") == 1);
++  CHECK(on.extensions.ext_EXT_graphics_pipeline_library);
++}

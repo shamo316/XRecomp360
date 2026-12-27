@@ -74,8 +74,8 @@ void SayPictures() {
       counts.waited_for_results_us.exchange(0) / 1e6, counts.recorded_us.exchange(0) / 1e6);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
   const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
-  Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later", made, longest_us / 1e3, made_us / 1e3, waited_us / 1e3,
-      counts.shaders_improved.exchange(0));
+  Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later, %u halves made, %u known", made, longest_us / 1e3, made_us / 1e3,
+      waited_us / 1e3, counts.shaders_improved.exchange(0), counts.halves_made.exchange(0), counts.halves_known.exchange(0));
   Say("Waits: %.1f s for the pace or a value of the game, %u late pictures went on at once, %.1f s for what is visible", counts.waited_for_title_us.exchange(0) / 1e6,
       counts.blanks_early.exchange(0), counts.waited_for_queries_us.exchange(0) / 1e6);
   unsigned stayed[5];
@@ -91,6 +91,10 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
                                     "--gpu.vulkan.recording_thread=true",  // the driver's part of a draw on another core
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
+                                    "--gpu.vulkan.pipeline_halves=true",  // vertex and pixel shader at the same time, and each only once
+                                    // Rectangles, points and quads without geometry shaders, for which the driver needs extra steps on the graphics processor.
+                                    "--gpu.vulkan.force_expand_rectangle_lists_in_vs=true", "--gpu.vulkan.force_expand_point_sprites_in_vs=true",
+                                    "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
   if (!file) return words;
