@@ -9,6 +9,8 @@ public struct ProjectDraft: Sendable, Equatable {
     public var folder: URL
     public var rexProjectFolder: URL?
     public var gameSource: GameSource?
+    /// What the disc says about itself, when it was read already.
+    public var disc: GameDisc?
     public var entrypointPath: String?
     /// `nil` uses `defaultOutputFolder(for:)`.
     public var outputFolder: URL?

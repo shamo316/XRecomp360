@@ -31,7 +31,7 @@ struct QueueView: View {
                     if !queue.queue.next.isEmpty {
                         list("Up Next", queue.queue.next) {
                             if queue.queue.held > 0 {
-                                Text("Held after Cancel").foregroundStyle(.secondary)
+                                Text(queue.isFromLastTime ? "Kept from the last time" : "Held after Cancel").foregroundStyle(.secondary)
                                 Button("Continue") { queue.resume() }
                                     .buttonStyle(.borderedProminent).disabled(recompiler.isCancelling).accessibilityIdentifier("queue.continue")
                             }

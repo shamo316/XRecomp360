@@ -274,6 +274,15 @@ struct ProcessIdentity: Hashable, Sendable {
         return ids.prefix(Int(count)).compactMap(ProcessIdentity.init).flatMap { [$0] + $0.descendants() }
     }
 
+    /// Whether the process that had this number at `date` still runs. One that started clearly later only got the same number.
+    /// Unlike the rest here, this works for the processes of other users too.
+    static func isRunning(_ pid: pid_t, since date: Date) -> Bool {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard pid > 0, sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, Int32(info.kp_proc.p_stat) != SZOMB else { return false }
+        // The clock can be set a little while the Mac runs.
+        return TimeInterval(info.kp_proc.p_starttime.tv_sec) < date.timeIntervalSince1970 + 60
+    }
+
     private static func startTime(_ pid: pid_t) -> UInt64? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)

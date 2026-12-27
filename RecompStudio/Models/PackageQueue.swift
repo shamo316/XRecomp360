@@ -12,7 +12,7 @@ public struct PackageQueue: Sendable {
     }
 
     /// What the person can decide about a game before its package is made.
-    public struct Switches: Sendable, Equatable {
+    public struct Switches: Codable, Sendable, Equatable {
         public var holdsAt30: Bool
         public var showsPS5Buttons: Bool
 
@@ -115,6 +115,32 @@ public struct PackageQueue: Sendable {
         guard !items.contains(where: { $0.state == .running }), let index = items.firstIndex(where: { $0.state == .waiting }) else { return nil }
         items[index].state = .running
         return items[index]
+    }
+
+    // MARK: Keeping it while the app is closed
+
+    private struct Kept: Codable {
+        var discs: [GameDisc]
+        var goesWithoutDiscs: Bool
+        var switches: Switches
+        var name: String
+        var isChosen: Bool
+        var warnings: [String]
+    }
+
+    /// The games that are not made yet. The one that is being made comes first, and what is done of it is in its project.
+    public func kept() throws -> Data {
+        let open = items.filter { !Self.isFinished($0) }
+        return try { let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; return encoder }().encode((open.filter { $0.state == .running } + open.filter { $0.state != .running }).map {
+            Kept(discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, isChosen: $0.state == .chosen, warnings: $0.warnings)
+        })
+    }
+
+    /// Nothing starts by itself: a game that had its turn coming needs a `resume`, because one of them may have been the reason why the app ended.
+    public init(kept: Data) throws {
+        items = try JSONDecoder().decode([Kept].self, from: kept).filter { !$0.discs.isEmpty }.map {
+            Item(id: UUID(), discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, state: $0.isChosen ? .chosen : .held, warnings: $0.warnings)
+        }
     }
 
     public mutating func rename(_ id: UUID, _ name: String) { change(id) { $0.name = name } }

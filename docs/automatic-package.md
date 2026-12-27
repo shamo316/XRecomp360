@@ -28,6 +28,8 @@ The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-
 
 A package is called `[Game name]-[X360]-[PPSA id].pkg`, such as `[Example Game - Part Two]-[X360]-[PPSA90123].pkg`, with the PS5 name of the project. Characters that a FAT or exFAT drive refuses are replaced or left out, square brackets in the name become round ones, and a very long name is cut. Only the file has this name. The content ID inside, by which the console knows the game and its saves, does not change.
 
+The app remembers the app id of each game, also when its project is removed from the list or is on a disk that is not connected. A new project of that game gets the same app id, so the PS5 puts it in place of the earlier one. The game is recognised by what its executable says, and before that was read by the same unchanged file. While a project with that app id is in the list and can be read, another project of the game gets its own, so a game can still be there twice. Projects that exist keep the app id they have.
+
 A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
 
 ## What stays on the Mac
@@ -69,8 +71,10 @@ The Queue page shows the game that is being made with its steps, the ones that w
 - **Repair from game.log…** is not part of the queue. The Queue page shows its steps and its result too.
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
-- An update of the app waits until no game is in the queue or chosen for Start.
-- The queue is not kept when the app quits. Finished packages and what was compiled are.
+- An update of the app waits until no game is being made. The queue is still there after it.
+- The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A program (`.xex`) inside that does not start like one gives a warning. The other files of a disc have no checksum anywhere, so wrong contents in them cannot be found.
+- When the app crashed during a build, the Linux system stays on. The app stops it the next time it is opened, or after the next build. It leaves a system alone that it did not start.
+- The queue is kept when the app quits or crashes, in `queue.json` next to the project list. The chosen games are there again, and the ones that had started wait for **Continue**, the one that was being made first. Nothing starts by itself. The list under Finished is not kept, the packages are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
 
@@ -122,11 +126,12 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 A game tells which disc a file is, and how many there are. When a disc is missing among the chosen files, the app asks for it. The game can also be made without it, and then says on the console which disc is missing. Discs of one game that are chosen together become one entry in the list.
 
 - The package starts from the disc with the lowest number. That disc is in the folder `game`, and the others are next to it in `disc2` and so on. The order is in `ps5/discs.json` in the project.
+- Each time a package is made, the app reads the other discs again. It stops when another game or disc lies in the place of one, and unpacks a disc again when its file is another one, also when that is older.
 - When a disc is missing, the app asks for it before it makes any code, whichever button started the package. It goes on without the disc only when the person says so. Up to version 0.4.3 it only showed a note when the package was made from the active project, or when the disc could not be read yet.
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.
 - Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.
-- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that.
+- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that. The Mac's own disk needs 4 GB more for the Linux build system, also when the project is on another disk.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
 Tested with Splinter Cell: Blacklist:

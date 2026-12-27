@@ -11,6 +11,8 @@ public protocol ProjectStoring: AnalysisStoring {
     func removeFromLibrary(_ id: UUID) async throws
     func activeProjectID() async throws -> UUID?
     func setActiveProject(_ id: UUID?) async throws
+    /// Records what a disc says about the game of a project, so that a later project of the same game gets the same app id.
+    func rememberGame(_ disc: GameDisc, for id: UUID) async throws
 
     func load(_ id: UUID) async throws -> Project
     func openExisting(at folder: URL) async throws -> Project
@@ -51,6 +53,7 @@ public actor ProjectStore: ProjectStoring {
             )
             do {
                 let (project, source) = try ProjectDatabase(folder: entry.folder, create: false).load()
+                if project.gameSource != nil { try? remember(project, source, isUsed: false) }
                 summary.displayName = project.displayName
                 summary.state = .ready(presence(of: source))
             } catch {
@@ -64,7 +67,28 @@ public actor ProjectStore: ProjectStoring {
 
     public func setActiveProject(_ id: UUID?) throws { try library().setActiveProject(id) }
 
+    public func rememberGame(_ disc: GameDisc, for id: UUID) throws {
+        let (project, source) = try database(id).load()
+        try remember(project, source, disc: disc)
+    }
+
+    /// Without `isUsed`, a game that is known already keeps its place in the order.
+    private func remember(_ project: Project, _ source: SourceFile?, disc: GameDisc? = nil, isUsed: Bool = true) throws {
+        let library = try library(), before = try library.knownGames()
+        var games = before, game = KnownGame(appID: PS5Output(project).appID, identity: KnownGame.identity(disc), source: source)
+        if let index = games.firstIndex(where: { $0.appID == game.appID }) {
+            // The same file still holds the game that was read before.
+            if game.identity == nil, source == nil || KnownGame(appID: "", identity: nil, source: source).isSameGame(as: games[index]) { game.identity = games[index].identity }
+            if isUsed { games.remove(at: index) } else { games[index] = game }
+        } else if !isUsed {
+            games.insert(game, at: 0)
+        }
+        if isUsed { games.append(game) }
+        if games != before { try library.setKnownGames(games) }
+    }
+
     public func removeFromLibrary(_ id: UUID) throws {
+        if let (project, source) = try? database(id).load(), project.gameSource != nil { try? remember(project, source) }
         let name = try library().entry(id)?.displayName ?? id.uuidString
         try library().remove(id)
         logger.info("Projects", "Removed “\(name)” from the list. Its files were not changed.")
@@ -135,8 +159,8 @@ public actor ProjectStore: ProjectStoring {
     public func create(_ draft: ProjectDraft, progress: HashProgressHandler? = nil) async throws -> Project {
         let now = Timestamp.now()
         let folder = draft.folder.standardizedFileURL
-        let project = Project(
-            id: UUID(), displayName: draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+        var project = Project(
+            id: try freeID(), displayName: draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
             rexName: draft.rexName, details: draft.details, origin: draft.origin, folder: folder,
             rexProjectFolder: draft.rexProjectFolder, gameSource: draft.gameSource, entrypointPath: draft.entrypointPath,
             outputFolder: draft.outputFolder ?? ProjectDraft.defaultOutputFolder(for: folder, origin: draft.origin),
@@ -150,13 +174,42 @@ public actor ProjectStore: ProjectStoring {
             let source = try await record(project, progress: progress)
             try Task.checkCancellation()
             try validateNewFolders(project)
+            try giveAppID(&project, source, draft.disc)
             try write(project, source: source)
+            if project.gameSource != nil { try? remember(project, source, disc: draft.disc) }
         } catch {
             logFailure(error, "Could not create “\(project.displayName)”")
             throw error
         }
         logger.info("Projects", "\(draft.origin == .created ? "Created" : "Imported") “\(project.displayName)” in \(folder.path).")
         return try load(project.id)
+    }
+
+    /// The app id on the console follows from the id. With the same one, the console would put a second game in place of the first and mix their saves.
+    private func freeID() throws -> UUID {
+        let library = try library()
+        return Self.freeID(taken: try usedAppIDs().union(library.knownGames().map(\.appID)).union(library.entries().map { PS5Output.standardAppID($0.id) }))
+    }
+
+    /// Those of the projects that are there. One on a disk that is not connected cannot be read.
+    private func usedAppIDs() throws -> Set<String> {
+        Set(try library().entries().compactMap { try? ProjectDatabase(folder: $0.folder, create: false).load().project }.map { PS5Output($0).appID })
+    }
+
+    /// A game that had one before gets it back, unless a project that is there uses it: then somebody wants the game twice.
+    private func giveAppID(_ project: inout Project, _ source: SourceFile?, _ disc: GameDisc?) throws {
+        guard project.gameSource != nil else { return }
+        let known = try library().knownGames(), used = try usedAppIDs()
+        let game = KnownGame(appID: "", identity: KnownGame.identity(disc), source: source)
+        guard let old = known.last(where: { $0.isSameGame(as: game) && !used.contains($0.appID) }) else { return }
+        project.ps5AppID = old.appID
+        logger.info("Projects", "“\(project.displayName)” had the app id \(old.appID) before and keeps it.")
+    }
+
+    static func freeID(taken: Set<String>, make: () -> UUID = { UUID() }) -> UUID {
+        var id = make()
+        for _ in 0..<1_000 where taken.contains(PS5Output.standardAppID(id)) { id = make() }
+        return id
     }
 
     private func write(_ project: Project, source: SourceFile?) throws {
