@@ -40,7 +40,7 @@ More about this:
 
 ## Games
 
-Played on one jailbroken PS5 with system 13.60. Each result is from the version in the table:
+Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
 
 | Game | Result | Version |
 |---|---|---|
