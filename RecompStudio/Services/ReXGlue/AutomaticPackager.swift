@@ -88,7 +88,7 @@ public struct AutomaticPackager: Sendable {
             project = try await recompiler.pin(project, to: sdk)
             try await note(.info, "The game was made with ReXGlue \(before) before. This version of the app uses \(sdk.version), so its code is made again.")
         }
-        try Self.requireComplete(try PS5Output(project).parts(source))
+        for text in try Self.requireComplete(try PS5Output(project).parts(source)) { try await note(.warning, text) }
         var isUnpacked = try await requireSpace(project, source, sdk: sdk)
         try Recompiler.requireSpaceForLinux(kit)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
@@ -99,6 +99,11 @@ public struct AutomaticPackager: Sendable {
         }
         let output = PS5Output(project)
         var discs = try output.parts(source).count > 1 ? output.discs : [GameDisc(url: source.url, info: info)]
+        let now = try await readAgain(discs, entrypoint: project.entrypointPath ?? "default.xex", sdk: sdk)
+        if now != discs {
+            try output.setDiscs(now)
+            discs = now
+        }
         // Here the game was read in any case, whichever way it was chosen, and nothing was made from it yet.
         if !GameDisc.missing(from: discs).isEmpty {
             let wanted = try await askForDiscs(discs)
@@ -106,7 +111,7 @@ public struct AutomaticPackager: Sendable {
             if wanted != discs {
                 try output.setDiscs(wanted)
                 discs = wanted
-                try Self.requireComplete(try output.parts(source))
+                for text in try Self.requireComplete(try output.parts(source).filter { $0.source.url != source.url }) { try await note(.warning, text) }
                 isUnpacked = try await requireSpace(project, source, sdk: sdk)
             }
         }
@@ -135,8 +140,22 @@ public struct AutomaticPackager: Sendable {
 
     // MARK: The game
 
-    private static func requireComplete(_ parts: [(source: GameSource, folder: URL)]) throws {
-        for part in parts where part.source.kind == .discImage { try DiscImageChecker.requireComplete(part.source.url) }
+    private static func requireComplete(_ parts: [(source: GameSource, folder: URL)]) throws -> [String] {
+        try parts.filter { $0.source.kind == .discImage }.compactMap { try DiscImageChecker.warning($0.source.url) }
+    }
+
+    /// Another file can be in the place of a disc that was chosen earlier. The project itself notices that only for the disc it starts from.
+    private func readAgain(_ discs: [GameDisc], entrypoint: String, sdk: SDKInstallation) async throws -> [GameDisc] {
+        var now = discs
+        for (index, disc) in discs.enumerated().dropFirst() {
+            let found = try await analyzer.disc(try GameSourceDetector.detect(disc.url), entrypoint: entrypoint, sdk: sdk)
+            guard disc.game == nil || found.isOfSameGame(as: disc) && found.number == disc.number else {
+                throw AppError(title: "Disc \(disc.number) is another disc now", explanation: "“\(disc.url.lastPathComponent)” is not disc \(disc.number) of this game anymore.",
+                               suggestion: "Choose all discs of the game together again.")
+            }
+            if disc.game != nil { now[index] = found }
+        }
+        return now
     }
 
     /// Checks that the unpacked discs fit, and what the packer needs at the same time. The build takes a few gigabytes at most. True when the discs are unpacked already.

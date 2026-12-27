@@ -104,6 +104,7 @@ final class AppModel {
         logs.start()
         logger.info("App", "XRecomp360 \(Bundle.main.appVersion) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
         updates.start()
+        if let kit = recompiler.ps5Kit { await tools.stopLeftLinux(kit) }
         await attempt("The project list could not be loaded") {
             try await projects.reload()
             if let id = try await store.activeProjectID() {
@@ -308,7 +309,11 @@ final class AppModel {
         let before = queue.queue.items
         var discs: [GameDisc] = [], problems: [URL: String] = [:]
         for url in urls {
-            do { discs.append(try await readDisc(at: url)) } catch {
+            do {
+                discs.append(try await readDisc(at: url))
+                if try GameSourceDetector.detect(url).kind == .discImage { problems[url] = try await Task.detached { try DiscImageChecker.warning(url) }.value }
+            } catch {
+                discs.removeAll { $0.url == url }
                 discs.append(GameDisc(url: url))
                 let problem = AppError.wrap(error, title: "The game could not be read", suggestion: "")
                 problems[url] = "\(problem.title). \(problem.explanation)"
@@ -316,7 +321,8 @@ final class AppModel {
         }
         queue.add(discs)
         for item in queue.queue.items where item.state == .chosen && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
-            if let problem = problems[item.url] { queue.warn(item.id, [problem]) }
+            let found = item.discs.compactMap { problems[$0.url] }
+            if !found.isEmpty { queue.warn(item.id, found) }
             await complete(item.id, described: before.first { $0.id == item.id }?.url)
         }
         // These are not on the page for choosing, so it would look as if nothing had happened.
@@ -380,7 +386,7 @@ final class AppModel {
         guard let sdk = await recompiler.installedSDK() else {
             throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue could not be unpacked from the app yet.", suggestion: "")
         }
-        if source.kind == .discImage { try await Task.detached { try DiscImageChecker.requireComplete(url) }.value }
+        if source.kind == .discImage { _ = try await Task.detached { try DiscImageChecker.requireComplete(url) }.value }
         return try await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)
     }
 

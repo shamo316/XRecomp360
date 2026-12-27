@@ -37,6 +37,50 @@ import Testing
         #expect(title { try DiscImageChecker.requireComplete(sandbox.url("none.iso")) } == "The disc image could not be read")
     }
 
+    @Test func pointsOutAProgramThatIsNone() throws {
+        func warning(_ files: [String: Data]) throws -> String? { try DiscImageChecker.warning(sandbox.file("a.iso", TestImages.disc(files))) }
+        let good = Data("XEX2 made up".utf8)
+        #expect(try warning(["default.xex": good, "old.XEX": Data("XEX1".utf8), "level.bin": Data(count: 9_000)]) == nil)
+        #expect(try warning(["default.xex": good, "part.xex": Data(count: 9_000)])?.contains("part.xex does not start") == true)
+    }
+
+    @Test func noticesAnotherFileInThePlaceOfADisc() throws {
+        let output = PS5Output(Project(id: UUID(), displayName: "x", rexName: "x", details: "", origin: .created, folder: sandbox.root, rexProjectFolder: nil, gameSource: nil, entrypointPath: nil,
+                                       outputFolder: try sandbox.folder("out"), sdkVersion: nil, sdkCommit: nil, createdAt: .now, updatedAt: .now))
+        try sandbox.folder("out/ps5")
+        let disc = try sandbox.file("2.iso", "one"), folder = output.app.appending(path: "disc2")
+        #expect(output.isSameFile(disc, for: folder), "From an older version")
+        output.setUnpacked(PS5Output.File(disc), for: folder)
+        #expect(output.isSameFile(disc, for: folder))
+        try FileManager.default.setAttributes([.modificationDate: Date.now - 86_400], ofItemAtPath: disc.path)
+        #expect(!output.isSameFile(disc, for: folder), "An older file of the same size")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopsTheLinuxSystemThatACrashedAppLeftOn() async throws {
+        let kit = PS5Kit(backend: sandbox.url("backend"), toolchain: sandbox.url("tools")), files = FileManager.default
+        for (name, text) in ["lima/bin/limactl": "echo Running", "vm.sh": "exit 0", "start.sh": "echo \"$1\" >> \"$(dirname \"$0\")/calls\""] {
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: try sandbox.file("tools/\(name)", "#!/bin/sh\n\(text)\n").path)
+        }
+        func stopped() async -> Bool {
+            let recompiler = Recompiler(store: sandbox.store(), logger: AppLogger(folder: sandbox.url("logs")), tools: { ToolFinder() })
+            await recompiler.stopLeftLinux(kit)
+            await recompiler.cleaning?.value
+            defer { try? files.removeItem(at: sandbox.url("tools/calls")) }
+            return (try? String(contentsOf: sandbox.url("tools/calls"), encoding: .utf8)) == "stop\n"
+        }
+        // This process stands in for the Linux system.
+        try sandbox.file("tools/home/ps5check/ha.pid", "\(getpid())")
+        #expect(await !stopped(), "Somebody else started it")
+        kit.markLinux()
+        let mark = sandbox.url("tools/.started-by-app"), text = try String(contentsOf: mark, encoding: .utf8)
+        #expect(await !stopped(), "The app that started it still runs")
+        let crashed = text.replacing("\(getpid()) ", with: "99999999 ")
+        try sandbox.file("tools/.started-by-app", crashed)
+        #expect(await stopped() && !files.fileExists(atPath: mark.path))
+        try sandbox.file("tools/.started-by-app", crashed + "1")
+        #expect(await !stopped() && !files.fileExists(atPath: mark.path), "It was started again by somebody else since")
+    }
+
     // MARK: Disks
 
     @Test func seesTheFreeSpaceOfAForeignDisk() async throws {

@@ -72,7 +72,8 @@ The Queue page shows the game that is being made with its steps, the ones that w
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
 - An update of the app waits until no game is being made. The queue is still there after it.
-- The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A file inside with wrong contents cannot be found this way.
+- The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A program (`.xex`) inside that does not start like one gives a warning. The other files of a disc have no checksum anywhere, so wrong contents in them cannot be found.
+- When the app crashed during a build, the Linux system stays on. The app stops it the next time it is opened, or after the next build. It leaves a system alone that it did not start.
 - The queue is kept when the app quits or crashes, in `queue.json` next to the project list. The chosen games are there again, and the ones that had started wait for **Continue**, the one that was being made first. Nothing starts by itself. The list under Finished is not kept, the packages are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
@@ -125,6 +126,7 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 A game tells which disc a file is, and how many there are. When a disc is missing among the chosen files, the app asks for it. The game can also be made without it, and then says on the console which disc is missing. Discs of one game that are chosen together become one entry in the list.
 
 - The package starts from the disc with the lowest number. That disc is in the folder `game`, and the others are next to it in `disc2` and so on. The order is in `ps5/discs.json` in the project.
+- Each time a package is made, the app reads the other discs again. It stops when another game or disc lies in the place of one, and unpacks a disc again when its file is another one, also when that is older.
 - When a disc is missing, the app asks for it before it makes any code, whichever button started the package. It goes on without the disc only when the person says so. Up to version 0.4.3 it only showed a note when the package was made from the active project, or when the disc could not be read yet.
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.

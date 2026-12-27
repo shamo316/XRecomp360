@@ -44,6 +44,32 @@ public struct PS5Output: Sendable, Equatable {
         return try [(source, game)] + discs.dropFirst().map { (try GameSourceDetector.detect($0.url), folder($0)) }
     }
 
+    /// The file that a folder was unpacked from, to notice another one in its place that is older than the unpacked files.
+    struct File: Codable, Equatable {
+        var byteCount: Int
+        var modifiedAt: Date
+
+        init?(_ url: URL) {
+            guard let values = try? URL(filePath: url.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]), let size = values.fileSize, let date = values.contentModificationDate else { return nil }
+            (byteCount, modifiedAt) = (size, date)
+        }
+    }
+    private var unpackedList: URL { root.appending(path: "unpacked.json") }
+    private var unpacked: [String: File] { (try? JSONDecoder().decode([String: File].self, from: Data(contentsOf: unpackedList))) ?? [:] }
+
+    func setUnpacked(_ file: File?, for folder: URL) {
+        var all = unpacked
+        all[folder.lastPathComponent] = file
+        try? JSONEncoder().encode(all).write(to: unpackedList, options: .atomic)
+    }
+
+    /// True for a folder from before version 0.5.6, which has no entry.
+    func isSameFile(_ url: URL, for folder: URL) -> Bool {
+        guard let before = unpacked[folder.lastPathComponent] else { return true }
+        guard let now = File(url) else { return false }
+        return now.byteCount == before.byteCount && abs(now.modifiedAt.timeIntervalSince(before.modifiedAt)) < 0.01
+    }
+
     /// Folders of discs that are no longer part of the game.
     func oldDiscs(_ parts: [(source: GameSource, folder: URL)]) -> [URL] {
         let wanted = Set(parts.map(\.folder.lastPathComponent))
@@ -212,6 +238,33 @@ public struct PS5Kit: Sendable {
         }
     }
 
+    private var startMark: URL { toolchain.appending(path: ".started-by-app") }
+    /// When the Linux system that runs now was started. Lima writes the file then.
+    private var linuxStart: String? {
+        ((try? FileManager.default.attributesOfItem(atPath: toolchain.appending(path: "home/ps5check/ha.pid").path))?[.modificationDate] as? Date).map { "\($0.timeIntervalSince1970)" }
+    }
+
+    /// Notes that this app started the Linux system and will stop it.
+    func markLinux() {
+        guard let linuxStart else { return }
+        try? Data("\(getpid()) \(linuxStart)".utf8).write(to: startMark, options: .atomic)
+    }
+
+    func forgetMark() { try? FileManager.default.removeItem(at: startMark) }
+
+    /// True when the app started the Linux system that runs now, and ended without stopping it. One that somebody else started is not meant.
+    var isLinuxLeftOn: Bool {
+        get async {
+            guard let parts = (try? String(contentsOf: startMark, encoding: .utf8))?.split(separator: " "), parts.count == 2, let app = pid_t(parts[0]),
+                  let written = (try? FileManager.default.attributesOfItem(atPath: startMark.path))?[.modificationDate] as? Date, !ProcessIdentity.isRunning(app, since: written) else { return false }
+            guard linuxStart == String(parts[1]), await isLinuxRunning else {
+                forgetMark()
+                return false
+            }
+            return true
+        }
+    }
+
     var isLinuxRunning: Bool {
         get async {
             forgetEndedLinux()
@@ -282,7 +335,7 @@ extension Recompiler {
         let files = FileManager.default, partial = Self.unfinished(part.folder)
         try? files.removeItem(at: partial)
         defer { try? files.removeItem(at: partial) }
-        let command = unpackCommand(part, sdk: sdk, output: output)
+        let command = unpackCommand(part, sdk: sdk, output: output), file = PS5Output.File(part.source.url)
         return try await run(.ps5Files, command, project: project, sdk: sdk, parser: PS5OutputParser("Reading \(part.source.url.lastPathComponent)"), onEvent: onEvent) { _, _, note in
             guard PS5Output.executable(in: partial) != nil else {
                 throw AppError(title: "The game has no default.xex", explanation: "There is none at the top of \(part.source.url.path).", suggestion: "The PS5 program starts default.xex. Choose the folder or image that holds it.")
@@ -297,6 +350,7 @@ extension Recompiler {
             } else {
                 try files.moveItem(at: partial, to: part.folder)
             }
+            output.setUnpacked(file, for: part.folder)
         }
     }
 
@@ -321,11 +375,32 @@ extension Recompiler {
     }
 
     private func hasUnpacked(_ part: (source: GameSource, folder: URL), _ project: Project, sdk: SDKInstallation) async throws -> Bool {
-        let command = unpackCommand(part, sdk: sdk, output: PS5Output(project)).display
+        let output = PS5Output(project), command = unpackCommand(part, sdk: sdk, output: output).display
         guard PS5Output.executable(in: part.folder) != nil, part.source.kind != .folder,
               let last = try await store.runs(for: project.id, limit: 1_000).first(where: { $0.kind == .ps5Files && $0.outcome == .succeeded && $0.command == command }),
-              let changed = try? part.source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+              output.isSameFile(part.source.url, for: part.folder), let changed = try? part.source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
         return changed < last.startedAt
+    }
+
+    /// Stops the Linux system that this app left on when it crashed. It takes gigabytes of memory. A build that goes on in it may end first.
+    public func stopLeftLinux(_ kit: PS5Kit) {
+        guard cleaning == nil else { return }
+        cleaning = Task {
+            guard await kit.isLinuxLeftOn else { return }
+            while await kit.isUsedByAnotherBuild {
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            }
+            guard !Task.isCancelled, await kit.isLinuxLeftOn else { return }
+            let command = ToolCommand(kit.startScript, ["stop"], folder: kit.toolchain, environment: kit.environment(tools()))
+            // The next build cancels this and then waits, and half a stop would be no help to it.
+            _ = await Task { try? await ProcessRunner.capture(command) }.value
+            kit.forgetMark()
+        }
+    }
+
+    private func endCleaning() async {
+        cleaning?.cancel()
+        await cleaning?.value
     }
 
     /// Compiles the generated code with the PS5 version of ReXGlue. The Linux build system is started for it and stopped again when it was not running.
@@ -348,6 +423,7 @@ extension Recompiler {
             }
             try createFolder(output.root)
             let environment = kit.environment(tools())
+            await endCleaning()
             var waited = 0
             while await kit.isUsedByAnotherBuild {
                 try Task.checkCancellation()
@@ -358,9 +434,10 @@ extension Recompiler {
             }
             kit.removeOldInput()
             try Self.requireSpaceForLinux(kit)
-            let wasRunning = await kit.isLinuxRunning
+            let wasRunning = await kit.isLinuxRunning, wasLeftOn = await kit.isLinuxLeftOn
+            if wasLeftOn { kit.markLinux() }
             func stopLinux() async {
-                guard !wasRunning else { return }
+                guard !wasRunning || wasLeftOn else { return }
                 if await Task(operation: { await kit.isUsedByAnotherBuild }).value {
                     onEvent(.line(OutputLine(.app, "Another build has started, so the Linux build system stays on.")))
                     return
@@ -368,6 +445,7 @@ extension Recompiler {
                 let command = ToolCommand(kit.startScript, ["stop"], folder: kit.toolchain, environment: environment)
                 // A cancelled task would not start it, so it runs in a task of its own.
                 _ = await Task { try? await ProcessRunner.capture(command) }.value
+                kit.forgetMark()
             }
             do {
                 if !wasRunning {
@@ -377,6 +455,7 @@ extension Recompiler {
                     guard start.result.succeeded else {
                         throw AppError(title: Self.linuxDidNotStart, explanation: String((start.stdout + "\n" + start.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
                     }
+                    kit.markLinux()
                 }
                 let command = ToolCommand(kit.buildScript, [project.rexFolder.path, name, output.appID, output.title], folder: output.root, environment: environment)
                 let result = try await run(.ps5Build, command, project: project, sdk: sdk, isForced: codegen.isForced, parser: PS5OutputParser("Preparing"), onEvent: onEvent) { run, _, _ in

@@ -44,6 +44,8 @@ if grep -rlaiF -f "$WORK/words" "$APP" > "$WORK/found" || find "$APP" | sed "s|^
 fi
 codesign --verify --deep --strict "$APP"
 
+if [ -n "$PS5_TOOLS" ]; then tools/check-version.sh "$APP" "$PS5_TOOLS"; else echo "NOT CHECKED with a made-up game. PS5_TOOLS=<folder with the PS5 tools> does that"; fi
+
 mkdir -p "$ROOT/releases"; DMG=$ROOT/releases/XRecomp360-V$VERSION.dmg; [ ! -e "$DMG" ] || { echo "$DMG is there already"; exit 1; }
 mkdir "$WORK/stage"; ditto --norsrc --noextattr --noqtn "$APP" "$WORK/stage/XRecomp360.app"; ln -s /Applications "$WORK/stage/Applications"
 hdiutil create -quiet -srcfolder "$WORK/stage" -volname XRecomp360 -fs HFS+ -format UDZO "$WORK/app.dmg"

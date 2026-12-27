@@ -10,6 +10,7 @@ public actor Recompiler {
     /// Reads the game's own pictures for the PS5 library. Without it the picture is only the name.
     let reader: ExecutableReader?
     private var busy: Set<UUID> = []
+    var cleaning: Task<Void, Never>?
 
     public init(store: any ProjectStoring, logger: AppLogger, reader: ExecutableReader? = nil, tools: @escaping @Sendable () -> ToolFinder) {
         self.store = store

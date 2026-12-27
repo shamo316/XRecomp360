@@ -185,6 +185,12 @@ import Testing
         try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
         #expect(try await store.runs(for: project.id, limit: 30).count { $0.kind == .ps5Files } == 4, "Both discs are unpacked again")
 
+        // Another disc in the place of the second one.
+        let second = try Data(contentsOf: discs[1].url)
+        try Data(contentsOf: discs[0].url).write(to: discs[1].url)
+        await #expect { try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "Disc 2 is another disc now" }
+        try second.write(to: discs[1].url)
+
         try output.setDiscs([discs[0]])
         let alone = Events()
         try await packager.run(project.id, sdk: sdk, kit: kit, askForDiscs: { $0 }, onEvent: alone.handler)
