@@ -252,6 +252,8 @@ Two games have icons made for them by hand, see below. For every other game the 
 - It changes nothing until it has seen all four letters in pictures of the same size and kind. Two are enough when both have their usual colour (green A, red B, blue X, yellow Y) and prove each other: Y with another one, or A with X. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.
 - A button can also lie on a ground of one grey instead of a clear one, with a soft glow around it. The ground stays, the glow goes. A see-through button is recognised as well.
 - Forza Motorsport 3 has grey buttons, and mostly shows only A and B, which could be other signs as well. So the program knows these two, in their two styles, by a checksum of 8 bytes each, and nothing else from the game.
+- Letters can be bright or dark. Around a dark one the program leaves out the button's shadow and its dark rim.
+- Gears of War has two more pictures for the hints during play. In one the buttons have several sizes and are flattened to ovals, in the other small rings touch them. The program knows these pictures by a checksum of 8 bytes each and the places of the buttons in them, and gives the new icons the same shape.
 - The size and kind are kept in `ps5-buttons.txt` in the game's data folder, so that the next start changes them at once. `game.log` has a line for each changed picture.
 - Some games keep all their pictures upside down. There the letters are looked for upside down, and the new icons are drawn that way too. An upside-down A looks like a V, so this takes A and Y, or all four.
 - In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays.
@@ -268,6 +270,7 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Batman: Arkham Asylum, without its own icons, first menus | Nothing changed, the Xbox buttons stayed |
 | Forza Motorsport 3 | Small pictures, grey on white. Cross and circle in "Press A to start" and in the menus, when rewinding a race and in the pause menu |
 | Halo 3 | Among the letters of its font, in a picture that grows while the game runs. Cross and circle in the menus. The white sign for Start stayed |
+| Gears of War | One larger picture with the four buttons, with black letters. Cross, circle and triangle in the menus and in the pause menu. The hints during play are changed too: the triangle for looking at something was seen on the screen, the ovals were not |
 | Rainbow Six: Vegas | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.

@@ -1,6 +1,6 @@
 --- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
 +++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
-@@ -22,8 +22,14 @@
+@@ -22,8 +22,31 @@
  /// The buttons of the games that were tried have 0.82 and more. Other letters stay below 0.76.
  constexpr float kLeastScore = 0.79f;
  
@@ -10,13 +10,30 @@
 +    0x88AAAE14C15F37AE, 0x49FD1FBEB17F934A,  // the same in a race
 +};
 +
++/// Larger pictures of known titles whose buttons cannot be found as a set: ovals of several sizes, because the title draws the picture less wide,
++/// or joined to something else.
++struct KnownSheet {
++  u64 sum;
++  struct Place {
++    char letter;
++    u32 left, top, right, bottom;
++  };
++  float edge;
++  std::array<Place, 6> places;
++};
++constexpr KnownSheet kKnownSheets[] = {
++    // Gears of War, the hints during play, in the prison and later
++    {0xFD2880D9CCE76150, 1.12f, {{{'A', 10, 242, 40, 261}, {'A', 13, 275, 37, 290}, {'X', 3, 299, 34, 317}, {'B', 27, 325, 56, 343}, {'Y', 156, 166, 178, 180}}}},
++    {0xCE28BBE6F94DB7E1, 1.03f, {{{'Y', 179, 337, 205, 362}, {'A', 217, 330, 242, 356}, {'A', 254, 332, 277, 356}, {'B', 301, 316, 327, 342}, {'X', 332, 317, 358, 342}, {'X', 379, 319, 403, 343}}}},
++};
++
  /// How a format is read. The formats that a title may ask for in more bits are stored the same way.
 -enum class Coding { kNone, kColour, kColourAndAlpha4, kColourAndAlpha8, kPlain };
 +enum class Coding { kNone, kColour, kColourAndAlpha4, kColourAndAlpha8, kPlain, kPlain4444, kPlain1555 };
  Coding CodingOf(Format format) {
    switch (format) {
      case Format::k_DXT1:
-@@ -38,11 +44,37 @@
+@@ -38,11 +61,37 @@
      case Format::k_8_8_8_8:
      case Format::k_8_8_8_8_AS_16_16_16_16:
        return Coding::kPlain;
@@ -54,7 +71,7 @@
  void Swap(u8* bytes, size_t size, xenos::Endian endianness) {
    switch (endianness) {
      case xenos::Endian::k8in16:
-@@ -74,8 +106,8 @@
+@@ -74,8 +123,8 @@
    const Coding coding = CodingOf(t.format);
    Level level{};
    level.width = std::max(t.width >> number, 1u), level.height = std::max(t.height >> number, 1u);
@@ -65,7 +82,7 @@
    level.columns = (level.width + level.pixels - 1) / level.pixels, level.rows = (level.height + level.pixels - 1) / level.pixels;
    const u32 stored = std::min(number, layout.packed_level);
    if (stored >= xenos::kTextureMaxMips) return std::nullopt;
-@@ -171,8 +203,8 @@
+@@ -171,8 +220,8 @@
      std::memcpy(bytes, from + level.offsets[i], level.block);
      Swap(bytes, level.block, t.endianness);
      const u32 left = i % level.columns * level.pixels, top = i / level.columns * level.pixels;
@@ -76,7 +93,7 @@
        continue;
      }
      DecodeBlock(coding, bytes, block);
-@@ -232,16 +264,20 @@
+@@ -232,16 +281,20 @@
    file_ = path;
    FILE* file = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
    if (!file) return;
@@ -101,7 +118,7 @@
    std::fclose(file);
  }
  
-@@ -256,7 +292,7 @@
+@@ -256,7 +309,7 @@
    if (!Read(memory_, t, pixels)) return changed;
    const u64 sum = Sum(pixels);
    if (drawn_.contains(sum) || others_.contains(sum)) return changed;
@@ -110,7 +127,7 @@
    if (found.score < kLeastScore) {
      if (others_.size() < 65536) others_.insert(sum);
      return changed;
-@@ -268,6 +304,7 @@
+@@ -268,6 +321,7 @@
    for (const bool flipped : {false, true}) {
      if (!either_way && flipped != found.flipped) continue;
      const u32 kind = Kind(t) | (flipped ? kFlipped : 0);
@@ -118,7 +135,7 @@
      if (kinds_.contains(kind)) {
        Replace(now, flipped, changed);
        return changed;
-@@ -302,12 +339,8 @@
+@@ -302,12 +356,8 @@
  
  namespace {
  
@@ -133,7 +150,7 @@
    constexpr u32 kSide = 32;
    const Coding coding = CodingOf(t.format);
    const xenos::GuestTextureLayout& layout = t.layout;
-@@ -315,9 +348,8 @@
+@@ -315,9 +365,8 @@
    if (!t.base_address || !pitch || !bytes || layout.packed_level == 0) return std::nullopt;
    const u8* from = GetPhysicalForRead(memory, t.base_address, bytes);
    if (!from) return std::nullopt;
@@ -144,7 +161,7 @@
    u32 clear = 0;
    for (u32 i = 0; i < kSide * kSide; ++i) {
      const u32 x = i % kSide * columns / kSide, y = i / kSide * rows / kSide;
-@@ -325,35 +357,50 @@
+@@ -325,35 +374,62 @@
      if (offset + block > bytes) return std::nullopt;
      u8 data[16];
      std::memcpy(data, from + offset, block);
@@ -200,15 +217,45 @@
    const auto base = LevelOf(t, 0);
    if (!base || !ReadLevel(memory_, t, *base, pixels)) return;
 -  const auto sets = FindSets(pixels, t.width, t.height);
-+  const auto sets = FindSets(pixels, t.width, t.height, known);
++  auto sets = FindSets(pixels, t.width, t.height, known);
    if (sets.empty()) {
 -    keep(sample->sum);
++    const u64 all = Sum(pixels);
++    for (const KnownSheet& sheet : kKnownSheets) {
++      if (sheet.sum != all) continue;
++      auto& set = sets.emplace_back();
++      for (const auto& spot : sheet.places) {
++        if (!spot.letter) continue;
++        Found& f = set.emplace_back();
++        f.letter = spot.letter, f.left = spot.left, f.top = spot.top, f.right = spot.right, f.bottom = spot.bottom, f.known_edge = sheet.edge;
++      }
++    }
++  }
++  if (sets.empty()) {
 +    if (looks <= 64) ++looks;
 +    keep(sum);
      return;
    }
    const Coding coding = CodingOf(t.format);
-@@ -398,8 +445,8 @@
+@@ -369,7 +445,7 @@
+     for (const auto& set : sets)
+       for (const Found& button : set) {
+         const Box box{static_cast<float>(button.left) * across, static_cast<float>(button.top) * down, static_cast<float>(button.right) * across, static_cast<float>(button.bottom) * down};
+-        Draw(picture, button.letter, box, button.flipped);
++        Draw(picture, button.letter, box, button.flipped, button.known_edge > 0);
+         // The old button goes, with its soft edge. What else is near it stays.
+         const auto cut = [](float v, u32 most) { return static_cast<u32>(std::clamp(v, 0.f, static_cast<float>(most))); };
+         const u32 left = cut(std::floor(box.left - 2 * across), level->width), right = cut(std::ceil(box.right + 2 * across), level->width);
+@@ -378,7 +454,7 @@
+           for (u32 x = left; x < right; ++x) {
+             const float u = (static_cast<float>(x) + 0.5f - (box.left + box.right) / 2) / (box.right - box.left) * 2, v = (static_cast<float>(y) + 0.5f - (box.top + box.bottom) / 2) / (box.bottom - box.top) * 2;
+             Rgba& p = pixels[y * level->width + x];
+-            if (std::hypot(u, v) < 1.12f || p.a < 128) p = {0, 0, 0, 0};
++            if (std::hypot(u, v) < (button.known_edge > 0 ? button.known_edge : 1.12f) || (p.a < 128 && button.known_edge == 0)) p = {0, 0, 0, 0};
+             blocks[y / level->pixels * level->columns + x / level->pixels] = 1;
+           }
+       }
+@@ -398,8 +474,8 @@
          else if (old.a) out[k] = old, alpha[k] = static_cast<float>(old.a) / 255, only_new = false;
        }
        u8 bytes[16];
@@ -219,7 +266,7 @@
        } else {
          EncodeBlock(coding, grey, alpha, bytes);
          if (!only_new) EncodeColours(out, bytes);
-@@ -409,8 +456,14 @@
+@@ -409,8 +485,14 @@
      }
      changed.push_back({level->address, level->bytes});
    }
@@ -236,7 +283,7 @@
  }
  
  bool ButtonIcons::Replace(const Seen& seen, bool flipped, Ranges& changed) {
-@@ -437,11 +490,12 @@
+@@ -437,11 +519,12 @@
          if (px >= level->width || py >= level->height) continue;
          const Pixel& p = picture.pixels[py * level->width + px];
          alpha[k] = p.alpha, grey[k] = p.alpha > 0 ? p.grey / p.alpha : 0;
@@ -288,16 +335,73 @@
  }  // namespace rex::gpu
 --- a/src/gpu/xenos/pipeline/texture/button_letter.h
 +++ b/src/gpu/xenos/pipeline/texture/button_letter.h
-@@ -23,6 +23,8 @@
+@@ -23,6 +23,9 @@
    float score = 0;
    u32 left = 0, top = 0, right = 0, bottom = 0;
    bool flipped = false;  // upside down, as some games keep all their pictures
 +  bool solid = false;    // on a ground of one grey instead of a clear one
 +  u8 ground = 0;
++  float known_edge = 0;  // where the place is known: how far from its middle the old button goes, 1 being the box, which the new icon fills
  };
  
  /// The same picture upside down.
-@@ -307,14 +309,118 @@
+@@ -150,8 +153,8 @@
+   if (static_cast<float>(wrong) > 0.03f * w * h) return found;
+ 
+   // 2. A sign in its middle that differs from the ground: in colour, by being brighter, or by being darker. Shine on the button disturbs the
+-  // first one, and a coloured letter the others, so each is tried. The last way counts only
+-  // what is almost as bright as the brightest part, for buttons with a bright shine.
++  // first one, and a coloured letter the others, so each is tried. The last two count only
++  // what is almost as bright as the brightest part, for buttons with a bright shine, or almost as dark as the darkest, for ones with a shadow.
+   struct Sample {
+     char letter;
+     Grid grid;
+@@ -175,18 +178,40 @@
+   const int red = ground([](const Rgba& p) { return static_cast<int>(p.r); }), green = ground([](const Rgba& p) { return static_cast<int>(p.g); });
+   const int blue = ground([](const Rgba& p) { return static_cast<int>(p.b); }), lightest = ground(light), darkest = ground(dark);
+   std::vector<float> differs(pixels.size()), sorted(inside.size());
+-  int brightest = 0;
+-  for (u32 i : inside) brightest = std::max(brightest, light(pixels[i]));
+-  for (int way = 0; way < 4; ++way) {
++  int brightest = 0, blackest = 255;
++  for (u32 i : inside) brightest = std::max(brightest, light(pixels[i])), blackest = std::min(blackest, dark(pixels[i]));
++  for (int way = 0; way < 5; ++way) {
+     for (size_t n = 0; n < inside.size(); ++n) {
+       const Rgba& p = pixels[inside[n]];
+-      const int d = way == 0 ? (std::abs(p.r - red) + std::abs(p.g - green) + std::abs(p.b - blue)) / 3 : way == 1 ? light(p) - lightest : way == 2 ? darkest - dark(p) : light(p) - lightest - (brightest - lightest) * 3 / 5;
++      const int d = way == 0 ? (std::abs(p.r - red) + std::abs(p.g - green) + std::abs(p.b - blue)) / 3 : way == 1 ? light(p) - lightest : way == 2 ? darkest - dark(p) : way == 3 ? light(p) - lightest - (brightest - lightest) * 3 / 5 : darkest - dark(p) - (darkest - blackest) * 2 / 5;
+       sorted[n] = differs[inside[n]] = static_cast<float>(std::max(d, 0));
+     }
+     const auto strong = sorted.begin() + static_cast<ptrdiff_t>(sorted.size() * 9 / 10);
+     std::nth_element(sorted.begin(), strong, sorted.end());
+     const float full = *strong;
+     if (full < 30) continue;
++    if (way == 4) {  // a dark rim, and what is joined to it, is not part of the letter
++      std::vector<u8> marked(pixels.size());
++      for (u32 i : inside) marked[i] = differs[i] > full / 2;
++      std::vector<u32> open;
++      const auto near = [&](u32 i, auto&& visit) {
++        for (u32 next : {i - 1, i + 1, i - width, i + width})
++          if (next < pixels.size()) visit(next);
++      };
++      std::vector<u8> within(pixels.size());
++      for (u32 i : inside) within[i] = 1;
++      for (u32 i : inside)
++        near(i, [&](u32 next) {
++          if (marked[i] && !within[next] && static_cast<float>(darkest - dark(pixels[next]) - (darkest - blackest) * 2 / 5) > full / 2) marked[i] = 0, differs[i] = 0, open.push_back(i);
++        });
++      while (!open.empty()) {
++        const u32 i = open.back();
++        open.pop_back();
++        near(i, [&](u32 next) {
++          if (marked[next]) marked[next] = 0, differs[next] = 0, open.push_back(next);
++        });
++      }
++    }
+     u32 l = width, t = height, r = 0, b = 0;
+     for (u32 i : inside)
+       if (differs[i] > full / 2) l = std::min(l, i % width), t = std::min(t, i / width), r = std::max(r, i % width + 1), b = std::max(b, i / width + 1);
+@@ -307,14 +332,118 @@
    return down;
  }
  
@@ -419,7 +523,7 @@
    };
    std::vector<Button> buttons;
    std::vector<u8> seen(pixels.size());
-@@ -344,68 +450,89 @@
+@@ -344,68 +473,89 @@
      buttons.push_back(std::move(b));
    }
  
@@ -550,6 +654,39 @@
      }
      sets.push_back(set);
    }
+--- a/src/gpu/xenos/pipeline/texture/button_picture.h
++++ b/src/gpu/xenos/pipeline/texture/button_picture.h
+@@ -143,15 +143,16 @@
+   std::vector<Pixel> pixels;
+ };
+ 
+-/// Draws the icon into the box, without changing its proportions.
+-inline void Draw(Picture& picture, char letter, Box to, bool flipped = false) {
++/// Draws the icon into the box, without changing its proportions, unless it is "stretched" to fill the box.
++inline void Draw(Picture& picture, char letter, Box to, bool flipped = false, bool stretched = false) {
+   const auto layers = Layers(Shape(letter));
+   Box all{1e9f, 1e9f, -1e9f, -1e9f};
+   for (const Layer& layer : layers)
+     for (const Line& l : layer.lines) all = {std::min(all.left, l.b.x), std::min(all.top, l.b.y), std::max(all.right, l.b.x), std::max(all.bottom, l.b.y)};
+-  const float scale = std::min((to.right - to.left) / (all.right - all.left), (to.bottom - to.top) / (all.bottom - all.top));
+-  const float dx = (to.left + to.right - scale * (all.left + all.right)) / 2, dy = (to.top + to.bottom - scale * (all.top + all.bottom)) / 2;
+-  const auto down = [&](float y) { return flipped ? to.top + to.bottom - (y * scale + dy) : y * scale + dy; };
++  float wide = (to.right - to.left) / (all.right - all.left), tall = (to.bottom - to.top) / (all.bottom - all.top);
++  if (!stretched) wide = tall = std::min(wide, tall);
++  const float dx = (to.left + to.right - wide * (all.left + all.right)) / 2, dy = (to.top + to.bottom - tall * (all.top + all.bottom)) / 2;
++  const auto down = [&](float y) { return flipped ? to.top + to.bottom - (y * tall + dy) : y * tall + dy; };
+   constexpr int kRows = 8;  // in a pixel. Across, the covered part is exact
+   std::vector<float> crossings, cover(picture.width);
+   const float first = std::max(0.f, to.left), last = std::min(static_cast<float>(picture.width), to.right);
+@@ -164,7 +165,7 @@
+         crossings.clear();
+         for (const Line& l : layer.lines) {
+           const float ya = down(l.a.y), yb = down(l.b.y);
+-          if ((ya > at) != (yb > at)) crossings.push_back((l.a.x + (l.b.x - l.a.x) * (at - ya) / (yb - ya)) * scale + dx);
++          if ((ya > at) != (yb > at)) crossings.push_back((l.a.x + (l.b.x - l.a.x) * (at - ya) / (yb - ya)) * wide + dx);
+         }
+         std::sort(crossings.begin(), crossings.end());
+         for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
 --- a/tests/unit/gpu/button_icons_test.cpp
 +++ b/tests/unit/gpu/button_icons_test.cpp
 @@ -78,6 +78,14 @@
@@ -567,7 +704,7 @@
      }
      return;
    }
-@@ -315,9 +323,137 @@
+@@ -315,11 +323,166 @@
            CHECK(icons.Look(t).size() == 1);
            CHECK(Bytes(title, kBase, length) == after);
          }
@@ -576,6 +713,33 @@
 +  }
 +}
 +
++REX_TEST_CASE_METHOD(Fixture, "Black letters with a shadow and a dark rim are read", "[gpu]") {
++  constexpr u32 kButton = 24, kSize = 128;
++  std::vector<Rgba> sheet(kSize * kSize, Rgba{0, 0, 0, 0});
++  for (u32 i = 0; i < 4; ++i) {
++    const auto white = Button("ABXY"[i], kButton);
++    const auto letter = [&](u32 x, u32 y) { return white[y * kButton + x].r == 255; };
++    for (u32 y = 0; y < kButton; ++y) {
++      for (u32 x = 0; x < kButton; ++x) {
++        Rgba p = white[y * kButton + x];
++        if (!p.a) continue;
++        const auto part = [&](int of) { p.r = static_cast<u8>(p.r / of), p.g = static_cast<u8>(p.g / of), p.b = static_cast<u8>(p.b / of); };
++        if (letter(x, y)) p = {4, 4, 4, 255};
++        else if (std::hypot(static_cast<float>(x) - 11.5f, static_cast<float>(y) - 11.5f) > 9) part(6);
++        else if (x >= 2 && letter(x - 2, y)) part(2);
++        sheet[(20 + y) * kSize + 4 + i * 30 + x] = p;
+       }
+     }
+   }
++  const auto sets = FindSets(sheet, kSize, kSize);
++  REQUIRE(sets.size() == 1);
++  REQUIRE(sets[0].size() == 4);
++  for (const Found& f : sets[0]) {
++    CHECK_FALSE(f.flipped);
++    CHECK(f.letter == "ABXY"[f.left / 30]);
++  }
+ }
+ 
 +REX_TEST_CASE_METHOD(Fixture, "Buttons in a picture of letters that grows change one after another", "[gpu]") {
 +  auto& memory = rex::test::GetTestMemory();
 +  rex::test::FakeTitleContext title(memory);
@@ -654,7 +818,7 @@
 +        if (far < 18) out[y * kSize + x] = {244, 244, 244, 255};  // a glow
 +        if (x >= 5 && y >= 5 && x < 5 + kButton && y < 5 + kButton)
 +          if (const Rgba& p = button[(y - 5) * kButton + x - 5]; p.a) out[y * kSize + x] = p;
-       }
++      }
 +    return out;
 +  };
 +  const auto pixel = [&](const ButtonIcons::Texture& t, u32 x, u32 y) {
@@ -692,7 +856,7 @@
 +        else if (p.a) out[y * kSize + x] = {0, 0, 0, static_cast<u8>(far > 10 ? 110 : 10)};  // clear in its middle
 +      }
 +      out[y * kSize] = {0, 0, 0, 150};
-     }
++    }
 +    return out;
 +  };
 +  ButtonIcons icons(title);
@@ -700,8 +864,10 @@
 +    const auto t = Describe(kBase + i * 0x10000, kSize, Format::k_8_8_8_8, true);
 +    Put(title, t, picture("ABXY"[i]));
 +    CHECK(icons.Look(t).size() == (i == 3 ? 4u : 0u));
-   }
++  }
 +  CHECK(icons.replaced() == 4);
- }
- 
++}
++
  REX_TEST_CASE_METHOD(Fixture, "Found kinds of buttons are remembered in a file", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
