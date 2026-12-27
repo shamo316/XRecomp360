@@ -213,7 +213,9 @@ public actor PS5Installer {
         }
         if done[PS5SetupStep.graphics.rawValue] == nil {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try Recompiler.requireSpace(Self.spaceNeeded - Self.size(root), at: root)
+            try Recompiler.requireSpace(Self.spaceNeeded - Self.size(root), at: root, suggestion: "Free some space on this disk and choose Set Up again.")
+        } else {
+            try Recompiler.requireSpace(4 << 30, at: root, suggestion: "Free some space on this disk and choose Continue Setup again.")
         }
         // The app is for Apple silicon only, but Xcode also compiles a package for Intel in a Release build, and this class is missing there.
         #if arch(arm64)

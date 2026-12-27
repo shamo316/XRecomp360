@@ -15,7 +15,7 @@ ID=$(param contentId); TITLE_ID=$(param titleId); VERSION=$(param contentVersion
 WORK=$(mktemp -d "$OUT/.make-pkg.XXXXXX"); trap 'rm -rf "$WORK"' EXIT; mkdir "$WORK/temp" "$WORK/pkg"
 # UltraPack adds a file sce_sys/about/right.sprx of its own that looks like one of Sony's encrypted modules. We do not hand that on:
 # a line of text takes its place. The copy shares its data with the app folder (APFS), so it takes no room.
-cp -cR "$APP" "$WORK/app"; find "$WORK/app" -name .DS_Store -delete; mkdir -p "$WORK/app/sce_sys/about"
+cp -cR "$APP" "$WORK/app"; find "$WORK/app" \( -name .DS_Store -o -name '._*' \) -delete; mkdir -p "$WORK/app/sce_sys/about"
 [ -f "$WORK/app/sce_sys/about/right.sprx" ] || echo "Made with PS5 RecompForge. No Sony module is included." > "$WORK/app/sce_sys/about/right.sprx"
 ultrapkg build "$WORK/app" "$WORK/pkg" --content-id "$ID" --title-id "$TITLE_ID" --title "$TITLE" --version "$VERSION" --level "${LEVEL:-4}" --temp "$WORK/temp" > "$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log"; exit 1; }
 set -- "$WORK"/pkg/*.pkg; [ $# = 1 ] && [ -f "$1" ] || { echo "No package was made"; exit 1; }
@@ -26,7 +26,7 @@ grep -v "^\[blocks\]" "$WORK/blocks.log" || true
 [ $BLOCKS = 0 ] && grep -q '"bad":0,' "$WORK/blocks.log" || { echo "The check of the package's blocks failed"; exit 1; }
 echo "=== Check of Packwright"; "$PACKWRIGHT" verify "$1"
 echo "=== Unpacked again and compared"; ultrapkg extract-inner "$1" "$WORK/back" > "$WORK/back.log" 2>&1 || { tail -5 "$WORK/back.log"; exit 1; }
-(cd "$APP" && find . -type f ! -path './sce_sys/*' ! -name .DS_Store | sort) > "$WORK/files"
+(cd "$APP" && find . -type f ! -path './sce_sys/*' ! -name .DS_Store ! -name '._*' | sort) > "$WORK/files"
 # UltraPack writes the PS5's magic number at the start and the signature data at the end of a program, so only what is between is compared.
 middle() { tail -c +5 "$1" | head -c $(($(stat -f %z "$APP/$NAME") - 1028)) | shasum -a 256; }
 COUNT=0

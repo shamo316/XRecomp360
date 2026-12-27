@@ -10,6 +10,8 @@
 #include "shader_copies.h"
 #include "shell.h"
 
+#include <rex/kernel/sleep_counts.h>
+
 #include <algorithm>
 
 #ifdef __PROSPERO__
@@ -22,6 +24,8 @@ extern "C" {
 
 namespace {
 
+const std::chrono::steady_clock::time_point log_start = std::chrono::steady_clock::now();
+
 /// Copies ReXGlue's own messages into the log, up to a limit so that a message in every picture cannot fill the storage.
 class LogCopy final : public rex::log::ILogSink {
  public:
@@ -31,7 +35,7 @@ class LogCopy final : public rex::log::ILogSink {
     const int number = ++lines_;
     if (number == kMost) Say("From here on only errors are written.");
     if (number >= kMost && (message.level < rex::log::Level::kError || number >= 2 * kMost)) return;
-    const double time = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+    const double time = std::chrono::duration<double>(std::chrono::steady_clock::now() - log_start).count();
     Say("%8.2f %d %.*s: %.*s", time, int(message.level), int(message.category.size()), message.category.data(), int(std::min<size_t>(message.text.size(), 500)), message.text.data());
   }
   void Flush() override {}
@@ -39,7 +43,6 @@ class LogCopy final : public rex::log::ILogSink {
  private:
   static constexpr int kMost = 20000;
   std::atomic<int> lines_ = 0;
-  std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
 };
 LogCopy log_copy;
 
@@ -61,9 +64,20 @@ void WritePicture(int seconds) {
 }
 #endif
 
+/// Why the longest gaps between two pictures were there. Nothing sent means that the game itself was busy or waited, such as while it loads.
+void SayPauses() {
+  for (const auto& pause : rex::gpu::vulkan::picture_counts.TakePauses()) {
+    // The parts can overlap: the wait for results is mostly also one for the graphics processor.
+    Say("Pause: %.0f ms until %.2f, the game sent nothing for %.0f ms and waited for a value for %.0f ms, new shaders %.0f ms and %.0f ms to translate them, graphics processor %.0f ms, results %.0f ms, %.1f MB loaded, %.1f MB stored, longest file access %.0f ms",
+        pause.all_us / 1e3, std::chrono::duration<double>(pause.end - log_start).count(), pause.had_no_work_us / 1e3, pause.waited_for_title_us / 1e3, pause.waited_for_shaders_us / 1e3,
+        pause.translated_us / 1e3, pause.waited_us / 1e3, pause.waited_for_results_us / 1e3, pause.loaded_bytes / 1e6, pause.stored_bytes / 1e6, pause.longest_file_us / 1e3);
+  }
+}
+
 /// How evenly the game finished its pictures since the last call.
 void SayPictures() {
   auto& counts = rex::gpu::vulkan::picture_counts;
+  SayPauses();
   unsigned n[6], all = 0;
   for (size_t i = 0; i < counts.times.size(); ++i) all += n[i] = counts.times[i].exchange(0);
   Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
@@ -78,6 +92,10 @@ void SayPictures() {
       waited_us / 1e3, counts.shaders_improved.exchange(0), counts.halves_made.exchange(0), counts.halves_known.exchange(0));
   Say("Waits: %.1f s for the pace or a value of the game, %u late pictures went on at once, %.1f s for what is visible", counts.waited_for_title_us.exchange(0) / 1e6,
       counts.blanks_early.exchange(0), counts.waited_for_queries_us.exchange(0) / 1e6);
+  // On a console these sleeps would have cost nothing. All of the yields slept until V0.5.5.
+  auto& sleeps = rex::kernel::sleep_counts;
+  Say("Short sleeps: a background thread of the game stepped aside %u times and slept %u times, for %.2f s", sleeps.yields.exchange(0), sleeps.sleeps.exchange(0),
+      sleeps.slept_us.exchange(0) / 1e6);
   unsigned stayed[5];
   for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
   Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],

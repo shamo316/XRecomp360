@@ -1,0 +1,365 @@
+--- a/include/rex/filesystem/file_counts.h
++++ b/include/rex/filesystem/file_counts.h
+@@ -0,0 +1,36 @@
++/**
++ * @file        rex/filesystem/file_counts.h
++ *
++ * Added for XRecomp360: what the title loads and stores, to tell why a picture took long.
++ */
++
++#pragma once
++
++#include <atomic>
++#include <chrono>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::filesystem {
++
++/** Counted by the threads of the title. The byte counts only grow. */
++struct FileCounts {
++  std::atomic<u64> loaded_bytes = 0;
++  std::atomic<u64> stored_bytes = 0;
++  std::atomic<u32> longest_us = 0; /**< The longest single call since the last picture. */
++
++  void Add(std::atomic<u64>& bytes, u64 count, std::chrono::steady_clock::time_point from) {
++    bytes += count;
++    const u32 us = static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(
++                                        std::chrono::steady_clock::now() - from)
++                                        .count());
++    u32 longest = longest_us;
++    while (us > longest && !longest_us.compare_exchange_weak(longest, us)) {
++    }
++  }
++};
++
++inline REX_KERNEL_API FileCounts file_counts; /**< Exported, so that all libraries share it. */
++
++}  // namespace rex::filesystem
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -10,7 +10,11 @@
+ #include <atomic>
+ #include <chrono>
+ #include <ctime>
++#include <mutex>
++#include <utility>
++#include <vector>
+ 
++#include <rex/filesystem/file_counts.h>
+ #include <rex/types.h>
+ 
+ namespace rex::gpu::vulkan {
+@@ -21,6 +25,15 @@
+                               .count());
+ }
+ 
++/** What happened while the title finished no picture for long. Parts can overlap. */
++struct Pause {
++  std::chrono::steady_clock::time_point end;
++  u32 all_us, had_no_work_us, waited_for_title_us, waited_for_shaders_us, translated_us, waited_us,
++      waited_for_results_us;
++  u64 loaded_bytes, stored_bytes;
++  u32 longest_file_us;
++};
++
+ /** Counted by the graphics threads, read and set back to 0 by the program. */
+ struct PictureCounts {
+   /** Pictures by the time since the one before: up to 20, 28, 38, 55, 100 ms, and longer. */
+@@ -33,6 +46,7 @@
+   std::atomic<u32> recorded_us = 0; /**< Time of the thread that writes the driver's commands. */
+   std::atomic<u32> draws = 0;
+   std::atomic<u32> waited_for_shaders_us = 0;
++  std::atomic<u32> translated_us = 0; /**< Time that the thread translated new shaders of the title. */
+   std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
+   std::atomic<u32> longest_shader_us = 0;
+   std::atomic<u32> all_shaders_us = 0;
+@@ -55,6 +69,12 @@
+     }
+   }
+ 
++  /** The pauses since the last call, at most kMostPauses of them. */
++  std::vector<Pause> TakePauses() {
++    std::lock_guard lock(pauses_lock_);
++    return std::exchange(pauses_, {});
++  }
++
+   /** Call once per finished picture, on the graphics thread. */
+   void Finished() {
+     constexpr std::array<u32, 5> kLimits = {20000, 28000, 38000, 55000, 100000};
+@@ -70,6 +90,7 @@
+       if (us > longest_us) {
+         longest_us = us;
+       }
++      NotePause(now, us);
+     }
+     last_ = now;
+     timespec used{};
+@@ -83,6 +104,35 @@
+   }
+ 
+  private:
++  static constexpr u32 kPauseUs = 200000;
++  static constexpr size_t kMostPauses = 4;
++
++  /** Compares the counts with those at the picture before. */
++  void NotePause(std::chrono::steady_clock::time_point now, u32 us) {
++    const auto& files = filesystem::file_counts;
++    const std::array<u64, 8> counts = {had_no_work_us, waited_for_title_us, waited_for_shaders_us,
++                                       translated_us, waited_us, waited_for_results_us,
++                                       files.loaded_bytes, files.stored_bytes};
++    const u32 longest_file_us = filesystem::file_counts.longest_us.exchange(0);
++    // The program sets a count back to 0 now and then.
++    const auto since = [&](size_t i) {
++      return counts[i] >= counts_before_[i] ? counts[i] - counts_before_[i] : counts[i];
++    };
++    if (us >= kPauseUs) {
++      std::lock_guard lock(pauses_lock_);
++      if (pauses_.size() < kMostPauses) {
++        pauses_.push_back({now, us, static_cast<u32>(since(0)), static_cast<u32>(since(1)),
++                           static_cast<u32>(since(2)), static_cast<u32>(since(3)),
++                           static_cast<u32>(since(4)), static_cast<u32>(since(5)), since(6),
++                           since(7), longest_file_us});
++      }
++    }
++    counts_before_ = counts;
++  }
++
++  std::mutex pauses_lock_;
++  std::vector<Pause> pauses_;
++  std::array<u64, 8> counts_before_{};
+   u64 last_used_us_ = 0;
+   std::chrono::steady_clock::time_point last_{};
+ };
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -184,6 +184,10 @@
+     }
+   }
+ 
++  // The compiler's first use takes tens of milliseconds, which a picture would wait for.
++  GetTessellationVertexShader(false);
++  GetTessellationVertexShader(true);
++
+   return true;
+ }
+ 
+@@ -836,6 +840,9 @@
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
+              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
++  const auto from = std::chrono::steady_clock::now();
++  const bool is_new =
++      !vertex_shader->IsTranslated() || (pixel_shader && !pixel_shader->IsTranslated());
+   if (!vertex_shader->IsTranslated()) {
+     vertex_shader->GetShader().AnalyzeUcode(
+         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+@@ -857,6 +864,9 @@
+     if (!pixel_shader->IsValid()) {
+       return false;
+     }
++  }
++  if (is_new) {
++    gpu::vulkan::picture_counts.translated_us += gpu::vulkan::MicrosecondsSince(from);
+   }
+   return true;
+ }
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -12,6 +12,7 @@
+ #include <rex/filesystem/directory.h>
+ #include <rex/filesystem/file_stat.h>
+ #include <rex/filesystem/file.h>
++#include <rex/filesystem/file_counts.h>
+ #include <rex/filesystem/file_system.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/string/text.h>
+@@ -24,6 +25,7 @@
+ #include <rex/kernel/object/file_object.h>
+ #include <rex/platform/sync.h>
+ 
++#include <chrono>
+ #include <span>
+ #include "kernel/title_state.h"
+ 
+@@ -83,6 +85,7 @@
+                 memory::PageAccess::kReadWrite) {
+           result = X_STATUS_ACCESS_VIOLATION;
+         } else {
++          const auto read_from = std::chrono::steady_clock::now();
+           auto read = file->Read(
+               std::span<u8>(buffer_physical_heap
+                                 ? memory->TranslatePhysical(
+@@ -92,6 +95,7 @@
+               byte_offset);
+           if (read) {
+             bytes_read = *read;
++            filesystem::file_counts.Add(filesystem::file_counts.loaded_bytes, bytes_read, read_from);
+           } else {
+             result = ToXStatus(read.error());
+           }
+@@ -267,12 +271,14 @@
+     static_cast<void>(*static_cast<const volatile u8*>(
+         StateOf(runtime).GetAddressSpace()->TranslateVirtual(static_cast<u32>(at))));
+   }
++  const auto write_from = std::chrono::steady_clock::now();
+   auto written = file->Write(
+       std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
+                           buffer_length),
+       byte_offset);
+   if (written) {
+     bytes_written = *written;
++    filesystem::file_counts.Add(filesystem::file_counts.stored_bytes, bytes_written, write_from);
+   } else {
+     result = ToXStatus(written.error());
+   }
+--- a/thirdparty/excrypt/src/excrypt_sha.c
++++ b/thirdparty/excrypt/src/excrypt_sha.c
+@@ -9,58 +9,66 @@
+ 
+ // SHA1 code based on https://github.com/mohaps/TinySHA1
+ 
+-void sha1_process_block(EXCRYPT_SHA_STATE* state)
+-{
+-  uint32_t w[80];
+-  for (size_t i = 0; i < 16; i++) {
+-    w[i] = (state->buffer[i * 4 + 0] << 24);
+-    w[i] |= (state->buffer[i * 4 + 1] << 16);
+-    w[i] |= (state->buffer[i * 4 + 2] << 8);
+-    w[i] |= (state->buffer[i * 4 + 3]);
+-  }
+-  for (size_t i = 16; i < 80; i++) {
+-    w[i] = ROTL32((w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]), 1);
+-  }
++// XRecomp360: a title can take the checksum of many megabytes between two pictures, so whole blocks are
++// read where they are, and each kind of round has its own steps.
++#define SHA1_WORD(i) (w[(i) & 15] = ROTL32((w[((i) + 13) & 15] ^ w[((i) + 8) & 15] ^ w[((i) + 2) & 15] ^ w[(i) & 15]), 1))
++#define SHA1_ROUND(a, b, c, d, e, f, k, word) \
++  (e) += ROTL32((a), 5) + (f) + (k) + (word); \
++  (b) = ROTL32((b), 30)
++#define SHA1_FIVE(round, i) \
++  round(a, b, c, d, e, i); \
++  round(e, a, b, c, d, (i) + 1); \
++  round(d, e, a, b, c, (i) + 2); \
++  round(c, d, e, a, b, (i) + 3); \
++  round(b, c, d, e, a, (i) + 4)
++#define SHA1_CHOOSE(b, c, d) ((d) ^ ((b) & ((c) ^ (d))))
++#define SHA1_MAJORITY(b, c, d) (((b) & (c)) | ((d) & ((b) | (c))))
++#define SHA1_FIRST(a, b, c, d, e, i) SHA1_ROUND(a, b, c, d, e, SHA1_CHOOSE(b, c, d), 0x5A827999, w[i])
++#define SHA1_CHOICE(a, b, c, d, e, i) SHA1_ROUND(a, b, c, d, e, SHA1_CHOOSE(b, c, d), 0x5A827999, SHA1_WORD(i))
++#define SHA1_PARITY(a, b, c, d, e, i) SHA1_ROUND(a, b, c, d, e, (b) ^ (c) ^ (d), 0x6ED9EBA1, SHA1_WORD(i))
++#define SHA1_MOST(a, b, c, d, e, i) SHA1_ROUND(a, b, c, d, e, SHA1_MAJORITY(b, c, d), 0x8F1BBCDC, SHA1_WORD(i))
++#define SHA1_LAST(a, b, c, d, e, i) SHA1_ROUND(a, b, c, d, e, (b) ^ (c) ^ (d), 0xCA62C1D6, SHA1_WORD(i))
+ 
+-  uint32_t a = state->state[0];
+-  uint32_t b = state->state[1];
+-  uint32_t c = state->state[2];
+-  uint32_t d = state->state[3];
+-  uint32_t e = state->state[4];
+-
+-  for (int i = 0; i < 80; ++i) {
+-    uint32_t f = 0;
+-    uint32_t k = 0;
+-
+-    if (i < 20) {
+-      f = (b & c) | (~b & d);
+-      k = 0x5A827999;
++static void sha1_process_blocks(uint32_t* state, const uint8_t* input, size_t count)
++{
++  uint32_t w[16];
++  for (; count != 0; count--, input += 64) {
++    uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
++    for (size_t i = 0; i < 16; i++) {
++      w[i] = ((uint32_t)input[i * 4] << 24) | ((uint32_t)input[i * 4 + 1] << 16) |
++             ((uint32_t)input[i * 4 + 2] << 8) | input[i * 4 + 3];
+     }
+-    else if (i < 40) {
+-      f = b ^ c ^ d;
+-      k = 0x6ED9EBA1;
+-    }
+-    else if (i < 60) {
+-      f = (b & c) | (b & d) | (c & d);
+-      k = 0x8F1BBCDC;
+-    }
+-    else {
+-      f = b ^ c ^ d;
+-      k = 0xCA62C1D6;
+-    }
+-    uint32_t temp = ROTL32(a, 5) + f + e + k + w[i];
+-    e = d;
+-    d = c;
+-    c = ROTL32(b, 30);
+-    b = a;
+-    a = temp;
++    SHA1_FIVE(SHA1_FIRST, 0);
++    SHA1_FIVE(SHA1_FIRST, 5);
++    SHA1_FIVE(SHA1_FIRST, 10);
++    SHA1_FIRST(a, b, c, d, e, 15);
++    SHA1_CHOICE(e, a, b, c, d, 16);
++    SHA1_CHOICE(d, e, a, b, c, 17);
++    SHA1_CHOICE(c, d, e, a, b, 18);
++    SHA1_CHOICE(b, c, d, e, a, 19);
++    SHA1_FIVE(SHA1_PARITY, 20);
++    SHA1_FIVE(SHA1_PARITY, 25);
++    SHA1_FIVE(SHA1_PARITY, 30);
++    SHA1_FIVE(SHA1_PARITY, 35);
++    SHA1_FIVE(SHA1_MOST, 40);
++    SHA1_FIVE(SHA1_MOST, 45);
++    SHA1_FIVE(SHA1_MOST, 50);
++    SHA1_FIVE(SHA1_MOST, 55);
++    SHA1_FIVE(SHA1_LAST, 60);
++    SHA1_FIVE(SHA1_LAST, 65);
++    SHA1_FIVE(SHA1_LAST, 70);
++    SHA1_FIVE(SHA1_LAST, 75);
++    state[0] += a;
++    state[1] += b;
++    state[2] += c;
++    state[3] += d;
++    state[4] += e;
+   }
++}
+ 
+-  state->state[0] += a;
+-  state->state[1] += b;
+-  state->state[2] += c;
+-  state->state[3] += d;
+-  state->state[4] += e;
++void sha1_process_block(EXCRYPT_SHA_STATE* state)
++{
++  sha1_process_blocks(state->state, state->buffer, 1);
+ }
+ 
+ void sha1_process_byte(EXCRYPT_SHA_STATE* state, uint8_t octet)
+@@ -85,9 +93,29 @@
+ 
+ void ExCryptShaUpdate(EXCRYPT_SHA_STATE* state, const uint8_t* input, uint32_t input_size)
+ {
+-  for (uint32_t i = 0; i < input_size; i++)
++  uint32_t used = state->count & 0x3F;
++  state->count += input_size;
++  if (used != 0)
+   {
+-    sha1_process_byte(state, input[i]);
++    uint32_t part = min(64 - used, input_size);
++    memcpy(state->buffer + used, input, part);
++    input += part;
++    input_size -= part;
++    if (used + part < 64)
++    {
++      return;
++    }
++    sha1_process_block(state);
++  }
++  if (input_size >= 64)
++  {
++    uint32_t whole = input_size & ~0x3Fu;
++    sha1_process_blocks(state->state, input, whole / 64);
++    memcpy(state->buffer, input + whole - 64, 64);  // the title can see the state
++  }
++  if ((input_size & 0x3F) != 0)
++  {
++    memcpy(state->buffer, input + (input_size & ~0x3Fu), input_size & 0x3F);
+   }
+ }
+ 

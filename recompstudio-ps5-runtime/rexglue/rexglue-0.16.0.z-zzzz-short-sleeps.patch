@@ -1,0 +1,67 @@
+--- a/include/rex/kernel/sleep_counts.h
++++ b/include/rex/kernel/sleep_counts.h
+@@ -0,0 +1,25 @@
++/**
++ * @file        rex/kernel/sleep_counts.h
++ *
++ * Added for XRecomp360: how often the title only offers its place to other threads.
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::kernel {
++
++/** Delays of 0 by threads below the normal priority. Read and set back to 0 by the program. */
++struct SleepCounts {
++  std::atomic<u32> yields = 0; /**< All of them. */
++  std::atomic<u32> sleeps = 0; /**< Those that slept. */
++  std::atomic<u32> slept_us = 0;
++};
++
++inline REX_KERNEL_API SleepCounts sleep_counts; /**< Exported, so that all libraries share it. */
++
++}  // namespace rex::kernel
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -32,6 +32,7 @@
+ #include <rex/ppc/recompiled_code.h>
+ #include <rex/ppc/seh.h>
+ #include <rex/kernel/function_dispatcher.h>
++#include <rex/kernel/sleep_counts.h>
+ #include <rex/kernel/thread_state.h>
+ #include <rex/kernel/xboxkrnl.h>
+ #include <rex/kernel/object/kernel_thread.h>
+@@ -1129,10 +1130,25 @@
+     }
+   } else {
+     if (duration == std::chrono::microseconds::zero()) {
+-      // A thread below the normal guest priority sleeps instead of yielding. The guest scale puts
+-      // normal at 0, unlike the host values of rex::platform::ThreadPriority.
++      // A thread below the normal guest priority also sleeps now and then, so that it cannot keep a
++      // processor for itself. Not each time, because some titles do this once per object in a long
++      // loop. The guest scale puts normal at 0, unlike the host values of
++      // rex::platform::ThreadPriority.
++      constexpr u32 kYieldsPerSleep = 16;
++      thread_local u32 yields = 0;
+       if (priority_ < 0) {
+-        rex::platform::SleepFor(std::chrono::microseconds(100));
++        ++sleep_counts.yields;
++        if (++yields % kYieldsPerSleep == 0) {
++          const auto from = std::chrono::steady_clock::now();
++          rex::platform::SleepFor(std::chrono::microseconds(100));
++          ++sleep_counts.sleeps;
++          sleep_counts.slept_us += static_cast<u32>(
++              std::chrono::duration_cast<std::chrono::microseconds>(
++                  std::chrono::steady_clock::now() - from)
++                  .count());
++        } else {
++          rex::platform::MaybeYield();
++        }
+       } else {
+         rex::platform::MaybeYield();
+       }

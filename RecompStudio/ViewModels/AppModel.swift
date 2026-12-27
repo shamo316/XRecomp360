@@ -22,7 +22,7 @@ final class AppModel {
     let analyzer: AnalyzerModel
     let ps5: PS5Model
     let updates: UpdateModel
-    let queue = PackageQueueModel()
+    let queue: PackageQueueModel
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
@@ -45,6 +45,7 @@ final class AppModel {
         gameAnalyzer = environment.analyzer
         tools = environment.recompiler
         settings = environment.settings
+        queue = PackageQueueModel(file: environment.queueFile, logger: environment.logger)
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
         logs = LogsModel(logger: environment.logger)
@@ -55,7 +56,7 @@ final class AppModel {
         updates = UpdateModel(logger: environment.logger)
         updates.isFree = { [weak self] in
             guard let self else { return true }
-            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.open == 0 && self.queue.queue.chosen == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && !self.queue.isRunning && !self.isAskingForDiscs && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
         queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
         queue.isFree = { [weak self] in
@@ -103,6 +104,7 @@ final class AppModel {
         logs.start()
         logger.info("App", "XRecomp360 \(Bundle.main.appVersion) started on \(ProcessInfo.processInfo.operatingSystemVersionString).")
         updates.start()
+        if let kit = recompiler.ps5Kit { await tools.stopLeftLinux(kit) }
         await attempt("The project list could not be loaded") {
             try await projects.reload()
             if let id = try await store.activeProjectID() {
@@ -307,7 +309,11 @@ final class AppModel {
         let before = queue.queue.items
         var discs: [GameDisc] = [], problems: [URL: String] = [:]
         for url in urls {
-            do { discs.append(try await readDisc(at: url)) } catch {
+            do {
+                discs.append(try await readDisc(at: url))
+                if try GameSourceDetector.detect(url).kind == .discImage { problems[url] = try await Task.detached { try DiscImageChecker.warning(url) }.value }
+            } catch {
+                discs.removeAll { $0.url == url }
                 discs.append(GameDisc(url: url))
                 let problem = AppError.wrap(error, title: "The game could not be read", suggestion: "")
                 problems[url] = "\(problem.title). \(problem.explanation)"
@@ -315,7 +321,8 @@ final class AppModel {
         }
         queue.add(discs)
         for item in queue.queue.items where item.state == .chosen && urls.contains(where: { url in item.discs.contains { $0.url == url } }) {
-            if let problem = problems[item.url] { queue.warn(item.id, [problem]) }
+            let found = item.discs.compactMap { problems[$0.url] }
+            if !found.isEmpty { queue.warn(item.id, found) }
             await complete(item.id, described: before.first { $0.id == item.id }?.url)
         }
         // These are not on the page for choosing, so it would look as if nothing had happened.
@@ -379,6 +386,7 @@ final class AppModel {
         guard let sdk = await recompiler.installedSDK() else {
             throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue could not be unpacked from the app yet.", suggestion: "")
         }
+        if source.kind == .discImage { _ = try await Task.detached { try DiscImageChecker.requireComplete(url) }.value }
         return try await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)
     }
 
@@ -419,6 +427,7 @@ final class AppModel {
 
     /// Stops the present work and starts no other game.
     func stopWork() async {
+        queue.keepAsItIs()
         async let queueEnded: Void = queue.stop()
         await recompiler.stop()
         await queueEnded
@@ -429,7 +438,7 @@ final class AppModel {
         let url = item.url
         let source = try GameSourceDetector.detect(url)
         guard let entrypoint = await knownProject(for: source)?.entrypointPath ?? source.defaultEntrypoint else { throw Self.noExecutable(url) }
-        let project = try await project(for: source, entrypoint: entrypoint)
+        let project = try await project(for: source, disc: item.discs[0], entrypoint: entrypoint)
         queue.rename(item.id, project.displayName)
         let output = PS5Output(project)
         try output.setDiscs(item.discs)
@@ -452,7 +461,7 @@ final class AppModel {
         return nil
     }
 
-    private func project(for source: GameSource, entrypoint: String) async throws -> Project {
+    private func project(for source: GameSource, disc: GameDisc, entrypoint: String) async throws -> Project {
         if let known = await knownProject(for: source) { return known }
         let name = ProjectNaming.name(of: source, title: await title(of: source))
         let suggested = ProjectNaming.suggestedRexName(for: name), rexName = ProjectNaming.isValidRexName(suggested) ? suggested : "game"
@@ -461,6 +470,8 @@ final class AppModel {
         draft.rexName = rexName
         draft.gameSource = source
         draft.entrypointPath = entrypoint
+        // The disc could not be read yet when the game was chosen before ReXGlue was set up.
+        draft.disc = disc.game == nil ? try? await readDisc(at: source.url) : disc
         return try await store.create(draft, progress: nil)
     }
 

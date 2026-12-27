@@ -11,7 +11,9 @@ final class PackageQueueModel {
         var log: URL?
     }
 
-    private(set) var queue = PackageQueue()
+    private(set) var queue = PackageQueue() { didSet { keep() } }
+    /// The games that wait were in the queue when the app ended.
+    private(set) var isFromLastTime = false
     private(set) var isRunning = false { didSet { runningChanged(isRunning) } }
     /// True while the next game waits for a sheet to be closed or for other work to end.
     private(set) var isHeld = false
@@ -22,6 +24,35 @@ final class PackageQueueModel {
     @ObservationIgnored var runningChanged: (Bool) -> Void = { _ in }
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private(set) var isStopping = false
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let logger: AppLogger
+    @ObservationIgnored private var written: Data?
+    @ObservationIgnored private var isKept = false
+
+    init(file: URL, logger: AppLogger) {
+        self.file = file
+        self.logger = logger
+        guard let data = try? Data(contentsOf: file) else { return }
+        do {
+            queue = try PackageQueue(kept: data)
+            written = data
+            isFromLastTime = queue.held > 0
+            if !queue.items.isEmpty { logger.info("Queue", "\(queue.items.count) games are still there from the last time.") }
+        } catch { logger.warning("Queue", "The kept queue could not be read: \(error.localizedDescription)") }
+    }
+
+    /// Before the app quits. The game that is stopped for that stays in the kept queue.
+    func keepAsItIs() { isKept = true }
+
+    /// After every change, so that a crash loses nothing.
+    private func keep() {
+        guard !isKept, let data = try? queue.kept(), data != written else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            written = data
+        } catch { logger.warning("Queue", "The queue could not be kept for the next time: \(error.localizedDescription)") }
+    }
 
     /// Nothing is made before `start`.
     func add(_ discs: [GameDisc]) { queue.add(discs) }
@@ -49,6 +80,7 @@ final class PackageQueueModel {
 
     /// Goes on with the games that a Cancel has held back.
     func resume() {
+        isFromLastTime = false
         queue.resume()
         runIfNeeded()
     }
@@ -72,6 +104,7 @@ final class PackageQueueModel {
 
     private func run() async {
         defer {
+            if queue.waiting > 0 { isFromLastTime = false }
             queue.holdBack()
             isHeld = false
             isRunning = false

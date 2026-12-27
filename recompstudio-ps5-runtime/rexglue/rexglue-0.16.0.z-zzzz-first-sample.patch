@@ -1,0 +1,133 @@
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -170,6 +170,26 @@
+ 
+ namespace {
+ 
++/**
++ * Whether the viewport moves the picture by a quarter of a pixel in 2x MSAA.
++ *
++ * Titles do this to read the first sample of the depth as the depth of the whole pixel: it puts the
++ * first sample of the guest on the center of the pixel. The first sample of the host lies half a
++ * pixel higher, so the host has to move the picture to there. Without this the depth of a slanted
++ * surface differs from the depth of the same surface drawn without MSAA, and later passes that add
++ * the light of lamps fail the depth test there. Gears of War showed black faces.
++ */
++bool IsFirstSampleMovedToPixelCenter(const xenos::RegisterFile& regs) {
++  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
++  if (regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples != xenos::MSAASamples::k2X ||
++      !pa_cl_vte_cntl.vport_x_offset_ena || !pa_cl_vte_cntl.vport_y_offset_ena) {
++    return false;
++  }
++  f32 offset_x = regs.Get<f32>(xenos::Register::PA_CL_VPORT_XOFFSET);
++  f32 offset_y = regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET);
++  return offset_x - std::floor(offset_x) == 0.75f && offset_y - std::floor(offset_y) == 0.25f;
++}
++
+ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs,
+                          u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+                          bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
+@@ -208,6 +228,12 @@
+   if (half_pixel_offset && pa_su_vtx_cntl.pix_center == xenos::PixelCenter::kD3DZero) {
+     offset_add_xy[0] += 0.5f;
+     offset_add_xy[1] += 0.5f;
++  }
++
++  if (IsFirstSampleMovedToPixelCenter(regs)) {
++    // The first sample of the guest is sample 1 of the host's 2x MSAA.
++    offset_add_xy[0] += 0.25f + static_cast<f32>(kD3D10StandardSamplePositions2x[1][0]) / 16.0f;
++    offset_add_xy[1] += -0.25f + static_cast<f32>(kD3D10StandardSamplePositions2x[1][1]) / 16.0f;
+   }
+ 
+   u32 xy_max_unscaled[] = {x_max / draw_resolution_scale_x, y_max / draw_resolution_scale_y};
+@@ -372,7 +398,8 @@
+               (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
+               (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
+               (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
+-              (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0);
++              (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0) |
++              (IsFirstSampleMovedToPixelCenter(regs) ? HostViewportKey::kFirstSampleMoved : 0);
+   return key;
+ }
+ 
+--- a/src/gpu/xenos/draw_state.h
++++ b/src/gpu/xenos/draw_state.h
+@@ -374,6 +374,7 @@
+   static constexpr u32 kFullFloat24In0To1 = 1u << 4;
+   static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
+   static constexpr u32 kZEnable = 1u << 6;
++  static constexpr u32 kFirstSampleMoved = 1u << 7;
+ 
+   u32 pa_cl_clip_cntl;
+   u32 pa_cl_vte_cntl;
+--- a/tests/unit/gpu/draw_state_test.cpp
++++ b/tests/unit/gpu/draw_state_test.cpp
+@@ -946,7 +946,7 @@
+ 
+ /**
+  * A: D24S8. B: D24FS8 with depth bounds that float24 rounds. C: a reversed depth range that the
+- * host does not allow.
++ * host does not allow. D: 2x MSAA with the picture moved so that sample 0 is on the pixel center.
+  */
+ std::vector<ViewportBase> MakeViewportBases() {
+   std::vector<ViewportBase> bases;
+@@ -962,6 +962,12 @@
+   reversed_args.allow_reverse_z = false;
+   bases.push_back(
+       {"C", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, -1.0f, 1.0f), reversed_args});
++  bases.push_back({"D", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f), args});
++  SetFloat(*bases.back().regs, Register::PA_CL_VPORT_XOFFSET, 639.75f);
++  SetFloat(*bases.back().regs, Register::PA_CL_VPORT_YOFFSET, 360.25f);
++  reg::RB_SURFACE_INFO surface{};
++  surface.msaa_samples = rex::xenos::MSAASamples::k2X;
++  Write(*bases.back().regs, surface);
+   return bases;
+ }
+ 
+@@ -995,7 +1001,7 @@
+ 
+ constexpr size_t kKeyWords = 17;
+ static_assert(sizeof(draw_state::HostViewportKey) == kKeyWords * sizeof(rex::u32));
+-constexpr rex::u32 kKeyFlagCount = 7;
++constexpr rex::u32 kKeyFlagCount = 8;
+ constexpr rex::u32 kAllKeyParts = (rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1;
+ 
+ /** One bit for each key word before flags, then one for each flag bit. */
+@@ -1032,6 +1038,7 @@
+       {Register::PA_CL_VPORT_ZSCALE, "PA_CL_VPORT_ZSCALE"},
+       {Register::PA_CL_VPORT_ZOFFSET, "PA_CL_VPORT_ZOFFSET"},
+       {Register::RB_DEPTH_INFO, "RB_DEPTH_INFO"},
++      {Register::RB_SURFACE_INFO, "RB_SURFACE_INFO"},
+   };
+   for (const auto& [index, name] : registers) {
+     for (rex::u32 bit = 0; bit < 32; ++bit) {
+@@ -1295,6 +1302,29 @@
+   }
+   // Every key field and flag changes the viewport in some base, so none can be dropped.
+   CHECK(parts_that_matter == kAllKeyParts);
++}
++
++REX_TEST_CASE("A picture moved to put sample 0 of 2x MSAA on the pixel center fits the host's sample",
++              "[gpu][draw_state]") {
++  XenosOwner settings;
++  const auto bases = MakeViewportBases();
++  const ViewportBase& plain = bases[0];
++  const ViewportBase& moved = bases[3];
++  const auto place = [&](const RegisterFile& regs, const ViewportArgs& args, int axis) {
++    const auto viewport = ComputeViewport(settings, regs, args);
++    // The place in the host picture that the origin of the clip space gets.
++    return static_cast<float>(static_cast<rex::i32>(viewport.xy_offset[axis])) +
++           (viewport.ndc_offset[axis] + 1.0f) * 0.5f * static_cast<float>(viewport.xy_extent[axis]);
++  };
++  const rex::i8* sample = draw_state::kD3D10StandardSamplePositions2x[1];
++  for (int axis = 0; axis < 2; ++axis) {
++    CHECK(std::abs(place(*moved.regs, moved.args, axis) - place(*plain.regs, plain.args, axis) -
++                   sample[axis] / 16.0f) < 0.001f);
++  }
++  // Without MSAA the picture stays where the title puts it.
++  auto regs = std::make_unique<RegisterFile>(*moved.regs);
++  Write(*regs, reg::RB_SURFACE_INFO{});
++  CHECK(std::abs(place(*regs, moved.args, 1) - place(*plain.regs, plain.args, 1) - 0.25f) < 0.001f);
+ }
+ 
+ REX_TEST_CASE("The host viewport key holds the depth format and the half pixel offset",

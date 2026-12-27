@@ -28,6 +28,8 @@ The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-
 
 A package is called `[Game name]-[X360]-[PPSA id].pkg`, such as `[Example Game - Part Two]-[X360]-[PPSA90123].pkg`, with the PS5 name of the project. Characters that a FAT or exFAT drive refuses are replaced or left out, square brackets in the name become round ones, and a very long name is cut. Only the file has this name. The content ID inside, by which the console knows the game and its saves, does not change.
 
+The app remembers the app id of each game, also when its project is removed from the list or is on a disk that is not connected. A new project of that game gets the same app id, so the PS5 puts it in place of the earlier one. The game is recognised by what its executable says, and before that was read by the same unchanged file. While a project with that app id is in the list and can be read, another project of the game gets its own, so a game can still be there twice. Projects that exist keep the app id they have.
+
 A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
 
 ## What stays on the Mac
@@ -69,8 +71,10 @@ The Queue page shows the game that is being made with its steps, the ones that w
 - **Repair from game.log…** is not part of the queue. The Queue page shows its steps and its result too.
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
-- An update of the app waits until no game is in the queue or chosen for Start.
-- The queue is not kept when the app quits. Finished packages and what was compiled are.
+- An update of the app waits until no game is being made. The queue is still there after it.
+- The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A program (`.xex`) inside that does not start like one gives a warning. The other files of a disc have no checksum anywhere, so wrong contents in them cannot be found.
+- When the app crashed during a build, the Linux system stays on. The app stops it the next time it is opened, or after the next build. It leaves a system alone that it did not start.
+- The queue is kept when the app quits or crashes, in `queue.json` next to the project list. The chosen games are there again, and the ones that had started wait for **Continue**, the one that was being made first. Nothing starts by itself. The list under Finished is not kept, the packages are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
 
@@ -122,11 +126,12 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 A game tells which disc a file is, and how many there are. When a disc is missing among the chosen files, the app asks for it. The game can also be made without it, and then says on the console which disc is missing. Discs of one game that are chosen together become one entry in the list.
 
 - The package starts from the disc with the lowest number. That disc is in the folder `game`, and the others are next to it in `disc2` and so on. The order is in `ps5/discs.json` in the project.
+- Each time a package is made, the app reads the other discs again. It stops when another game or disc lies in the place of one, and unpacks a disc again when its file is another one, also when that is older.
 - When a disc is missing, the app asks for it before it makes any code, whichever button started the package. It goes on without the disc only when the person says so. Up to version 0.4.3 it only showed a note when the package was made from the active project, or when the disc could not be read yet.
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.
 - Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.
-- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that.
+- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that. The Mac's own disk needs 4 GB more for the Linux build system, also when the project is on another disk.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
 Tested with Splinter Cell: Blacklist:
@@ -168,6 +173,8 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.16.0.patch` m
 
 **Saving.** Some games delete their old save before they write the new one. A save is a folder, and the C++ library deletes a folder with two system calls (`openat` and `unlinkat`) that the PS5 program does not have. So the first save worked and every later one failed, and the first one was kept. `rexglue/src/remove_folder_ps5.cpp` replaces that part of the library. In version 0.4.1 it still asked what is at each path first (`lstat`). Blacklist's saves were refused there too, and that call is the likely reason, so the replacement now only uses `unlink`, `rmdir` and the listing of a folder. Saving then seemed to work on a PS5. Loading such a save was not checked there. When a save or other content cannot be opened, deleted or created, the log names it with the step and the reason.
 
+**Black faces.** Gears of War draws the depth of the scene with two samples for each pixel, copies the first sample, and uses it as the depth of the picture to which it adds the light of each lamp. It moves the picture by a quarter of a pixel for this, so that the first sample of an Xbox 360 lies on the center of the pixel. The first sample of a PS5 or a Mac lies half a pixel higher. On surfaces that lean the wrong way the depth was then too near, and the light was left out: faces, armor and ceilings showed black areas with hard edges. ReXGlue now moves the picture so that its own first sample lies on the center (`rexglue-0.16.0.z-zzzz-first-sample.patch`). It does this for every game that moves its picture in this way, and changes nothing for the others. On a Mac the faces look like in a recording of an Xbox 360. **This was not run on a console yet.**
+
 **Smooth play.** Three things cost pictures in games with many drawn objects, and all games profit from what changed (`rexglue/rexglue-0.16.0.z-late-results.patch`, `rexglue/app/shader_copies.h`). First, a game can let its shaders write to memory. ReXGlue waited for the graphics processor after nearly every such draw, up to 200 times per picture in Halo 3. Now results that the game was seen reading come together after one wait, and the others a few pictures later without a wait. Second, the commands for the graphics driver are written by a second thread. In version 0.5.2 this thread could change to another command list in the middle of a picture, when the graphics processor was done early. Passes were lost, and games ended by themselves. Now a list stays with its picture until it is sent. Third, ReXGlue's list of the shaders of a game is copied to `/data/xrecomp360/shaders`, because the PS5 removes the app's folder with the game. A game that is installed again makes its known shaders before it starts, instead of in the middle of playing. If three starts in a row end within 30 seconds, the list begins new. In game.log the line "Graphics thread" tells how often and how long the program waited for results, and what the second thread did.
 
 **Late pictures.** A game for 30 pictures a second lets the graphics processor wait until a picture has lasted two refreshes of the screen, 33 ms. A picture that is only slightly late then waits for the third one, so a scene that needs 36 ms falls from 30 to 20 pictures a second at once. The logs of version 0.5.3 show such steps in the heavy scenes of Halo 3 and Splinter Cell: Blacklist. The screen of the PS5 shows finished pictures by itself, so a late picture does not need to wait. The game now gets its next refresh at once, and the real one is left out (`src/gpu/xenos/host/late_pictures.h` in the same patch). At most one refresh comes early and their number stays the same, so the game keeps its speed. In Halo 3 on a Mac, with pictures that were late, this wait fell from about 7 ms to less than 0.1 ms per picture. A game that waits on its own processor threads instead does not profit. `gpu.vulkan.late_pictures_at_once=false` in `settings.txt` turns it off.
@@ -206,6 +213,15 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 **What limits the speed.** Every 10 seconds `game.log` says how long the graphics thread computed, how long it had no work, how long it waited for the graphics processor, and how many draws a picture has. When it computes nearly all the time, ReXGlue's graphics thread is the limit. When it waits for the graphics processor, that one is, and when it has no work for long, the game's own threads are.
 
+**Pauses.** `game.log` has a line for each gap of 0.2 seconds or more between two pictures, at most four in 10 seconds: "Pause: 606 ms until 551.20, the game sent nothing for …". It also says how long the picture waited for new shaders and for the graphics processor, and how much the game loaded and stored in that time. On a Mac, Halo 3 pauses for 0.5 to 2 seconds while it loads a level, with hundreds of megabytes loaded. It pauses for 0.3 to 0.6 seconds when it goes back to the last checkpoint, with about 10 MB loaded. Two causes in ReXGlue are repaired in `rexglue/rexglue-0.16.0.z-zzz-shorter-pauses.patch`:
+
+- The checksum that games make over their data was calculated byte by byte. Halo 3 makes one over 8 MB when it goes back to a checkpoint, and the picture waits. On a Mac this took 33 ms and takes about 10 ms now.
+- ReXGlue brings a compiler for a few shaders of its own. It started when a game first drew a finely divided surface, and that picture waited 55 ms for it on a Mac. Now it starts before the game.
+
+Neither was measured on a PS5 yet.
+
+**Short sleeps.** A thread can offer its place to other threads with a delay of 0. On an Xbox 360 it goes on at once when no other thread needs the place. ReXGlue put a thread below the normal priority to sleep for 0.1 ms each time. Splinter Cell: Blacklist does this once per object, about 150 times per picture, and the picture waits for that thread: on a Mac this cost about 20 ms per picture. Now such a thread sleeps every 16th time only (`rexglue/rexglue-0.16.0.z-zzzz-short-sleeps.patch`), which costs about 2 ms. `game.log` says every 10 seconds how often a game does this and how long it slept: "Short sleeps: …". The gain was not measured on a PS5 yet.
+
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
@@ -236,6 +252,8 @@ Two games have icons made for them by hand, see below. For every other game the 
 - It changes nothing until it has seen all four letters in pictures of the same size and kind. Two are enough when both have their usual colour (green A, red B, blue X, yellow Y) and prove each other: Y with another one, or A with X. Then it draws a cross, circle, square and triangle in their place, in the game's memory. The game's files stay as they are.
 - A button can also lie on a ground of one grey instead of a clear one, with a soft glow around it. The ground stays, the glow goes. A see-through button is recognised as well.
 - Forza Motorsport 3 has grey buttons, and mostly shows only A and B, which could be other signs as well. So the program knows these two, in their two styles, by a checksum of 8 bytes each, and nothing else from the game.
+- Letters can be bright or dark. Around a dark one the program leaves out the button's shadow and its dark rim.
+- Gears of War has two more pictures for the hints during play. In one the buttons have several sizes and are flattened to ovals, in the other small rings touch them. The program knows these pictures by a checksum of 8 bytes each and the places of the buttons in them, and gives the new icons the same shape.
 - The size and kind are kept in `ps5-buttons.txt` in the game's data folder, so that the next start changes them at once. `game.log` has a line for each changed picture.
 - Some games keep all their pictures upside down. There the letters are looked for upside down, and the new icons are drawn that way too. An upside-down A looks like a V, so this takes A and Y, or all four.
 - In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays.
@@ -252,6 +270,7 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Batman: Arkham Asylum, without its own icons, first menus | Nothing changed, the Xbox buttons stayed |
 | Forza Motorsport 3 | Small pictures, grey on white. Cross and circle in "Press A to start" and in the menus, when rewinding a race and in the pause menu |
 | Halo 3 | Among the letters of its font, in a picture that grows while the game runs. Cross and circle in the menus. The white sign for Start stayed |
+| Gears of War | One larger picture with the four buttons, with black letters. Cross, circle and triangle in the menus and in the pause menu. The hints during play are changed too: the triangle for looking at something was seen on the screen, the ovals were not |
 | Rainbow Six: Vegas | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
