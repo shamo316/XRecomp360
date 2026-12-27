@@ -246,7 +246,7 @@ One UI test creates a project, quits, reopens the app and finds the project.
 7. Light and dark appearance both look right.
 8. Every visible button does what it says.
 9. No statistic appears that was not measured.
-10. `README.md` explains how to build, what works and what is not built yet, and `docs/dependencies.md` lists dependencies.
+10. `README.md` explains what works and what is not built yet, `docs/building.md` how to build, and `docs/dependencies.md` lists dependencies.
 
 ### 2.11 Suggested build order
 
