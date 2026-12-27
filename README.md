@@ -46,7 +46,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 |---|---|---|
 | Halo 3 | Plays well, also after a skipped cutscene | 0.5.5 |
 | Assassin's Creed II | Plays well. Its lights are right | 0.5.5 |
-| Splinter Cell: Blacklist, two discs | Plays well, but a little darker than it should be. It changed its disc with 0.4.4, but disc 2 in the middle of the game was not reached | 0.5.5 |
+| Splinter Cell: Blacklist, two discs | Plays well on both discs, but a little darker than it should be | 0.5.5 |
 | Gears of War | Plays well, but it is too dark and some textures are missing | 0.5.5 |
 | Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
@@ -66,7 +66,7 @@ A game keeps its saves when it is deleted and installed again. They are in the P
 A game that stops, stutters or looks wrong can often be repaired with its `game.log`. The game writes this file itself.
 
 1. Play until the problem shows, and **leave the game running**. The PS5 only shows the game's folder while the game runs. If it stopped by itself, start it again: `game.log` is then the new run, and `game.log.1` is the run before.
-2. Connect a computer to the PS5 by FTP, for example with [FileZilla](https://filezilla-project.org). The console needs an FTP server that can see its whole file system.
+2. Connect a computer to the PS5 by FTP, for example with [FileZilla](https://filezilla-project.org). The PS5 needs an FTP payload for that. Any of them works.
 3. Copy `/mnt/sandbox/PPSA12345_000/download0/game.log` to the computer, and also `game.log.1` if the game stopped. In place of `PPSA12345`, use the ID in the name of the game's `.pkg`.
 4. Open a [new issue](../../issues/new) and drag the files into it. GitHub does not take a file that ends in `.1`, so rename that one first, for example to `before.log`. Write down:
    - the game with its region and languages, as in the name of the disc image
