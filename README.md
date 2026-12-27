@@ -40,7 +40,7 @@ More about this:
 
 ## Games
 
-Played on one jailbroken PS5 with system 13.60. Each result is from the version in the table:
+Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
 
 | Game | Result | Version |
 |---|---|---|
@@ -51,7 +51,7 @@ Played on one jailbroken PS5 with system 13.60. Each result is from the version 
 | Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
-| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
+| N3: Ninety-Nine Nights | Runs without problems | An early build |
 
 No game was played to its end. All games that were tried with version 0.5.5 played well. The dark pictures of Gears of War and Splinter Cell: Blacklist are worked on for the next version.
 
