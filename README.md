@@ -44,15 +44,15 @@ Played on one jailbroken PS5 with system 13.60. Each result is from the version 
 
 | Game | Result | Version |
 |---|---|---|
-| Halo 3 | Plays without crashes, also after a skipped cutscene. A tiny stutter is left | 0.5.3 |
-| Assassin's Creed II | Plays without crashes. Its lights are right. A tiny stutter is left | 0.5.3 |
+| Halo 3 | Plays without crashes, also after a skipped cutscene. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
+| Assassin's Creed II | Plays without crashes. Its lights are right. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
 | Splinter Cell: Blacklist, two discs | Plays without crashes. A tiny stutter is left. It changed its disc with 0.4.4, but disc 2 in the middle of the game was not reached | 0.5.3 |
-| Forza Motorsport 3 | Races without crashes, but the textures of the track flicker | 0.5.3 |
+| Forza Motorsport 3 | Races without crashes, and the track no longer flickers. The shadow around the car is a box, which is wrong | 0.5.4 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
 | N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
 
-Every game that was made with version 0.5.3 so far installed and played without a crash. No game was played to its end. Version 0.5.4 has repairs for the drops below 30 pictures a second and for the flicker in Forza Motorsport 3. They were not run on a PS5 yet.
+No game was played to its end. The games made with version 0.5.4 run noticeably smoother than before. The short hitches that are left and the shadow in Forza Motorsport 3 are worked on for the next version.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
