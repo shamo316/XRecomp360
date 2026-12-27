@@ -1,0 +1,490 @@
+--- a/src/kernel/xboxkrnl/xboxkrnl_audio_xma.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_audio_xma.cpp
+@@ -261,6 +261,9 @@
+ }
+ 
+ u32 XMAGetOutputBufferWriteOffset_entry(MappedVoid context_ptr) {
++  if (auto* xma_decoder = GetXMADecoder(kernel::GetCurrent())) {
++    xma_decoder->NoteOutputPoll(context_ptr.GetGuestAddress());
++  }
+   XMA_CONTEXT_DATA context(context_ptr);
+   return context.output_buffer_write_offset;
+ }
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -90,11 +90,52 @@
+ 
+   std::lock_guard<std::mutex> lock(lock_);
+   SetEnabled(false);
++  return WorkLocked();
++}
+ 
++bool XMAContext::WorkOnTail() {
++  if (!tail_waits_.load(std::memory_order_acquire) ||
++      tail_tried_.load(std::memory_order_acquire) || !IsAllocated()) {
++    return false;
++  }
++
++  std::lock_guard<std::mutex> lock(lock_);
++  if (!tail_waits_ || tail_tried_ || is_held_by_title_) {
++    return false;
++  }
++  if (!IsTailDue()) {
++    return true;
++  }
++  tail_tried_ = true;
++  WorkLocked();
++  return false;
++}
++
++void XMAContext::NoteTail(const XMA_CONTEXT_DATA& data) {
++  const bool waits = carry_valid_ && !data.IsAnyInputBufferValid() &&
++                     current_frame_remaining_subframes_ == 0 && !data.IsConsumeOnlyContext();
++  if (waits && !tail_waits_) {
++    tail_since_ = std::chrono::steady_clock::now();
++    tail_polls_ = 0;
++    tail_tried_ = false;
++  }
++  tail_waits_ = waits;
++}
++
++bool XMAContext::WorkLocked() {
+   auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
+   XMA_CONTEXT_DATA data(context_ptr);
+   const XMA_CONTEXT_DATA initial_data = data;
+ 
++  if (data.IsAnyInputBufferValid()) {
++    tail_waits_ = false;
++  }
++  // The status of a frame whose rest was missing. The title may have passed the rest since, and with
++  // the status left in place each request would decode a single frame only.
++  if (data.error_status == 4) {
++    data.error_status = 0;
++  }
++
+   if (!data.output_buffer_valid) {
+     return true;
+   }
+@@ -137,12 +178,14 @@
+     data.output_buffer_valid = 0;
+   }
+ 
++  NoteTail(data);
+   StoreContextMerged(data, initial_data, context_ptr);
+   return true;
+ }
+ 
+ void XMAContext::Enable() {
+   std::lock_guard<std::mutex> lock(lock_);
++  is_held_by_title_ = false;
+   SetEnabled(true);
+ }
+ 
+@@ -185,6 +228,8 @@
+   decoded_frame_.fill(0);
+   carry_frame_.fill(0);
+   carry_valid_ = false;
++  tail_waits_ = false;
++  is_held_by_title_ = false;
+   pending_output_limit_ = 0;
+   pending_start_skip_ = 0;
+   current_frame_remaining_subframes_ = 0;
+@@ -194,6 +239,7 @@
+ 
+ void XMAContext::Disable() {
+   std::lock_guard<std::mutex> lock(lock_);
++  is_held_by_title_ = true;
+   SetEnabled(false);
+ }
+ 
+@@ -506,12 +552,50 @@
+     REXAPU_FAIL(false, "XMAContext {}: Error during decoding, {} ({})", GetID(), errbuf, ret);
+   }
+   return true;
++}
++
++void XMAContext::AssembleFrame(const XMA_CONTEXT_DATA& data) {
++  const size_t pad_bytes = kDecoderStartPadding * kBytesPerSample << data.is_stereo;
++  const size_t carry_bytes = (kBytesPerFrameChannel << data.is_stereo) - pad_bytes;
++  std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
++  std::memcpy(raw_frame_.data() + carry_bytes, decoded_frame_.data(), pad_bytes);
++
++  current_frame_remaining_subframes_ = 4 << data.is_stereo;
++  loop_frame_output_limit_ = pending_output_limit_;
++  current_frame_remaining_subframes_ -=
++      std::min(pending_start_skip_, current_frame_remaining_subframes_);
++}
++
++void XMAContext::DecodeTail(const XMA_CONTEXT_DATA& data) {
++  // The smallest frames the decoder accepts. They are zero except for the length and, in stereo,
++  // the bit that gives both channels the same subframes.
++  const u32 frame_size = data.is_stereo ? 59 : 31;
++  xma_frame_.fill(0);
++  xma_frame_[1] = static_cast<u8>(frame_size >> 7);
++  xma_frame_[2] = static_cast<u8>(frame_size << 1) | static_cast<u8>(data.is_stereo);
++
++  // Without a decoded block the tail is completed with silence.
++  decoded_frame_.fill(0);
++  const bool reopened = PrepareDecoder(data.sample_rate, static_cast<bool>(data.is_stereo)) == 1;
++  PreparePacket(frame_size, 0);
++  if (!reopened && DecodePacket(av_context_, av_packet_, av_frame_)) {
++    ConvertFrame(reinterpret_cast<const u8**>(&av_frame_->data), static_cast<bool>(data.is_stereo),
++                 decoded_frame_.data());
++  }
++
++  AssembleFrame(data);
++  carry_valid_ = false;
++  pending_output_limit_ = 0;
++  pending_start_skip_ = 0;
+ }
+ 
+ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+   REX_PROFILE_SCOPE("apu");
+ 
+   if (!data->IsAnyInputBufferValid()) {
++    if (carry_valid_ && current_frame_remaining_subframes_ == 0 && IsTailDue()) {
++      DecodeTail(*data);
++    }
+     return;
+   }
+ 
+@@ -664,13 +748,7 @@
+     loop_start_skip_pending_ = false;
+ 
+     if (carry_valid_) {
+-      std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
+-      std::memcpy(raw_frame_.data() + carry_bytes, decoded_frame_.data(), pad_bytes);
+-
+-      current_frame_remaining_subframes_ = 4 << data->is_stereo;
+-      loop_frame_output_limit_ = pending_output_limit_;
+-      current_frame_remaining_subframes_ -=
+-          std::min(pending_start_skip_, current_frame_remaining_subframes_);
++      AssembleFrame(*data);
+     }
+ 
+     std::memcpy(carry_frame_.data(), decoded_frame_.data() + pad_bytes, carry_bytes);
+--- a/src/kernel/xma/context.h
++++ b/src/kernel/xma/context.h
+@@ -13,6 +13,7 @@
+ 
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <mutex>
+ 
+ #include <rex/kernel/heap.h>
+@@ -204,12 +205,37 @@
+            data.input_buffer_read_offset == data.loop_end;
+   }
+ 
++  /**
++   * A context without input keeps the tail of its last frame back, because more input can continue
++   * the stream seamlessly. Some titles stream one small buffer at a time and let the input run out
++   * for 60 ms in between. The tail is written without more input when the title asks for the output
++   * this many times, which only a loop that waits for it does, or after the delay.
++   */
++  static constexpr u32 kTailPolls = 1000;
++  static constexpr std::chrono::milliseconds kTailDelay{500};
++
+   explicit XMAContext();
+   ~XMAContext();
+ 
+   int Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr);
+   bool Work();
+ 
++  /**
++   * Writes the tail of the last frame when it is due. Titles count on getting all samples of each
++   * frame they passed, and some wait for them in a loop.
++   *
++   * @return True while the tail still waits.
++   */
++  bool WorkOnTail();
++  /** The title asked how far the output is. */
++  void NoteOutputPoll() {
++    if (tail_waits_.load(std::memory_order_relaxed) &&
++        !tail_tried_.load(std::memory_order_relaxed) &&
++        tail_polls_.fetch_add(1, std::memory_order_relaxed) + 1 >= kTailPolls) {
++      WorkOnTail();
++    }
++  }
++
+   void Enable();
+   bool WaitIdle(bool poll);
+   void Clear();
+@@ -254,6 +280,17 @@
+    * @param data The context data.
+    */
+   void Decode(XMA_CONTEXT_DATA* data);
++  /** Decodes a silent frame in place of the missing next one, which completes the last frame. */
++  void DecodeTail(const XMA_CONTEXT_DATA& data);
++  /** Puts the carried tail and the head of the decoded block together as the next output frame. */
++  void AssembleFrame(const XMA_CONTEXT_DATA& data);
++  bool WorkLocked();
++  void NoteTail(const XMA_CONTEXT_DATA& data);
++  bool IsTailDue() const {
++    return tail_waits_.load(std::memory_order_relaxed) &&
++           (tail_polls_.load(std::memory_order_relaxed) >= kTailPolls ||
++            std::chrono::steady_clock::now() - tail_since_ >= kTailDelay);
++  }
+   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
+   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+   void ClearLocked(XMA_CONTEXT_DATA* data);
+@@ -313,6 +350,14 @@
+   bool loop_start_skip_pending_ = false;
+ 
+   bool carry_valid_ = false;
++  /** The input ended with a tail in carry_frame_, at tail_since_. */
++  std::atomic<bool> tail_waits_ = false;
++  std::chrono::steady_clock::time_point tail_since_;
++  std::atomic<u32> tail_polls_ = 0;
++  /** An attempt to write the tail was made. Without room for it the next kick does. */
++  std::atomic<bool> tail_tried_ = false;
++  /** The title disabled the context and may be changing it. */
++  bool is_held_by_title_ = false;
+   /**
+    * Pending limit and skip belong to the frame being assembled,
+    * so they apply one decode after the frame they belong to.
+--- a/src/kernel/xma/decoder.cpp
++++ b/src/kernel/xma/decoder.cpp
+@@ -102,6 +102,7 @@
+ void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
+   while (!stop.stop_requested()) {
+     bool did_work = false;
++    bool tail_waits = false;
+     for (u32 n = 0; n < kContextCount && !stop.stop_requested(); n++) {
+       XMAContext& context = contexts_[n];
+       bool worked = context.Work();
+@@ -110,6 +111,7 @@
+         REX_PERF_INC("xma_frames_decoded");
+       }
+       did_work = did_work || worked;
++      tail_waits |= context.WorkOnTail();
+     }
+ 
+     if (paused_) {
+@@ -120,7 +122,11 @@
+     if (did_work) {
+       continue;
+     }
+-    rex::platform::Wait(work_event_.get(), false);
++    if (tail_waits) {
++      rex::platform::Wait(work_event_.get(), false, std::chrono::milliseconds(50));
++    } else {
++      rex::platform::Wait(work_event_.get(), false);
++    }
+   }
+ }
+ 
+@@ -195,6 +201,13 @@
+   return context.WaitIdle(poll);
+ }
+ 
++void XMADecoder::NoteOutputPoll(u32 context_ptr) {
++  const int context_id = GetContextID(context_ptr);
++  if (context_id >= 0) {
++    contexts_[context_id].NoteOutputPoll();
++  }
++}
++
+ bool XMADecoder::SignalContext(u32 base_register, u32 context_physical_address) {
+   const u32 array_base = GetContextArrayAddress();
+   if (context_physical_address < array_base) {
+--- a/src/kernel/xma/decoder.h
++++ b/src/kernel/xma/decoder.h
+@@ -66,6 +66,7 @@
+    * @return True when the context is idle or the pointer is not a context.
+    */
+   bool BlockOnContext(u32 context_ptr, bool poll);
++  void NoteOutputPoll(u32 context_ptr);
+ 
+   /**
+    * Sets the bit of a context in an indexed register such as the Kick or Lock registers.
+--- a/tests/unit/kernel/xma_decoder_test.cpp
++++ b/tests/unit/kernel/xma_decoder_test.cpp
+@@ -723,3 +723,186 @@
+   CHECK(after.current_buffer == 1);
+   CHECK(after.output_buffer_write_offset == 2);
+ }
++
++namespace {
++
++using rex::kernel::XMA_CONTEXT_DATA;
++using rex::kernel::XMAContext;
++
++// A context with two input buffers of one packet each and an output buffer of 24 blocks.
++struct StreamFixture {
++  explicit StreamFixture(rex::kernel::GuestAddressSpace* memory, bool is_stereo = false)
++      : memory(memory),
++        ctx_addr(AllocPhysicalZero(memory, 64)),
++        in_addr{AllocPhysicalZero(memory, XMAContext::kBytesPerPacket),
++                AllocPhysicalZero(memory, XMAContext::kBytesPerPacket)},
++        out_addr(AllocPhysicalZero(memory, 24 * XMAContext::kOutputBytesPerBlock)) {
++    REQUIRE(context.Setup(0, memory, ctx_addr) == 0);
++    context.SetAllocated(true);
++    Change([&](XMA_CONTEXT_DATA& data) {
++      data.input_buffer_0_ptr = memory->GetPhysicalAddress(in_addr[0]);
++      data.input_buffer_0_packet_count = 1;
++      data.input_buffer_0_valid = 1;
++      data.input_buffer_1_ptr = memory->GetPhysicalAddress(in_addr[1]);
++      data.input_buffer_1_packet_count = 1;
++      data.input_buffer_read_offset = XMAContext::kBitsPerPacketHeader;
++      data.output_buffer_ptr = memory->GetPhysicalAddress(out_addr);
++      data.output_buffer_block_count = 24;
++      data.output_buffer_valid = 1;
++      data.subframe_decode_count = 4;
++      data.sample_rate = 3;
++      data.is_stereo = is_stereo;
++    });
++  }
++
++  rex::u8* Input(int index) { return memory->TranslateVirtual<rex::u8*>(in_addr[index]); }
++  XMA_CONTEXT_DATA Data() { return XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr)); }
++  template <typename Changes>
++  void Change(Changes&& changes) {
++    XMA_CONTEXT_DATA data = Data();
++    changes(data);
++    data.Store(memory->TranslateVirtual(ctx_addr));
++  }
++  void Kick() {
++    context.Enable();
++    REQUIRE(context.Work());
++  }
++  // What a title does that waits for more output in a loop.
++  void Poll(rex::u32 times = XMAContext::kTailPolls) {
++    for (rex::u32 i = 0; i < times; ++i) {
++      context.NoteOutputPoll();
++    }
++  }
++
++  rex::kernel::GuestAddressSpace* memory;
++  rex::u32 ctx_addr;
++  std::array<rex::u32, 2> in_addr;
++  rex::u32 out_addr;
++  XMAContext context;
++};
++
++}  // namespace
++
++REX_TEST_CASE("An XMA stream that ends gives all samples of its frames", "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++  WriteSilentFrames(stream.Input(0), 3);
++
++  stream.Kick();
++  CHECK(stream.Data().input_buffer_0_valid == 0);
++  CHECK(stream.Data().output_buffer_write_offset == 8);
++
++  // Not at once, because more input may come.
++  stream.Poll(XMAContext::kTailPolls - 1);
++  CHECK(stream.context.WorkOnTail());
++  CHECK(stream.Data().output_buffer_write_offset == 8);
++  stream.Poll(1);
++  CHECK(stream.Data().output_buffer_write_offset == 12);
++  CHECK(stream.Data().output_buffer_valid == 1);
++
++  // Once only.
++  stream.Poll();
++  CHECK_FALSE(stream.context.WorkOnTail());
++  stream.Kick();
++  CHECK(stream.Data().output_buffer_write_offset == 12);
++}
++
++REX_TEST_CASE("An XMA stream gives its last samples after a while without being asked",
++              "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++  WriteSilentFrames(stream.Input(0), 3);
++  stream.Kick();
++  std::this_thread::sleep_for(XMAContext::kTailDelay + std::chrono::milliseconds(1));
++  CHECK_FALSE(stream.context.WorkOnTail());
++  CHECK(stream.Data().output_buffer_write_offset == 12);
++}
++
++REX_TEST_CASE("A stereo XMA stream that ends gives all samples of its frames", "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace(), true);
++  constexpr rex::u32 kFrameBits = 59;
++  for (rex::u32 i = 0; i < 2; ++i) {
++    const rex::u32 offset = XMAContext::kBitsPerPacketHeader + i * kFrameBits;
++    WriteBits(stream.Input(0), offset, kFrameBits, XMAContext::kBitsPerFrameHeader);
++    WriteBits(stream.Input(0), offset + XMAContext::kBitsPerFrameHeader, 1, 1);
++    WriteBits(stream.Input(0), offset + kFrameBits - 1, i == 0, 1);
++  }
++
++  stream.Kick();
++  CHECK(stream.Data().output_buffer_write_offset == 8);
++  stream.Poll();
++  CHECK(stream.Data().output_buffer_write_offset == 16);
++}
++
++REX_TEST_CASE("The end of an XMA stream waits for room and for the title", "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++  WriteSilentFrames(stream.Input(0), 3);
++  stream.Change([](XMA_CONTEXT_DATA& data) { data.output_buffer_block_count = 8; });
++  stream.Kick();
++  REQUIRE(stream.Data().input_buffer_0_valid == 0);
++  REQUIRE(stream.Data().output_buffer_valid == 0);
++
++  // The buffer is full.
++  stream.Poll();
++  CHECK(stream.Data().output_buffer_write_offset == 0);
++
++  // The title may be changing a context that it disabled.
++  stream.context.Disable();
++  stream.Change([](XMA_CONTEXT_DATA& data) {
++    data.output_buffer_read_offset = 4;
++    data.output_buffer_valid = 1;
++  });
++  CHECK_FALSE(stream.context.WorkOnTail());
++  CHECK(stream.Data().output_buffer_write_offset == 0);
++
++  stream.Kick();
++  CHECK(stream.Data().output_buffer_write_offset == 4);
++}
++
++REX_TEST_CASE("An XMA stream that goes on in time has no gap", "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++  WriteSilentFrames(stream.Input(0), 2);
++  WriteSilentFrames(stream.Input(1), 2);
++  stream.Kick();
++  REQUIRE(stream.Data().output_buffer_write_offset == 4);
++  stream.Poll(XMAContext::kTailPolls - 1);
++
++  // More input ends the wait.
++  stream.Change([](XMA_CONTEXT_DATA& data) { data.input_buffer_1_valid = 1; });
++  stream.Kick();
++  CHECK(stream.Data().input_buffer_1_valid == 0);
++  CHECK(stream.Data().output_buffer_write_offset == 12);
++}
++
++REX_TEST_CASE("An XMA stream goes on after the missing rest of a frame arrived", "[kernel][xma]") {
++  rex::test::KernelFixture fixture;
++  StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++
++  // The only frame of the first buffer has 20 of its 31 bits there.
++  constexpr rex::u32 kBitsInFirst = 20, kBitsInSecond = kSilentFrameBits - kBitsInFirst;
++  constexpr rex::u32 kStart = XMAContext::kBitsPerPacket - kBitsInFirst;
++  WriteBits(stream.Input(0), 6, kStart - XMAContext::kBitsPerPacketHeader, 15);
++  WriteBits(stream.Input(0), kStart, kSilentFrameBits, XMAContext::kBitsPerFrameHeader);
++  WriteBits(stream.Input(1), 6, kBitsInSecond, 15);
++  for (rex::u32 i = 0; i < 3; ++i) {
++    const rex::u32 offset = XMAContext::kBitsPerPacketHeader + kBitsInSecond + i * kSilentFrameBits;
++    WriteBits(stream.Input(1), offset, kSilentFrameBits, XMAContext::kBitsPerFrameHeader);
++    WriteBits(stream.Input(1), offset + kSilentFrameBits - 1, i < 2, 1);
++  }
++  stream.Change([](XMA_CONTEXT_DATA& data) { data.input_buffer_read_offset = kStart; });
++
++  stream.Kick();
++  REQUIRE(stream.Data().error_status == 4);
++  REQUIRE(stream.Data().input_buffer_0_valid == 1);
++
++  // One request decodes all of it.
++  stream.Change([](XMA_CONTEXT_DATA& data) { data.input_buffer_1_valid = 1; });
++  stream.Kick();
++  CHECK(stream.Data().error_status == 0);
++  CHECK(stream.Data().input_buffer_0_valid == 0);
++  CHECK(stream.Data().input_buffer_1_valid == 0);
++  CHECK(stream.Data().output_buffer_write_offset == 12);
++}

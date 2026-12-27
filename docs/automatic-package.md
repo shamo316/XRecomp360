@@ -222,6 +222,13 @@ Neither was measured on a PS5 yet.
 
 **Short sleeps.** A thread can offer its place to other threads with a delay of 0. On an Xbox 360 it goes on at once when no other thread needs the place. ReXGlue put a thread below the normal priority to sleep for 0.1 ms each time. Splinter Cell: Blacklist does this once per object, about 150 times per picture, and the picture waits for that thread: on a Mac this cost about 20 ms per picture. Now such a thread sleeps every 16th time only (`rexglue/rexglue-0.16.0.z-zzzz-short-sleeps.patch`), which costs about 2 ms. `game.log` says every 10 seconds how often a game does this and how long it slept: "Short sleeps: …". With version 0.5.6 on a PS5, the game showed a steady 30 pictures a second nearly all the time, and slept for 0.08 seconds in 10.
 
+**The end of a sound.** Need for Speed: Most Wanted stopped when the first race started. The game decodes its sounds with the Xbox 360's sound decoder (XMA) and waits in a loop until it has all samples of the data that it passed. ReXGlue 0.15.0 and 0.16.0 kept two things from it, both repaired in `rexglue/rexglue-0.16.0.z-zzzz-sound-end.patch`:
+
+- ReXGlue holds the last 320 samples of a frame back until the next frame comes, so the end of each sound was missing. It is now completed with a silent frame, but only when the game asks for the output 1,000 times or after half a second. Other games, such as Splinter Cell: Blacklist and Halo 3, pass their sounds in small pieces and run out of data in between, and there the held samples have to wait for the next piece.
+- When the rest of a frame was in a buffer that the game had not passed yet, the decoder noted that and never removed the note. From then on it decoded one frame per request in place of all, and the game waited for the others.
+
+On a Mac the game stopped at the same place as on the PS5, and its sound thread already hung in the menu. With the repair the first race can be driven there. Not run on a PS5 yet.
+
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
