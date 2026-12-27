@@ -44,14 +44,14 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
-| Halo 3 | Plays without crashes, also after a skipped cutscene. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
-| Assassin's Creed II | Plays without crashes. Its lights are right. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
+| Halo 3 | Plays well, also after a skipped cutscene | 0.5.5 |
+| Assassin's Creed II | Plays well. Its lights are right | 0.5.5 |
 | Splinter Cell: Blacklist, two discs | Plays well, but a little darker than it should be. It changed its disc with 0.4.4, but disc 2 in the middle of the game was not reached | 0.5.5 |
 | Gears of War | Plays well, but it is too dark and some textures are missing | 0.5.5 |
 | Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
-| N3: Ninety-Nine Nights | Runs without problems | An early build |
+| N3: Ninety-Nine Nights | Runs without problems | 0.5.5 |
 
 No game was played to its end. All games that were tried with version 0.5.5 played well. The dark pictures of Gears of War and Splinter Cell: Blacklist are worked on for the next version.
 
