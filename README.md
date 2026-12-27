@@ -38,12 +38,14 @@ More about this:
 - [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
 - [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
 
-## Games
+## Games Compatibility
 
 Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
 
 | Game | Result | Version |
 |---|---|---|
+| Half-Life 2: The Orange Box  | crashes | pending |
+| Portal 2  | crashes | pending |
 | Red Dead Redemption  | starts, not playable yet | pending |
 | Need for Speed: Most Wanted | starts, not playable yet | pending |
 | Halo 3 | Playable | 0.5.6 |
