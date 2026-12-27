@@ -47,8 +47,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Forza Horizon  | not playable yet | pending |
 | Half-Life 2: The Orange Box  | crashes | pending |
 | Portal 2  | crashes | pending |
-| Red Dead Redemption  | starts, not playable yet | pending |
-| Need for Speed: Most Wanted | starts, not playable yet | pending |
+| Red Dead Redemption  | not playable yet | pending |
+| Need for Speed: Most Wanted | not playable yet | pending |
 | Halo 3 | Playable | 0.5.6 |
 | Assassin's Creed II | Playable | 0.5.5 |
 | Splinter Cell: Blacklist, two discs | Playable | 0.5.6 |
