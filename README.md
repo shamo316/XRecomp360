@@ -48,7 +48,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Assassin's Creed II | Plays well | 0.5.5 |
 | Splinter Cell: Blacklist, two discs | Plays well on both discs, but a little darker than it should be | 0.5.5 |
 | Gears of War | Plays well, but it is too dark and some textures are missing | 0.5.5 |
-| Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
+| Forza Motorsport 3 | Runs without problems | 0.5.5 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
 | N3: Ninety-Nine Nights | Runs without problems | 0.5.5 |
