@@ -110,6 +110,7 @@ public struct AutomaticPackager: Sendable {
                 isUnpacked = try await requireSpace(project, source, sdk: sdk)
             }
         }
+        try await store.rememberGame(GameDisc(url: source.url, info: info), for: id)
         for text in Self.discWarnings(discs, info) { try await note(.warning, text) }
         let modules = try await addModules(project, sdk: sdk, note: note)
         if usesKnownFixes { try await applyKnownFixes(project, module, info, sdk: sdk, note: note) }

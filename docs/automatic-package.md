@@ -28,6 +28,8 @@ The tools for this come from the setup on the same page, see [ps5-setup.md](ps5-
 
 A package is called `[Game name]-[X360]-[PPSA id].pkg`, such as `[Example Game - Part Two]-[X360]-[PPSA90123].pkg`, with the PS5 name of the project. Characters that a FAT or exFAT drive refuses are replaced or left out, square brackets in the name become round ones, and a very long name is cut. Only the file has this name. The content ID inside, by which the console knows the game and its saves, does not change.
 
+The app remembers the app id of each game, also when its project is removed from the list or is on a disk that is not connected. A new project of that game gets the same app id, so the PS5 puts it in place of the earlier one. The game is recognised by what its executable says, and before that was read by the same unchanged file. While a project with that app id is in the list and can be read, another project of the game gets its own, so a game can still be there twice. Projects that exist keep the app id they have.
+
 A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
 
 ## What stays on the Mac
@@ -69,9 +71,9 @@ The Queue page shows the game that is being made with its steps, the ones that w
 - **Repair from game.log…** is not part of the queue. The Queue page shows its steps and its result too.
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
-- An update of the app waits until no game is in the queue or chosen for Start.
+- An update of the app waits until no game is being made. The queue is still there after it.
 - The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A file inside with wrong contents cannot be found this way.
-- The queue is not kept when the app quits. Finished packages and what was compiled are.
+- The queue is kept when the app quits or crashes, in `queue.json` next to the project list. The chosen games are there again, and the ones that had started wait for **Continue**, the one that was being made first. Nothing starts by itself. The list under Finished is not kept, the packages are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
 

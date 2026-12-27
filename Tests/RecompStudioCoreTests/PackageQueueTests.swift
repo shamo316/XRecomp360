@@ -173,3 +173,33 @@ struct GameDiscTests {
         #expect(GameDisc(url: url, info: info).count == 1)
     }
 }
+
+struct KeptQueueTests {
+    @Test func theQueueComesBackAndWaitsForThePerson() throws {
+        func url(_ name: String) -> URL { URL(filePath: "/games/\(name).iso") }
+        var queue = PackageQueue()
+        queue.add([url("done"), url("failed"), url("running"), url("waiting")])
+        queue.add([GameDisc(url: url("two"), number: 2, count: 2, game: "A 1", program: "x")])
+        let two = try #require(queue.items.last).id
+        queue.goWithoutDiscs(two)
+        queue.set(.init(holdsAt30: true, showsPS5Buttons: false), for: two)
+        queue.rename(two, "Second Disc")
+        queue.start()
+        queue.finish(queue.startNext()!.id, .done(url("pkg")))
+        queue.finish(queue.startNext()!.id, .failed(AppError(title: "No", explanation: "", suggestion: "")))
+        _ = queue.startNext()
+        queue.add([url("chosen")])
+        queue.warn(try #require(queue.items.last).id, ["Look"])
+
+        var back = try PackageQueue(kept: queue.kept())
+        #expect(back.items.map(\.url) == ["running", "waiting", "two", "chosen"].map(url))
+        #expect(back.items.map(\.state) == [.held, .held, .held, .chosen] && back.startNext() == nil, "Nothing starts by itself")
+        let kept = back.items[2]
+        #expect(kept.name == "Second Disc" && kept.goesWithoutDiscs && kept.switches == .init(holdsAt30: true, showsPS5Buttons: false) && kept.discs == queue.items.first { $0.id == two }?.discs)
+        #expect(back.items[3].warnings == ["Look"])
+        #expect(try back.kept() == PackageQueue(kept: back.kept()).kept())
+        back.resume()
+        #expect(back.startNext()?.url == url("running"))
+        #expect(throws: (any Error).self) { try PackageQueue(kept: Data("{".utf8)) }
+    }
+}

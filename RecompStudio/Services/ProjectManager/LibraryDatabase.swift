@@ -59,6 +59,19 @@ struct LibraryDatabase {
         }
     }
 
+    // MARK: App ids
+
+    /// The games of all projects so far, the one used last at the end.
+    func knownGames() throws -> [KnownGame] {
+        guard let text = try connection.query("SELECT value FROM app_state WHERE key = 'known_games';").first?["value"]?.text else { return [] }
+        return (try? JSONDecoder().decode([KnownGame].self, from: Data(text.utf8))) ?? []
+    }
+
+    func setKnownGames(_ games: [KnownGame]) throws {
+        let text = String(decoding: try JSONEncoder().encode(games), as: UTF8.self)
+        try connection.query("INSERT INTO app_state (key, value) VALUES ('known_games', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value;", [.text(text)])
+    }
+
     // MARK: SDKs
 
     func sdks() throws -> [SDKInstallation] {

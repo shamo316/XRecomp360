@@ -22,7 +22,7 @@ final class AppModel {
     let analyzer: AnalyzerModel
     let ps5: PS5Model
     let updates: UpdateModel
-    let queue = PackageQueueModel()
+    let queue: PackageQueueModel
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
@@ -45,6 +45,7 @@ final class AppModel {
         gameAnalyzer = environment.analyzer
         tools = environment.recompiler
         settings = environment.settings
+        queue = PackageQueueModel(file: environment.queueFile, logger: environment.logger)
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
         logs = LogsModel(logger: environment.logger)
@@ -55,7 +56,7 @@ final class AppModel {
         updates = UpdateModel(logger: environment.logger)
         updates.isFree = { [weak self] in
             guard let self else { return true }
-            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && self.queue.queue.open == 0 && self.queue.queue.chosen == 0 && !self.ps5.setup.isRunning && !self.analyzer.isBusy
+            return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && !self.queue.isRunning && !self.isAskingForDiscs && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
         queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
         queue.isFree = { [weak self] in
@@ -420,6 +421,7 @@ final class AppModel {
 
     /// Stops the present work and starts no other game.
     func stopWork() async {
+        queue.keepAsItIs()
         async let queueEnded: Void = queue.stop()
         await recompiler.stop()
         await queueEnded
@@ -430,7 +432,7 @@ final class AppModel {
         let url = item.url
         let source = try GameSourceDetector.detect(url)
         guard let entrypoint = await knownProject(for: source)?.entrypointPath ?? source.defaultEntrypoint else { throw Self.noExecutable(url) }
-        let project = try await project(for: source, entrypoint: entrypoint)
+        let project = try await project(for: source, disc: item.discs[0], entrypoint: entrypoint)
         queue.rename(item.id, project.displayName)
         let output = PS5Output(project)
         try output.setDiscs(item.discs)
@@ -453,7 +455,7 @@ final class AppModel {
         return nil
     }
 
-    private func project(for source: GameSource, entrypoint: String) async throws -> Project {
+    private func project(for source: GameSource, disc: GameDisc, entrypoint: String) async throws -> Project {
         if let known = await knownProject(for: source) { return known }
         let name = ProjectNaming.name(of: source, title: await title(of: source))
         let suggested = ProjectNaming.suggestedRexName(for: name), rexName = ProjectNaming.isValidRexName(suggested) ? suggested : "game"
@@ -462,6 +464,8 @@ final class AppModel {
         draft.rexName = rexName
         draft.gameSource = source
         draft.entrypointPath = entrypoint
+        // The disc could not be read yet when the game was chosen before ReXGlue was set up.
+        draft.disc = disc.game == nil ? try? await readDisc(at: source.url) : disc
         return try await store.create(draft, progress: nil)
     }
 

@@ -15,6 +15,8 @@ final class AppEnvironment {
     let macTools: MacBuildTools
     /// The output of the last setup of the PS5 tools.
     let setupLog: URL
+    /// The games that are not made yet, for the next time the app is open.
+    let queueFile: URL
 
     /// `RECOMPSTUDIO_DATA_ROOT` keeps all app data below one folder, for tests.
     init(testRoot: String? = ProcessInfo.processInfo.environment["RECOMPSTUDIO_DATA_ROOT"]) {
@@ -43,6 +45,7 @@ final class AppEnvironment {
         }
         let ownTools = MacBuildTools(folder: support.appending(path: "Tools", directoryHint: .isDirectory))
         macTools = ownTools
+        queueFile = support.appending(path: "queue.json")
         setupLog = logs.appending(path: "ps5-setup.log")
         ps5Installer = PS5Installer(root: ps5Tools, backend: Bundle.main.url(forResource: "PS5Runtime", withExtension: nil), logger: logger)
         tools = {

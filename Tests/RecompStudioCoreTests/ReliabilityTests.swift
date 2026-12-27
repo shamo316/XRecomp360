@@ -125,6 +125,54 @@ import Testing
         #expect(try await store.list().count == 3)
     }
 
+    private func appID(_ project: Project) -> String { PS5Output(project).appID }
+
+    @Test func aGameKeepsItsAppIDWithoutItsProject() async throws {
+        let store = sandbox.store(), game = try sandbox.game()
+        let first = try await store.create(sandbox.draft(folder: "projects/1", game: game))
+        #expect(first.ps5AppID == nil && appID(first) == PS5Output.standardAppID(first.id), "A new game gets an id as before")
+        let twice = try await store.create(sandbox.draft(folder: "projects/2", game: game))
+        #expect(appID(twice) != appID(first), "Somebody wants the game twice")
+        try await store.removeFromLibrary(twice.id)
+
+        try await store.removeFromLibrary(first.id)
+        let again = try await store.create(sandbox.draft(folder: "projects/3", game: game))
+        #expect(appID(again) == appID(first) && again.id != first.id, "The one that was used last")
+        let other = try await store.create(sandbox.draft("Other", folder: "projects/4", game: try sandbox.game("other", content: "another")))
+        #expect(![appID(first), appID(twice)].contains(appID(other)))
+
+        // The disk with the project is gone.
+        try FileManager.default.moveItem(at: again.folder, to: sandbox.url("away"))
+        let without = try await store.create(sandbox.draft(folder: "projects/5", game: game))
+        #expect(appID(without) == appID(first))
+        #expect(try await store.load(other.id).ps5AppID == other.ps5AppID)
+    }
+
+    @Test func aDiscImageIsRecognisedByWhatItSays() async throws {
+        let store = sandbox.store(), a = try sandbox.file("a.iso", TestImages.disc(["default.xex": Data("XEX2a".utf8)]))
+        func create(_ url: URL, _ number: Int, _ game: String?) async throws -> Project {
+            var draft = sandbox.draft(folder: "projects/\(number)")
+            draft.gameSource = GameSource(kind: .discImage, url: url)
+            draft.entrypointPath = "default.xex"
+            draft.disc = game.map { GameDisc(url: url, game: $0, program: "p") }
+            return try await store.create(draft)
+        }
+        // A project from an older version: the app has not read its game since.
+        let old = try await create(a, 1, nil)
+        try await store.removeFromLibrary(old.id)
+        let same = try await create(a, 2, "G 1")
+        #expect(appID(same) == appID(old), "The same unchanged file")
+        try await store.removeFromLibrary(same.id)
+
+        let moved = sandbox.url("b.iso")
+        try FileManager.default.moveItem(at: a, to: moved)
+        let renamed = try await create(moved, 3, "G 1")
+        #expect(appID(renamed) == appID(old), "The disc says the same")
+        try await store.removeFromLibrary(renamed.id)
+        #expect(appID(try await create(moved, 4, "H 1")) != appID(old), "Another game under the same file name")
+        try await store.rememberGame(GameDisc(url: moved, game: "K 1", program: "p"), for: try await create(moved, 5, "K 1").id)
+    }
+
     // MARK: Connection
 
     /// A server that ends the connection in the middle, the first two times.
