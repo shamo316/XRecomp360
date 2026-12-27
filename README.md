@@ -51,7 +51,7 @@ Played on one jailbroken PS5 with system 13.60. Each result is from the version 
 | Forza Motorsport 3 | Races without crashes, and the track no longer flickers. The shadow around the car is a box, which is wrong | 0.5.4 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
-| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
+| N3: Ninety-Nine Nights | Runs without problems | An early build |
 
 No game was played to its end. All games that were tried with version 0.5.5 played well. It also has a repair for the shadow in Forza Motorsport 3, which is not confirmed on a PS5 yet. The dark pictures of Gears of War and Splinter Cell: Blacklist are worked on for the next version.
 
