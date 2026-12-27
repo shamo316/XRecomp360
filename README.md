@@ -44,7 +44,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
-| Forza Horizon  | starts missing textures | pending |
+| Forza Horizon  | not playable yet | pending |
 | Half-Life 2: The Orange Box  | crashes | pending |
 | Portal 2  | crashes | pending |
 | Red Dead Redemption  | starts, not playable yet | pending |
