@@ -10,6 +10,8 @@
 #include "shader_copies.h"
 #include "shell.h"
 
+#include <rex/kernel/sleep_counts.h>
+
 #include <algorithm>
 
 #ifdef __PROSPERO__
@@ -90,6 +92,10 @@ void SayPictures() {
       waited_us / 1e3, counts.shaders_improved.exchange(0), counts.halves_made.exchange(0), counts.halves_known.exchange(0));
   Say("Waits: %.1f s for the pace or a value of the game, %u late pictures went on at once, %.1f s for what is visible", counts.waited_for_title_us.exchange(0) / 1e6,
       counts.blanks_early.exchange(0), counts.waited_for_queries_us.exchange(0) / 1e6);
+  // On a console these sleeps would have cost nothing. All of the yields slept until V0.5.5.
+  auto& sleeps = rex::kernel::sleep_counts;
+  Say("Short sleeps: a background thread of the game stepped aside %u times and slept %u times, for %.2f s", sleeps.yields.exchange(0), sleeps.sleeps.exchange(0),
+      sleeps.slept_us.exchange(0) / 1e6);
   unsigned stayed[5];
   for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
   Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],

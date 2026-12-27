@@ -218,6 +218,8 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 Neither was measured on a PS5 yet.
 
+**Short sleeps.** A thread can offer its place to other threads with a delay of 0. On an Xbox 360 it goes on at once when no other thread needs the place. ReXGlue put a thread below the normal priority to sleep for 0.1 ms each time. Splinter Cell: Blacklist does this once per object, about 150 times per picture, and the picture waits for that thread: on a Mac this cost about 20 ms per picture. Now such a thread sleeps every 16th time only (`rexglue/rexglue-0.16.0.z-zzzz-short-sleeps.patch`), which costs about 2 ms. `game.log` says every 10 seconds how often a game does this and how long it slept: "Short sleeps: …". The gain was not measured on a PS5 yet.
+
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
