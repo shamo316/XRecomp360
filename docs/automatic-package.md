@@ -206,6 +206,13 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 **What limits the speed.** Every 10 seconds `game.log` says how long the graphics thread computed, how long it had no work, how long it waited for the graphics processor, and how many draws a picture has. When it computes nearly all the time, ReXGlue's graphics thread is the limit. When it waits for the graphics processor, that one is, and when it has no work for long, the game's own threads are.
 
+**Pauses.** `game.log` has a line for each gap of 0.2 seconds or more between two pictures, at most four in 10 seconds: "Pause: 606 ms until 551.20, the game sent nothing for …". It also says how long the picture waited for new shaders and for the graphics processor, and how much the game loaded and stored in that time. On a Mac, Halo 3 pauses for 0.5 to 2 seconds while it loads a level, with hundreds of megabytes loaded. It pauses for 0.3 to 0.6 seconds when it goes back to the last checkpoint, with about 10 MB loaded. Two causes in ReXGlue are repaired in `rexglue/rexglue-0.16.0.z-zzz-shorter-pauses.patch`:
+
+- The checksum that games make over their data was calculated byte by byte. Halo 3 makes one over 8 MB when it goes back to a checkpoint, and the picture waits. On a Mac this took 33 ms and takes about 10 ms now.
+- ReXGlue brings a compiler for a few shaders of its own. It started when a game first drew a finely divided surface, and that picture waited 55 ms for it on a Mac. Now it starts before the game.
+
+Neither was measured on a PS5 yet.
+
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
 - It takes the access to the first four copies of each part of a picture, and to one in 60 frames after that. An access by the game then causes a fault, which names the place, and the access is given back.
