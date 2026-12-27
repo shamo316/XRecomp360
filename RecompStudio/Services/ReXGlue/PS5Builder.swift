@@ -176,8 +176,7 @@ public struct PS5Kit: Sendable {
     var isUsedByAnotherBuild: Bool {
         get async {
             // The scripts of the PS5 runtime put their input into a folder that ends in their process number, and remove it at the end.
-            let folders = (try? FileManager.default.contentsOfDirectory(atPath: toolchain.appending(path: "shared").path)) ?? []
-            if folders.contains(where: { $0.firstMatch(of: /-(\d+)$/).flatMap { pid_t($0.1) }.map { kill($0, 0) == 0 } == true }) { return true }
+            if inputs.contains(where: \.isInUse) { return true }
             guard await isLinuxRunning else { return false }
             // The brackets keep the search from finding itself.
             let inside = ToolCommand(toolchain.appending(path: "vm.sh"), ["pgrep", "-f", "[/]root/(ps5|radv)"], folder: toolchain, environment: ToolFinder().environment)
@@ -185,8 +184,37 @@ public struct PS5Kit: Sendable {
         }
     }
 
+    /// The input folders of builds, and whether the script that made each one still runs. After a crash macOS can have given its number to another program.
+    private var inputs: [(folder: URL, isInUse: Bool)] {
+        let shared = toolchain.appending(path: "shared", directoryHint: .isDirectory)
+        return ((try? FileManager.default.contentsOfDirectory(at: shared, includingPropertiesForKeys: nil)) ?? []).compactMap { folder in
+            guard let number = folder.lastPathComponent.firstMatch(of: /-(\d+)$/).flatMap({ pid_t($0.1) }) else { return nil }
+            let created = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
+            return (folder, ProcessIdentity.isRunning(number, since: created ?? .now))
+        }
+    }
+
+    /// Removes what builds that were killed left in the shared folder. Each is as large as the code of a game.
+    func removeOldInput() {
+        for input in inputs where !input.isInUse && input.folder.lastPathComponent.wholeMatch(of: /ps5-(game|graphics|rexglue)-\d+/) != nil {
+            try? FileManager.default.removeItem(at: input.folder)
+        }
+    }
+
+    /// After a crash of the Mac, Lima finds the process number of the Linux system from before it. When another program has that number now, Lima
+    /// refuses to start the system, and to stop it by force would end that program.
+    func forgetEndedLinux() {
+        for name in ["ha.pid", "vz.pid"] {
+            let file = toolchain.appending(path: "home/ps5check/\(name)")
+            guard let text = try? String(contentsOf: file, encoding: .utf8), let number = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, !ProcessIdentity.isRunning(number, since: written) else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     var isLinuxRunning: Bool {
         get async {
+            forgetEndedLinux()
             var environment = ToolFinder().environment
             environment["LIMA_HOME"] = toolchain.appending(path: "home").path
             let command = ToolCommand(toolchain.appending(path: "lima/bin/limactl"), ["list", "ps5check", "--format", "{{.Status}}"], folder: toolchain, environment: environment)
@@ -328,6 +356,8 @@ extension Recompiler {
                 waited += 1
                 try await Task.sleep(for: .seconds(10))
             }
+            kit.removeOldInput()
+            try Self.requireSpaceForLinux(kit)
             let wasRunning = await kit.isLinuxRunning
             func stopLinux() async {
                 guard !wasRunning else { return }
@@ -372,6 +402,10 @@ extension Recompiler {
             guard output.hasGame, output.hasProgram else {
                 throw AppError(title: "The app folder is not complete", explanation: "\(output.app.path) needs the game's files and the PS5 program.", suggestion: "Do the first two steps.")
             }
+            // What a stop in the middle left behind would go into the package.
+            for name in try FileManager.default.contentsOfDirectory(atPath: output.app.path) where name.wholeMatch(of: /\.(game|disc[0-9]+|program)-unfinished/) != nil {
+                try FileManager.default.removeItem(at: output.app.appending(path: name))
+            }
             // The packer's own copy exists next to the growing package. It is gone before the package is unpacked for the comparison. Measured with 1 GB.
             try Self.requireSpace(2 * Self.size(output.app) + (2 << 30), at: output.root)
             var tile: Data?
@@ -405,9 +439,20 @@ extension Recompiler {
         }
     }
 
-    static func requireSpace(_ bytes: Int64, at folder: URL) throws {
-        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < bytes else { return }
-        throw AppError(title: "There is not enough free space", explanation: "This step needs up to \(bytes.formatted(.byteCount(style: .file))), and \(free.formatted(.byteCount(style: .file))) are free.", suggestion: "Free some space, or move the project to another disk.")
+    static func requireSpace(_ bytes: Int64, at folder: URL, suggestion: String = "Free some space, or move the project to another disk.") throws {
+        guard let free = freeSpace(at: folder), free < bytes else { return }
+        throw AppError(title: "There is not enough free space", explanation: "This step needs up to \(bytes.formatted(.byteCount(style: .file))), and \(free.formatted(.byteCount(style: .file))) are free on the disk with \(folder.path).", suggestion: suggestion)
+    }
+
+    /// The Linux system grows on the disk with the build tools, which can be another one than the project's. A build that fills it up can damage that system.
+    static func requireSpaceForLinux(_ kit: PS5Kit) throws {
+        try requireSpace(4 << 30, at: kit.toolchain, suggestion: "Free some space on this disk. The Linux build system is there, also when the project is on another disk.")
+    }
+
+    /// The first number counts files that macOS removes when it needs room. It is 0 on disks that are not in a format of Apple's, such as exFAT.
+    static func freeSpace(at folder: URL) -> Int64? {
+        guard let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) else { return nil }
+        return [values.volumeAvailableCapacityForImportantUsage, values.volumeAvailableCapacity.map(Int64.init)].compactMap(\.self).max()
     }
 
     /// The size of a file, or of all files in a folder.

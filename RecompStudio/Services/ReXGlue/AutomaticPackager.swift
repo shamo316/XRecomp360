@@ -88,7 +88,9 @@ public struct AutomaticPackager: Sendable {
             project = try await recompiler.pin(project, to: sdk)
             try await note(.info, "The game was made with ReXGlue \(before) before. This version of the app uses \(sdk.version), so its code is made again.")
         }
+        try Self.requireComplete(try PS5Output(project).parts(source))
         var isUnpacked = try await requireSpace(project, source, sdk: sdk)
+        try Recompiler.requireSpaceForLinux(kit)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
         try await analyzer.analyze(project, sdk: sdk)
         project = try await store.load(id)
@@ -104,6 +106,7 @@ public struct AutomaticPackager: Sendable {
             if wanted != discs {
                 try output.setDiscs(wanted)
                 discs = wanted
+                try Self.requireComplete(try output.parts(source))
                 isUnpacked = try await requireSpace(project, source, sdk: sdk)
             }
         }
@@ -130,6 +133,10 @@ public struct AutomaticPackager: Sendable {
     }
 
     // MARK: The game
+
+    private static func requireComplete(_ parts: [(source: GameSource, folder: URL)]) throws {
+        for part in parts where part.source.kind == .discImage { try DiscImageChecker.requireComplete(part.source.url) }
+    }
 
     /// Checks that the unpacked discs fit, and what the packer needs at the same time. The build takes a few gigabytes at most. True when the discs are unpacked already.
     private func requireSpace(_ project: Project, _ source: GameSource, sdk: SDKInstallation) async throws -> Bool {
@@ -465,7 +472,26 @@ public struct AutomaticPackager: Sendable {
     private func failure(_ run: ToolRun, _ id: UUID) async throws -> AppError {
         let errors = try await store.diagnostics(run: run.id, project: id).filter { $0.severity == .error }
         let text = errors.prefix(3).map { ($0.location.map { "\($0): " } ?? "") + $0.message }.joined(separator: "\n") + (errors.count > 3 ? "\nand \(errors.count - 3) more." : "")
+        if let known = Self.knownCause(run.kind, text) { return known }
         return AppError(title: "“\(run.kind.title)” failed", explanation: text.isEmpty ? run.summary ?? "The tool gave no reason." : text, suggestion: "XRecomp360 knows no repair for this. The log file has the whole output.")
+    }
+
+    /// Failures that have nothing to do with the code of the game, in words that say what to do.
+    static func knownCause(_ kind: RunKind, _ text: String) -> AppError? {
+        let isFull = ["No space left on device", "disk is full", "Disk quota exceeded"].contains { text.localizedCaseInsensitiveContains($0) }
+        if isFull || kind == .ps5Files && text.contains("cannot write ") {
+            return AppError(title: isFull ? "The disk is full" : "The game files could not be written", explanation: "“\(kind.title)” stopped because it could not write a file.",
+                            suggestion: "Free some space on the disk with the project, and on the Mac's own disk, which holds the Linux build system. Then try again. What is done already is kept.", details: text)
+        }
+        if kind == .ps5Files, text.contains("cannot read ") || text.contains("cannot map ") || text.contains("Input/output error") {
+            return AppError(title: "The game could not be read to its end", explanation: "“\(kind.title)” stopped at a part of the game that cannot be read.",
+                            suggestion: "Check that the disk with the game is still connected. If it is, the file is damaged or not complete, so copy it again, or make it again from your own disc.", details: text)
+        }
+        if kind == .ps5Build, text.contains("Read-only file system") {
+            return AppError(title: "The Linux build system cannot write", explanation: "Linux stopped writing after a problem with its disk, which happens when the Mac's disk was full.",
+                            suggestion: "Free some space, restart the Mac and try again. If it happens again, choose Remove on the PS5 Builder page and set up the tools again.", details: text)
+        }
+        return nil
     }
 
     static func list(_ names: [String]) -> String { names.prefix(4).joined(separator: ", ") + (names.count > 4 ? " and \(names.count - 4) more" : "") }

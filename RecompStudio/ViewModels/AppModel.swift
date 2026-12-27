@@ -379,6 +379,7 @@ final class AppModel {
         guard let sdk = await recompiler.installedSDK() else {
             throw AppError(title: "The app reads this game after Start", explanation: "ReXGlue could not be unpacked from the app yet.", suggestion: "")
         }
+        if source.kind == .discImage { try await Task.detached { try DiscImageChecker.requireComplete(url) }.value }
         return try await gameAnalyzer.disc(source, entrypoint: entrypoint, sdk: sdk)
     }
 

@@ -70,6 +70,7 @@ The Queue page shows the game that is being made with its steps, the ones that w
 - The next game becomes the active project, so it waits while a sheet about a project is open.
 - The Mac does not go to sleep by itself while the queue works. Closing the lid of a laptop still does that.
 - An update of the app waits until no game is in the queue or chosen for Start.
+- The app reads the list of files in a disc image when the image is chosen, and again when its turn comes. An image whose end is missing or whose list is damaged is refused before any code is made. A file inside with wrong contents cannot be found this way.
 - The queue is not kept when the app quits. Finished packages and what was compiled are.
 
 `Models/PackageQueue.swift` holds the order, and `ViewModels/PackageQueueModel.swift` runs it.
@@ -126,7 +127,7 @@ A game tells which disc a file is, and how many there are. When a disc is missin
 - When the game asks for another disc, the program changes to its folder at once, without a question.
 - The program is made from the first disc. The app warns when another disc has a program of its own with other code.
 - Extra content that the game would copy from a disc to the hard disk, such as better textures, is used at its place on the disc. The game finds it installed and does not ask. A PS5 app has only 1 GB for copies.
-- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that.
+- Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that. The Mac's own disk needs 4 GB more for the Linux build system, also when the project is on another disk.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
 Tested with Splinter Cell: Blacklist:

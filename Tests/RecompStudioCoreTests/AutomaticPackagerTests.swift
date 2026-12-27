@@ -149,6 +149,19 @@ import Testing
         #expect(try await sandbox.snapshot(sandbox.url("image")) == before, "The original files must stay as they are")
     }
 
+    /// It would otherwise stop only after the code was made, which takes minutes with a real game.
+    @Test func stopsAtOnceForAnImageThatIsNotComplete() async throws {
+        let project = try await project("good"), events = Events(), image = sandbox.url("image/a disc.iso")
+        let whole = try Data(contentsOf: image)
+        try whole.prefix(whole.count - 4_096).write(to: image)
+        _ = try await store.acceptCurrentSource(project.id)
+        await #expect { try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: events.handler) } throws: { ($0 as? AppError)?.title == "The disc image is not complete" }
+        #expect(try await store.runs(for: project.id, limit: 9).isEmpty && events.steps == [.read])
+        try whole.write(to: image)
+        _ = try await store.acceptCurrentSource(project.id)
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit(), onEvent: events.handler)
+    }
+
     @Test func putsEveryDiscIntoItsOwnFolder() async throws {
         let sdk = LiveSDK.sdk, files = FileManager.default
         var discs: [GameDisc] = []

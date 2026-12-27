@@ -3,6 +3,17 @@
 # "base" and "compiler" run in the machine's own system, and the others in the x86-64 system that it unpacks.
 set -eo pipefail
 export DEBIAN_FRONTEND=noninteractive LLVM_VERSION=20.1.8
+# Without these, git waits for ever when the connection is lost in the middle of a download.
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 GIT_TERMINAL_PROMPT=0
+
+again() { # Tries a download up to four times, because a connection can be gone for a moment, as after the Mac slept.
+  local pause
+  for pause in ${PAUSES:-5 15 30}; do ! "$@" || return 0; echo "Trying again in $pause seconds"; sleep "$pause"; done
+  "$@"
+}
+
+# apt-get itself only warns when a list cannot be downloaded, and then does not know the packages.
+lists() { again apt-get update -q -o APT::Update::Error-Mode=any -o Acquire::Retries=5; }
 
 base() { # The Intel system in /x64. start.sh makes it usable.
   [ ! -d /x64 ] || { ! grep -q " /x64/" /proc/mounts || { echo "The x86-64 system is in use"; exit 1; }; rm -rf --one-file-system /x64; }
@@ -12,7 +23,7 @@ base() { # The Intel system in /x64. start.sh makes it usable.
 packages() {
   # A run that was stopped can leave packages half installed.
   dpkg --configure -a
-  apt-get update -q
+  lists
   apt-get install -y -q -o Acquire::Retries=5 clang-20 lld-20 llvm-20-dev libc++-20-dev libc++abi-20-dev cmake ninja-build make python3 wget xz-utils git file \
     libgtk-3-dev libx11-xcb-dev libxss-dev libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libstdc++-14-dev
   apt-get install -y -q -o Acquire::Retries=5 --no-install-recommends glslang-tools python3-mako python3-yaml python3-packaging libclang-20-dev libclang-cpp20-dev \
@@ -23,10 +34,10 @@ packages() {
 get() { # folder, address, commit. Git checks every file against the commit.
   [ "$(cat "$1.commit" 2>/dev/null)" != "$3" ] || [ ! -d "$1" ] || { echo "$2 is there"; return 0; }
   echo "Getting $2 at $3"
-  rm -rf "$1" "$1.commit" "$1.new"; git init -q "$1.new"; git -C "$1.new" fetch -q --depth 1 "$2" "$3"; git -C "$1.new" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  rm -rf "$1" "$1.commit" "$1.new"; git init -q "$1.new"; again git -C "$1.new" fetch -q --depth 1 "$2" "$3"; git -C "$1.new" -c advice.detachedHead=false checkout -q FETCH_HEAD
   [ "$(git -C "$1.new" rev-parse HEAD)" = "$3" ] || { echo "$2 is not at the expected commit"; return 1; }
   if [ -f "$1.new/.gitmodules" ]; then
-    git -C "$1.new" submodule -q update --init --recursive --depth 1 --jobs 4
+    again git -C "$1.new" submodule -q update --init --recursive --depth 1 --jobs 4
     ! git -C "$1.new" submodule status --recursive | grep -v '^ ' || { echo "A part of $2 is not at the expected commit"; return 1; }
   fi
   # The history takes room. The small .git files of the submodules stay, because ReXGlue's build looks for them.
@@ -78,7 +89,7 @@ rexglue() { # The scripts of the PS5 runtime look in /root/sdk-<version>.
 compiler() { # The same Clang for ARM in the machine's own system. It needs no translation. start.sh shows it to the x86-64 system, which compiles the games with it.
   local folder=/usr/lib/llvm-20 name
   dpkg --configure -a
-  apt-get update -q
+  lists
   apt-get install -y -q -o Acquire::Retries=5 --no-install-recommends clang-20 lld-20 llvm-20
   apt-get clean
   for name in clang ld.lld llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-config; do [ -x "$folder/bin/$name" ] || { echo "$name for ARM was not installed"; exit 1; }; done

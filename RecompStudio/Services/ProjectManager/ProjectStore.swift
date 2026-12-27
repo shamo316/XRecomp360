@@ -136,7 +136,7 @@ public actor ProjectStore: ProjectStoring {
         let now = Timestamp.now()
         let folder = draft.folder.standardizedFileURL
         let project = Project(
-            id: UUID(), displayName: draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+            id: try freeID(), displayName: draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
             rexName: draft.rexName, details: draft.details, origin: draft.origin, folder: folder,
             rexProjectFolder: draft.rexProjectFolder, gameSource: draft.gameSource, entrypointPath: draft.entrypointPath,
             outputFolder: draft.outputFolder ?? ProjectDraft.defaultOutputFolder(for: folder, origin: draft.origin),
@@ -157,6 +157,20 @@ public actor ProjectStore: ProjectStoring {
         }
         logger.info("Projects", "\(draft.origin == .created ? "Created" : "Imported") “\(project.displayName)” in \(folder.path).")
         return try load(project.id)
+    }
+
+    /// The app id on the console follows from the id. With the same one, the console would put a second game in place of the first and mix their saves.
+    private func freeID() throws -> UUID {
+        let taken = Set(try library().entries().map { entry in
+            (try? ProjectDatabase(folder: entry.folder, create: false).load().project).map { PS5Output($0).appID } ?? PS5Output.standardAppID(entry.id)
+        })
+        return Self.freeID(taken: taken)
+    }
+
+    static func freeID(taken: Set<String>, make: () -> UUID = { UUID() }) -> UUID {
+        var id = make()
+        for _ in 0..<1_000 where taken.contains(PS5Output.standardAppID(id)) { id = make() }
+        return id
     }
 
     private func write(_ project: Project, source: SourceFile?) throws {

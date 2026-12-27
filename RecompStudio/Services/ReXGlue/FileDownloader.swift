@@ -23,23 +23,44 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, Sendable {
         self.progress = progress
     }
 
-    static func download(_ url: URL, to destination: URL, progress: @escaping @Sendable (ByteProgress) -> Void) async throws {
+    /// A connection that breaks in the middle, as after the Mac slept, is tried again and goes on where it was when the server allows that.
+    /// `pauses` are the waits before each new try. They start from the first again once more of the file has arrived.
+    static func download(_ url: URL, to destination: URL, pauses: [Duration] = [.seconds(3), .seconds(10), .seconds(30)], progress: @escaping @Sendable (ByteProgress) -> Void) async throws {
+        var resume: Data?, tries = 0, most: Int64 = 0
+        while true {
+            let arrived = OSAllocatedUnfairLock<Int64>(initialState: 0)
+            do {
+                return try await once(url, from: resume, to: destination) { bytes in
+                    arrived.withLock { $0 = max($0, bytes.done) }
+                    progress(bytes)
+                }
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                let now = arrived.withLock { $0 }
+                if now > most { (most, tries) = (now, 0) }
+                // Without a single byte so far there is no connection at all, which the person should know at once.
+                guard error is URLError, most > 0, tries < pauses.count else {
+                    throw AppError.wrap(error, title: "The download failed", suggestion: "Check the internet connection and try again. Nothing was installed.")
+                }
+                resume = (error as? URLError)?.downloadTaskResumeData
+                do { try await Task.sleep(for: pauses[tries]) } catch { throw CancellationError() }
+                tries += 1
+            }
+        }
+    }
+
+    private static func once(_ url: URL, from resume: Data?, to destination: URL, progress: @escaping @Sendable (ByteProgress) -> Void) async throws {
         let downloader = FileDownloader(destination: destination, progress: progress)
         let session = URLSession(configuration: .ephemeral, delegate: downloader, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let task = session.downloadTask(with: url)
-        do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    downloader.state.withLock { $0.continuation = continuation }
-                    task.resume()
-                }
-            } onCancel: {
-                task.cancel()
+        let task = resume.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: url)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                downloader.state.withLock { $0.continuation = continuation }
+                task.resume()
             }
-        } catch {
-            if Task.isCancelled { throw CancellationError() }
-            throw AppError.wrap(error, title: "The download failed", suggestion: "Check the internet connection and try again. Nothing was installed.")
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -49,7 +70,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, Sendable {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         do {
-            if let response = downloadTask.response as? HTTPURLResponse, response.statusCode != 200 {
+            if let response = downloadTask.response as? HTTPURLResponse, ![200, 206].contains(response.statusCode) {
                 throw AppError(
                     title: "The download failed", explanation: "The server answered with code \(response.statusCode) for \(downloadTask.originalRequest?.url?.absoluteString ?? "the file").",
                     suggestion: "Try again later. Nothing was installed."

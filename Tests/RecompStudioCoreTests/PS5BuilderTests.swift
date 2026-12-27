@@ -68,10 +68,13 @@ import Testing
         #expect(calls() == ["start ", "start stop"], "Linux was off before, so it is off again")
         #expect(output.hasGame && output.hasProgram, "A build keeps the game's files")
 
+        // As after a crash in the middle of an earlier step.
+        for name in [".game-unfinished", ".disc2-unfinished", ".program-unfinished"] { try sandbox.file(output.app.path.replacingOccurrences(of: sandbox.root.path + "/", with: "") + "/\(name)/half.bin", "x") }
         project.ps5Title = "New / Name"
         project = try await store.save(project)
         #expect(project.ps5Title == "New / Name")
         let packed = try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: output.app.path).contains { $0.hasSuffix("-unfinished") }, "Nothing half finished goes into a package")
         #expect(packed.isCleanSuccess && packed.summary?.contains("not on a console") == true, "\(packed)")
         let renamed = PS5Output(project)
         #expect(renamed.package?.lastPathComponent == "[New - Name]-[X360]-[\(output.appID)].pkg")
