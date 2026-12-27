@@ -40,25 +40,42 @@ More about this:
 
 ## Games
 
-Played on one jailbroken PS5 with system 13.60. Each result is from the version in the table:
+Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
 
 | Game | Result | Version |
 |---|---|---|
-| Halo 3 | Plays without crashes, also after a skipped cutscene. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
-| Assassin's Creed II | Plays without crashes. Its lights are right. Much smoother than with 0.5.3, short hitches are left | 0.5.4 |
-| Splinter Cell: Blacklist, two discs | Plays without crashes. A tiny stutter is left. It changed its disc with 0.4.4, but disc 2 in the middle of the game was not reached | 0.5.3 |
-| Forza Motorsport 3 | Races without crashes, and the track no longer flickers. The shadow around the car is a box, which is wrong | 0.5.4 |
+| Halo 3 | Plays well, also after a skipped cutscene | 0.5.5 |
+| Assassin's Creed II | Plays well. Its lights are right | 0.5.5 |
+| Splinter Cell: Blacklist, two discs | Plays well on both discs, but a little darker than it should be | 0.5.5 |
+| Gears of War | Plays well, but it is too dark and some textures are missing | 0.5.5 |
+| Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
 | Rainbow Six: Vegas | Runs without problems | 0.5.0 |
 | Batman: Arkham Asylum | Runs without problems | 0.4.2 |
-| N3: Ninety-Nine Nights | Finished the first mission, saved and loaded | An early build |
+| N3: Ninety-Nine Nights | Runs without problems | 0.5.5 |
 
-No game was played to its end. The games made with version 0.5.4 run noticeably smoother than before. Version 0.5.5 has repairs for the short hitches that are left and for the shadow in Forza Motorsport 3. They were not run on a PS5 yet.
+No game was played to its end. All games that were tried with version 0.5.5 played well. The dark pictures of Gears of War and Splinter Cell: Blacklist are worked on for the next version.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
 Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. For about 100 games it knows a reported problem, and sets what helps or warns. Projects with several releases are refused for now.
 
-A game keeps its saves when it is deleted and installed again. They are in the PS5's own saved data and in `/data/xrecomp360/saves`. When a game stops or stutters, its `game.log` helps to find the cause.
+A game keeps its saves when it is deleted and installed again. They are in the PS5's own saved data and in `/data/xrecomp360/saves`. When a game stops or stutters, [send in its `game.log`](#send-in-a-game-log).
+
+## Send in a game log
+
+A game that stops, stutters or looks wrong can often be repaired with its `game.log`. The game writes this file itself.
+
+1. Play until the problem shows, and **leave the game running**. The PS5 only shows the game's folder while the game runs. If it stopped by itself, start it again: `game.log` is then the new run, and `game.log.1` is the run before.
+2. Connect a computer to the PS5 by FTP, for example with [FileZilla](https://filezilla-project.org). The PS5 needs an FTP payload for that. Any of them works.
+3. Copy `/mnt/sandbox/PPSA12345_000/download0/game.log` to the computer, and also `game.log.1` if the game stopped. In place of `PPSA12345`, use the ID in the name of the game's `.pkg`.
+4. Open a [new issue](../../issues/new) and drag the files into it. GitHub does not take a file that ends in `.1`, so rename that one first, for example to `before.log`. Write down:
+   - the game with its region and languages, as in the name of the disc image
+   - the version of XRecomp360 that made the `.pkg`
+   - what went wrong and where in the game, with a photo if you have one
+
+**Never attach game files, `.pkg` files, disc images or console keys.**
+
+An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, and what the game did. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
 
 ## From a game to a Mac program
 
@@ -111,54 +128,6 @@ The app only reads the original game files. It refuses to put project data or ou
 | Log of each tool run | `logs` in the project folder |
 | Logs | `~/Library/Logs/RecompStudio` |
 
-## Build the app from source
-
-You need Xcode with Swift 6. It was built only with Xcode 27.3. Open `RecompStudio.xcodeproj` in Xcode and press Run, or build it in Terminal:
-
-```bash
-tools/build.sh Release
-```
-
-```bash
-open "DerivedData/Build/Products/Release/XRecomp360.app"
-```
-
-An app that is still in the folder it was built in uses the PS5 tools in `ThirdParty`, when they are there. Other folders can be chosen on the **PS5 Builder** page, under Build Tools and PS5 Backend.
-
-To make the disk image for a release from the committed code:
-
-```bash
-tools/release.sh
-```
-
-It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-V<version>.dmg` and `releases/appcast.xml`. It publishes nothing. A GitHub release with the tag `V<version>` needs both files, because the app finds updates through `appcast.xml` of the latest release. [How updates work](docs/updates.md). The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
-
-## Tests
-
-```bash
-swift test
-```
-
-```bash
-tools/uitest.sh
-```
-
-The second one opens the app and controls the mouse and keyboard for about six minutes. Its files are made up and are deleted afterwards. Some core tests need ReXGlue in `ThirdParty` and are skipped without it. Results: [Phase 1](docs/phase-1-results.md), [Phase 2](docs/phase-2-results.md), [Phase 3](docs/phase-3-results.md), [Phase 4](docs/phase-4-results.md).
-
-To take a game of your own from its image to a built program in a new folder, without starting it:
-
-```bash
-REAL_IMAGE="/path/to/game.iso" REAL_FOLDER=/tmp/new-folder swift test --filter RealImageTests
-```
-
-To go from a game of your own to a PS5 package in a new folder, with the real PS5 tools:
-
-```bash
-PS5_LIVE_GAME="/path/to/game.iso" PS5_LIVE_OUT=/tmp/new-folder swift test --filter PS5BuilderTests
-```
-
-To set up the PS5 tools in a new folder and make a package with them as on a Mac without developer tools, see [docs/ps5-setup.md](docs/ps5-setup.md).
-
 ## Folders
 
 | Folder | Contents |
@@ -171,7 +140,7 @@ To set up the PS5 tools in a new folder and make a package with them as on a Mac
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
 | `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
 | `recompstudio-ps5-runtime` | Separate folder for PS5 code. Holds two console test programs |
-| `docs` | [Design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
+| `docs` | [Building the app](docs/building.md), [design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |
 
 ## Licence
