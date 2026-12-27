@@ -44,8 +44,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
-| Halo 3 | Plays well, also after a skipped cutscene | 0.5.5 |
-| Assassin's Creed II | Plays well. Its lights are right | 0.5.5 |
+| Halo 3 | Plays well | 0.5.5 |
+| Assassin's Creed II | Plays well | 0.5.5 |
 | Splinter Cell: Blacklist, two discs | Plays well on both discs, but a little darker than it should be | 0.5.5 |
 | Gears of War | Plays well, but it is too dark and some textures are missing | 0.5.5 |
 | Forza Motorsport 3 | Plays well. The track and the car's shadow are right | 0.5.5 |
