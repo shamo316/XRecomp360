@@ -47,13 +47,13 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Elder Scrolls V, The - Skyrim   | not playable yet | pending |
 | Mass Effect   | not playable yet | pending |
 | Call of Duty - Modern Warfare 2  | not playable yet | pending |
-| Resident Evil 5  | not playable yet | pending |
-| Bayonetta  | not playable yet | pending |
-| Forza Horizon  | not playable yet | pending |
-| Half-Life 2: The Orange Box  | crashes | pending |
-| Portal 2  | crashes | pending |
-| Red Dead Redemption  | not playable yet | pending |
-| Need for Speed: Most Wanted | not playable yet | pending |
+| Bayonetta | Playable, poor in some levels | v0.5.7+ |
+| Forza Horizon | Playable | v0.5.7+ |
+| Half-Life 2: The Orange Box | Playable | v0.5.7+ |
+| Portal 2 | Playable | v0.5.7+ |
+| Red Dead Redemption | Playable | v0.5.7+ |
+| Need for Speed: Most Wanted | Playable | v0.5.7+ |
+| Resident Evil 5 | Playable | v0.5.7+ |
 | Halo 3 | Playable | v0.5.6+ |
 | Assassin's Creed II | Playable | v0.5.5+ |
 | Splinter Cell: Blacklist, two discs | Playable | v0.5.6+ |
@@ -63,7 +63,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Batman: Arkham Asylum | Playable | v0.4.2+ |
 | N3: Ninety-Nine Nights | Playable | v0.5.5+ |
 
-No game was played to its end. All games that were tried with version 0.5.6 played well.
+No game was played to its end. Known problems with version 0.5.7: Red Dead Redemption and Need for Speed: Most Wanted still stutter a little, and The Orange Box shows a red and white screen for a moment when you quit a game back to its menu.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
