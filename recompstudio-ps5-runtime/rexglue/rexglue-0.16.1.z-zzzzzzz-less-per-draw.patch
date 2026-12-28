@@ -1,0 +1,86 @@
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -840,9 +840,11 @@
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
+              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
+                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
+-  const auto from = std::chrono::steady_clock::now();
+   const bool is_new =
+       !vertex_shader->IsTranslated() || (pixel_shader && !pixel_shader->IsTranslated());
++  // Every draw comes here, and a look at the clock can take a microsecond.
++  const auto from =
++      is_new ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+   if (!vertex_shader->IsTranslated()) {
+     vertex_shader->GetShader().AnalyzeUcode(
+         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -326,9 +326,28 @@
+ 
+ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+     const VulkanShader::SamplerBinding& binding) const {
+-  const auto& regs = GetRegisterFile();
+-  xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
++  const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(binding.fetch_constant);
++  const i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
++  // Most draws use the texture with the same filters as the draw before.
++  KeptSampler& kept = kept_samplers_[binding.fetch_constant];
++  if (!kept.is_kept || kept.anisotropic_override != anisotropic_override ||
++      kept.binding.mag_filter != binding.mag_filter ||
++      kept.binding.min_filter != binding.min_filter ||
++      kept.binding.mip_filter != binding.mip_filter ||
++      kept.binding.aniso_filter != binding.aniso_filter ||
++      std::memcmp(&kept.fetch, &fetch, sizeof(fetch)) != 0) {
++    kept.fetch = fetch;
++    kept.binding = binding;
++    kept.anisotropic_override = anisotropic_override;
++    kept.parameters = ComputeSamplerParameters(fetch, binding, anisotropic_override);
++    kept.is_kept = true;
++  }
++  return kept.parameters;
++}
+ 
++VulkanTextureCache::SamplerParameters VulkanTextureCache::ComputeSamplerParameters(
++    const xenos::TextureFetch& fetch, const VulkanShader::SamplerBinding& binding,
++    i32 anisotropic_override) const {
+   SamplerParameters parameters;
+ 
+   xenos::ClampMode fetch_clamp_x, fetch_clamp_y, fetch_clamp_z;
+@@ -394,7 +413,6 @@
+                                           &mip_min_level, &mip_max_level);
+   parameters.mip_min_level = mip_min_level;
+   bool has_mips = mip_max_level > mip_min_level;
+-  i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
+   if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips &&
+       !parameters.mip_base_map && min_mag_linear && mip_filter_bilinear_or_trilinear) {
+     aniso_filter = static_cast<xenos::AnisoFilter>(anisotropic_override);
+--- a/src/gpu/xenos/vulkan/texture_cache.h
++++ b/src/gpu/xenos/vulkan/texture_cache.h
+@@ -99,6 +99,10 @@
+                                               xenos::FetchOpDimension dimension, bool is_signed);
+ 
+   SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
++  /** The parameters depend on nothing but these three. */
++  SamplerParameters ComputeSamplerParameters(const xenos::TextureFetch& fetch,
++                                             const VulkanShader::SamplerBinding& binding,
++                                             i32 anisotropic_override) const;
+ 
+   /**
+    * A kStorageBufferCompute set over all of shared memory, or VK_NULL_HANDLE if the device cannot
+@@ -377,6 +381,16 @@
+   u32 sampler_max_count_;
+ 
+   xenos::AnisoFilter max_anisotropy_;
++
++  struct KeptSampler {
++    xenos::TextureFetch fetch;
++    VulkanShader::SamplerBinding binding;
++    i32 anisotropic_override = 0;
++    SamplerParameters parameters;
++    bool is_kept = false;
++  };
++  /** The last parameters of each fetch constant. */
++  mutable std::array<KeptSampler, xenos::kTextureFetchConstantCount> kept_samplers_{};
+ 
+   std::unordered_map<SamplerParameters, Sampler, SamplerParameters::Hasher> samplers_;
+   std::pair<const SamplerParameters, Sampler>* sampler_used_first_ = nullptr;

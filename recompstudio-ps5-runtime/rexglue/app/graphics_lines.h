@@ -40,9 +40,10 @@ class GraphicsLines {
     pictures = std::max(pictures, 1u);
     const unsigned compared = counts.compared.exchange(0), spared = counts.spared.exchange(0), looks = counts.button_looks.exchange(0);
     return Text("Textures: per picture %.1f loaded with %.2f MB and %.1f passes. The game wrote next to %u, and %u of them were the same (compared for %.2f s). "
+                "Told %u times to look at a page that is not watched, and spared %u times when something was drawn next to it. "
                 "Search for buttons: %u times, %.2f s, longest %.0f ms",
                 double(rex::gpu::vulkan::picture_counts.textures_loaded) / pictures, counts.loaded_bytes.exchange(0) / 1e6 / pictures, double(counts.passes.exchange(0)) / pictures,
-                compared, spared, counts.compared_us.exchange(0) / 1e6, looks, counts.button_us.exchange(0) / 1e6, counts.longest_button_us.exchange(0) / 1e3);
+                compared, spared, counts.compared_us.exchange(0) / 1e6, counts.told.exchange(0), counts.not_drawn.exchange(0), looks, counts.button_us.exchange(0) / 1e6, counts.longest_button_us.exchange(0) / 1e3);
   }
 
  private:

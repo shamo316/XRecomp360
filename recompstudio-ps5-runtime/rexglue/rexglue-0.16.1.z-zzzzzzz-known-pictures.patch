@@ -1,0 +1,134 @@
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -265,6 +265,27 @@
+   return sum;
+ }
+ 
++/// Of all bytes of the first level: one more letter in a picture of letters has to change it.
++u64 SumOfMemory(IPhysicalMemory& memory, const ButtonIcons::Texture& t) {
++  const u32 bytes = t.layout.base.level_data_extent_bytes;
++  const u8* from = GetPhysicalForRead(memory, t.base_address, bytes);
++  u64 sums[4] = {1, 2, 3, 4};
++  for (u32 i = 0; from && i < bytes; i += 32) {
++    u64 words[4] = {};
++    std::memcpy(words, from + i, std::min(bytes - i, 32u));
++    for (int k = 0; k < 4; ++k) sums[k] = std::rotl((sums[k] ^ words[k]) * 0x9E3779B97F4A7C15, 29);
++  }
++  return sums[0] ^ std::rotl(sums[1], 13) ^ std::rotl(sums[2], 31) ^ std::rotl(sums[3], 47);
++}
++
++/// The same bytes read in the same way give the same pixels.
++u64 SumOfSmall(IPhysicalMemory& memory, const ButtonIcons::Texture& t) {
++  u64 sum = SumOfMemory(memory, t);
++  for (const u32 part : {t.width | t.height << 16, static_cast<u32>(t.format) | static_cast<u32>(t.endianness) << 8 | (t.tiled ? 1u << 16 : 0u), t.layout.base.row_pitch_bytes, t.layout.packed_level})
++    sum = std::rotl((sum ^ part) * 0x9E3779B97F4A7C15, 29);
++  return sum;
++}
++
+ }  // namespace
+ 
+ bool ButtonIcons::IsCandidate(u32 width, u32 height, xenos::TextureFormat format) {
+@@ -314,9 +335,18 @@
+     LookInSheet(t, changed);
+     return changed;
+   }
++  // Many titles draw to a small texture in every picture, and each time it is loaded again. The title's memory often stays the same then.
++  const u64 stored = SumOfSmall(memory_, t);
++  if (settled_.contains(stored)) return changed;
++  const auto settle = [&] {
++    if (settled_.size() < 65536) settled_.insert(stored);
++  };
+   if (!Read(memory_, t, pixels)) return changed;
+   const u64 sum = Sum(pixels);
+-  if (drawn_.contains(sum) || others_.contains(sum)) return changed;
++  if (drawn_.contains(sum) || others_.contains(sum)) {
++    settle();
++    return changed;
++  }
+   const Found found = RecogniseSmall(pixels, t.width, t.height);
+   {
+     std::lock_guard lock(button_search.mutex);
+@@ -326,6 +356,7 @@
+   }
+   if (found.score < kLeastScore) {
+     if (others_.size() < 65536) others_.insert(sum);
++    settle();
+     return changed;
+   }
+   constexpr u32 kFlipped = 1 << 24;
+@@ -404,19 +435,6 @@
+     clear += out[0].a < 16;
+   }
+   return clear * 100 / (kSide * kSide);
+-}
+-
+-/// Of all bytes of the first level: one more letter in a picture of letters has to change it.
+-u64 SumOfMemory(IPhysicalMemory& memory, const ButtonIcons::Texture& t) {
+-  const u32 bytes = t.layout.base.level_data_extent_bytes;
+-  const u8* from = GetPhysicalForRead(memory, t.base_address, bytes);
+-  u64 sums[4] = {1, 2, 3, 4};
+-  for (u32 i = 0; from && i + 32 <= bytes; i += 32) {
+-    u64 words[4];
+-    std::memcpy(words, from + i, 32);
+-    for (int k = 0; k < 4; ++k) sums[k] = std::rotl((sums[k] ^ words[k]) * 0x9E3779B97F4A7C15, 29);
+-  }
+-  return sums[0] ^ std::rotl(sums[1], 13) ^ std::rotl(sums[2], 31) ^ std::rotl(sums[3], 47);
+ }
+ 
+ }  // namespace
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -105,6 +105,7 @@
+   std::unordered_map<u32, std::array<std::vector<Seen>, 4>> waiting_;
+   std::unordered_set<u64> drawn_;   // sums of the pictures drawn here: a cross looks like an X
+   std::unordered_set<u64> others_;  // sums of pictures that are no buttons
++  std::unordered_set<u64> settled_; // sums of the memory of pictures that are in one of these two
+   std::unordered_set<u64> full_;    // places of larger textures that have hardly a clear part
+   std::unordered_set<u64> sheets_;  // sums of larger textures without buttons, or with new ones
+   std::unordered_map<u64, u32> looks_;  // how often one at the same place had none
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -499,7 +499,6 @@
+   pending_load_out.load_mips = mips_outdated;
+   pending_load_out.check_base = check_base;
+   pending_load_out.check_mips = check_mips;
+-  const auto look_from = std::chrono::steady_clock::now();
+   pending_range_count_out = 0;
+ 
+   TextureKey texture_key = texture.GetKey();
+@@ -512,6 +511,7 @@
+   } else if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
+              texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
+              texture_key.GetDepthOrArraySize() == 1) {
++    const auto look_from = std::chrono::steady_clock::now();
+     const ButtonIcons::Ranges changed = button_icons_->Look(
+         {static_cast<u32>(texture_key.base_page) << 12,
+          static_cast<u32>(texture_key.mip_page) << 12, texture_key.GetWidth(),
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -160,6 +160,25 @@
+   }
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "Buttons change in memory that held other pictures before", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  std::vector<ButtonIcons::Texture> textures;
++  for (u32 i = 0; i < 4; ++i) {
++    textures.push_back(Describe(kBase + i * kStride, 64, Format::k_8_8_8_8, true));
++    Put(title, textures[i], std::vector<Rgba>(64 * 64, Rgba{static_cast<u8>(40 * i), 90, 20, 255}));
++    // The later looks find the same bytes again.
++    for (int look = 0; look < 3; ++look) CHECK(icons.Look(textures[i]).empty());
++  }
++  for (u32 i = 0; i < 4; ++i) {
++    Put(title, textures[i], Button(letters[i], 64, false));
++    CHECK(icons.Look(textures[i]).size() == (i == 3 ? 4 : 0));
++  }
++  CHECK(icons.replaced() == 4);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Buttons of different sizes are not one set", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);

@@ -1,0 +1,227 @@
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -105,6 +105,8 @@ struct PictureCounts {
+   std::atomic<u32> copied_us = 0; /**< Time of the graphics thread for these copies. */
+   std::atomic<u32> pages_compared = 0; /**< Written all the time, so compared and not watched. */
+   std::atomic<u32> pages_changed = 0;
++  std::atomic<u32> places_taken = 0; /**< Pages compared on their next use, the latest number. */
++  std::atomic<u32> places_freed = 0; /**< Given to other pages, because all were taken. */
+   std::atomic<u32> new_commands = 0; /**< Times after which these pages were compared again. */
+   std::atomic<u32> times_watched = 0;
+   // Parts of copied_us, but the thread also watches what the graphics processor wrote.
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -255,6 +255,7 @@ void SharedMemory::RefreshSomePages() {
+     }
+   }
+   next_refresh_ = (next_refresh_ + 1) % kPicturesToRefreshAll;
++  ++picture_;
+   invalidation_generation_.fetch_add(1, std::memory_order_release);
+ }
+ 
+@@ -698,13 +699,17 @@ void SharedMemory::TakePagesToCompare() {
+     return;
+   }
+   const auto is_to_compare = [this](u32 page) {
+-    if (compared_place_[page]) {
++    if (const u16 place = compared_place_[page]) {
++      compared_pages_[place - 1].last_picture = picture_;  // so that it is not freed below
+       return true;
+     }
+     const u64 bit = u64{1} << (page & 63);
+     if (!(pages_to_compare_[page >> 6] & bit)) {
+       return false;
+     }
++    if (free_compared_.empty() && compared_pages_.size() >= kMostComparedPages) {
++      FreeUnusedPlaces();
++    }
+     pages_to_compare_[page >> 6] &= ~bit;
+     if (kept_pages_.contains(page) ||
+         (free_compared_.empty() && compared_pages_.size() >= kMostComparedPages)) {
+@@ -722,7 +727,7 @@ void SharedMemory::TakePagesToCompare() {
+       place = free_compared_.back();
+       free_compared_.pop_back();
+     }
+-    compared_pages_[place] = {page, 0, true};
++    compared_pages_[place] = {page, 0, true, picture_};
+     compared_place_[page] = static_cast<u16>(place + 1);
+     return true;
+   };
+@@ -796,6 +801,8 @@ void SharedMemory::ComparePages() {
+     }
+   }
+   vulkan::picture_counts.pages_compared += static_cast<u32>(pages_to_compare_now_.size());
++  vulkan::picture_counts.places_taken =
++      static_cast<u32>(compared_pages_.size() - free_compared_.size());
+   pages_to_compare_now_.resize(idle_count);
+ }
+ 
+@@ -805,6 +812,39 @@ void SharedMemory::StopComparing(u32 page) {
+   }
+ }
+ 
++void SharedMemory::FreeUnusedPlaces() {
++  if (picture_ < next_picture_to_free_) {
++    return;
++  }
++  unused_places_.clear();
++  for (u32 place = 0; place < compared_pages_.size(); ++place) {
++    // A place that is free already is not the place of its page.
++    if (compared_place_[compared_pages_[place].page] == place + 1 &&
++        picture_ - compared_pages_[place].last_picture >= kPicturesToKeepPlace) {
++      unused_places_.push_back(static_cast<u16>(place));
++    }
++  }
++  if (unused_places_.empty()) {
++    next_picture_to_free_ = picture_ + 1;
++    return;
++  }
++  const auto last_picture = [this](u16 place) { return compared_pages_[place].last_picture; };
++  if (unused_places_.size() > kPlacesToFree) {
++    std::ranges::nth_element(unused_places_, unused_places_.begin() + kPlacesToFree, {},
++                             last_picture);
++    unused_places_.resize(kPlacesToFree);
++  }
++  for (const u16 place : unused_places_) {
++    // Nobody watches the page, so its next use has to copy it, which watches it again.
++    const u32 page = compared_pages_[place].page;
++    StoreBits(system_page_flags_valid_[page >> 6],
++              system_page_flags_valid_[page >> 6] & ~(u64{1} << (page & 63)));
++    StopComparing(page);
++  }
++  invalidation_generation_.fetch_add(1, std::memory_order_release);
++  vulkan::picture_counts.places_freed += static_cast<u32>(unused_places_.size());
++}
++
+ void SharedMemory::StopComparingAll() {
+   std::ranges::fill(compared_place_, u16{0});
+   compared_pages_.clear();
+@@ -843,12 +883,14 @@ bool SharedMemory::IsAnyPageCompared(u32 start, u32 length) const {
+     return false;
+   }
+   const u32 page_last = (start + std::min(length, kBufferSize - start) - 1) >> page_size_log2_;
++  bool is_any_compared = false;
+   for (u32 page = start >> page_size_log2_; page <= page_last; ++page) {
+-    if (compared_place_[page]) {
+-      return true;
++    if (const u16 place = compared_place_[page]) {
++      compared_pages_[place - 1].last_picture = picture_;
++      is_any_compared = true;
+     }
+   }
+-  return false;
++  return is_any_compared;
+ }
+ 
+ void SharedMemory::WatchAgain(u32 start, u32 length) {
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -349,22 +349,31 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   // commands use before it sends them, so the page is compared with what the GPU has on its first
+   // use after new commands.
+   static constexpr u32 kFaultsToCompare = 4;  // within kPicturesToRefreshAll pictures
+-  static constexpr u32 kMostComparedPages = 1024;
++  static constexpr u32 kMostComparedPages = 1536;
+   static constexpr u32 kComparedPagesPerBlock = 64;
+   static constexpr u32 kPartSize = 1024;
+   /** A page is watched again after so many comparisons without a change. A change allows more. */
+   static constexpr u32 kMostIdleComparisons = 64;
+   static constexpr u32 kIdleComparisonsPerChange = 16;
++  /** A page not used for so many pictures gives its place to another one when all are taken. */
++  static constexpr u32 kPicturesToKeepPlace = 32;
++  static constexpr u32 kPlacesToFree = 64;
+   struct ComparedPage {
+     u32 page = 0;
+     u32 idle = 0;
+     bool is_new = false;
++    mutable u32 last_picture = 0;  /**< The last one that needed the page. */
+   };
+   bool can_compare_ = false;
+   /** One more than the place of the page in compared_pages_, or 0. For the GPU thread. */
+   std::vector<u16> compared_place_;
+   std::vector<ComparedPage> compared_pages_;
+   std::vector<u16> free_compared_;
++  /** For the GPU thread. */
++  u32 picture_ = 0;
++  /** The next picture in which it is worth looking for places to free. */
++  u32 next_picture_to_free_ = 0;
++  std::vector<u16> unused_places_;
+   /** What the GPU has of the compared pages. */
+   std::vector<std::unique_ptr<u8[]>> compared_data_;
+   /** Compared since the last ExpectNewWrites and valid. */
+@@ -379,6 +388,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   /** Fills changed_parts_, and returns the pages that no longer change in pages_to_compare_now_. */
+   void ComparePages();
+   void WatchIdlePages();
++  /** Frees the places of the pages that were not used the longest. The caller holds the lock. */
++  void FreeUnusedPlaces();
+   void StopComparing(u32 page);
+   void StopComparingAll();
+   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -409,6 +409,64 @@ REX_TEST_CASE_METHOD(Fixture, "A page that the title writes all the time is comp
+   }
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "A page that is no longer used gives its place to another one",
++                     "[gpu][xenos][shared_memory]") {
++  auto& memory = rex::test::GetTestMemory();
++  FakeTitleContext title(memory);
++  TestSharedMemory shared(title);
++  shared.Compare();
++  // As many as can be compared at a time, and one more.
++  constexpr rex::u32 kPlaces = 1536;
++  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
++  const rex::u32 block =
++      memory.SystemHeapAlloc((kPlaces + 1) * page, page, rex::kernel::kSystemHeapPhysical);
++  const rex::u32 start = memory.GetPhysicalAddress(block);
++  const rex::u32 last = start + kPlaces * page;
++  const auto write_often = [&](rex::u32 address) {
++    for (int i = 0; i < 4; ++i) {
++      auto lock = shared.AcquireLock();
++      shared.OnPhysicalWrite({address, 4}, false);
++    }
++  };
++  const auto count = [&] {
++    rex::u32 compared = 0;
++    for (rex::u32 i = 0; i <= kPlaces; ++i) {
++      compared += shared.IsAnyPageCompared(start + i * page, page);
++    }
++    return compared;
++  };
++  for (rex::u32 i = 0; i < kPlaces; ++i) {
++    write_often(start + i * page);
++  }
++  REQUIRE(shared.RequestRange(start, kPlaces * page));
++  REQUIRE(count() == kPlaces);
++  write_often(last);
++  REQUIRE(shared.RequestRange(last, page));
++  CHECK_FALSE(shared.IsAnyPageCompared(last, page));
++
++  // Only the first page is needed from now on.
++  for (int i = 0; i < 40; ++i) {
++    shared.RefreshSomePages();
++    shared.ExpectNewWrites();
++    REQUIRE(shared.RequestRange(start, page));
++  }
++  write_often(last);
++  REQUIRE(shared.RequestRange(last, page));
++  CHECK(shared.IsAnyPageCompared(last, page));
++  CHECK(shared.IsAnyPageCompared(start, page));
++  CHECK(count() == kPlaces - 63);
++
++  // A page that lost its place was not watched, so it is copied for its next use.
++  for (rex::u32 i = 1; i < kPlaces; ++i) {
++    const rex::u32 address = start + i * page;
++    if (!shared.IsAnyPageCompared(address, page)) {
++      auto lock = shared.AcquireLock();
++      REQUIRE_FALSE(shared.IsRangeValid(lock, address, page));
++    }
++  }
++  memory.SystemHeapFree(block);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Shared memory refreshes all pages but not the ones the GPU wrote",
+                      "[gpu][xenos][shared_memory]") {
+   auto& memory = rex::test::GetTestMemory();
