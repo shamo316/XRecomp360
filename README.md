@@ -47,7 +47,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Elder Scrolls V, The - Skyrim   | not playable yet | pending |
 | Mass Effect   | not playable yet | pending |
 | Call of Duty - Modern Warfare 2  | not playable yet | pending |
-| Bayonetta | Runs, slow in some levels | v0.5.7+ |
+| Bayonetta | Playable, poor in some levels | v0.5.7+ |
 | Forza Horizon | Playable | v0.5.7+ |
 | Half-Life 2: The Orange Box | Playable | v0.5.7+ |
 | Portal 2 | Playable | v0.5.7+ |
