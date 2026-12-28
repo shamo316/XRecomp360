@@ -546,6 +546,21 @@
  REX_TEST_CASE("files: StfsCreateDevice refuses a length, a handle and a volume it does not serve",
                "[kernel][files]") {
    KernelFixture fixture([](const std::filesystem::path& root) {
+--- a/src/codegen/builder.h
++++ b/src/codegen/builder.h
+@@ -612,6 +612,12 @@
+ template <>
+ bool Build<PPC_INST_MTFSF>(BuilderContext& ctx);
+ template <>
++bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx);
++template <>
+ bool Build<PPC_INST_MTXER>(BuilderContext& ctx);
+ 
+ template <>
 --- a/src/codegen/builder/system.cpp
 +++ b/src/codegen/builder/system.cpp
 @@ -89,8 +89,8 @@
@@ -559,6 +574,64 @@
    return true;
  }
  
+@@ -355,8 +355,9 @@
+   u32 fm = ctx.insn.operands[0];
+   u32 mask = 0;
+   for (int j = 0; j < 8; j++) {
+-    if (fm & (1 << (7 - j)))
+-      mask |= 0xF << (4 * j);
++    // The lowest bit of the mask is field 7, the lowest four bits of the register.
++    if (fm & (1 << j))
++      mask |= 0xFu << (4 * j);
+   }
+   if (mask == 0xFFFFFFFF) {
+     ctx.Println("\tctx.fpscr.StoreToHost({}.u32);", ctx.F(ctx.insn.operands[1]));
+@@ -368,6 +369,33 @@
+   return true;
+ }
+ 
++// Of the FPSCR only the rounding mode exists here, the lowest two bits. Writes to its other bits have no effect.
++template <>
++bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] == 7) {
++    ctx.Println("\tctx.fpscr.StoreToHost({});", ctx.insn.operands[1] & 3);
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] >= 30) {
++    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~{}u);",
++                1u << (31 - ctx.insn.operands[0]));
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] >= 30) {
++    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | {}u);",
++                1u << (31 - ctx.insn.operands[0]));
++  }
++  return true;
++}
++
+ template <>
+ bool Build<PPC_INST_MTXER>(BuilderContext& ctx) {
+   ctx.Println("\t{}.so = ({}.u64 & 0x80000000) != 0;", ctx.XER(), ctx.R(ctx.insn.operands[0]));
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -361,6 +361,9 @@
+       {PPC_INST_MTLR, Build<PPC_INST_MTLR>},
+       {PPC_INST_MTMSRD, Build<PPC_INST_MTMSRD>},
+       {PPC_INST_MTFSF, Build<PPC_INST_MTFSF>},
++      {PPC_INST_MTFSFI, Build<PPC_INST_MTFSFI>},
++      {PPC_INST_MTFSB0, Build<PPC_INST_MTFSB0>},
++      {PPC_INST_MTFSB1, Build<PPC_INST_MTFSB1>},
+       {PPC_INST_MTXER, Build<PPC_INST_MTXER>},
+       {PPC_INST_CLRLDI, Build<PPC_INST_CLRLDI>},
+ 
 --- a/src/codegen/output_stamp.cpp
 +++ b/src/codegen/output_stamp.cpp
 @@ -60,6 +60,8 @@
@@ -566,7 +639,105 @@
    accumulator += sdk_version;
    accumulator += '\n';
 +  // The version stays the same when only this package changes the translation. A higher number makes every title's code again.
-+  accumulator += "translation=2\n";
++  accumulator += "translation=3\n";
  
    for (const auto& flag : flag_values) {
      accumulator += "flag=";
+--- /dev/null
++++ b/tests/unit/codegen/rounding_mode_test.cpp
+@@ -0,0 +1,95 @@
++/**
++ * @file        tests/unit/codegen/rounding_mode_test.cpp
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "rex_test.h"
++#include "temp_folder.h"
++#include "ppc_words.h"
++
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "codegen/codegen_context.h"
++#include "codegen/codegen_writer.h"
++#include "codegen/module_stub.h"
++
++namespace fs = std::filesystem;
++using namespace rex::codegen;
++
++namespace {
++
++using rex::test::Encode;
++
++constexpr u32 kBase = 0x82000000;
++constexpr u32 kBlr = 0x4E800020;
++
++std::string EmitFunction(std::string_view name, u32 instruction) {
++  const rex::test::TempFolder folder(std::string("rexglue_rounding_") + std::string(name) + "_");
++  const fs::path& root = folder.path;
++  const std::vector<u8> data = Encode({instruction, kBlr});
++  StubModule module;
++  module.Load(kBase, data.data(), data.size());
++
++  RecompilerConfig config;
++  config.project_name = "testproj";
++  config.out_directory_path = "generated";
++  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
++  ctx.SetConfigDir(root);
++  ctx.GetAnalysisState().format = "xex";
++  ctx.GetAnalysisState().load_address = kBase;
++  ctx.GetAnalysisState().entry_point = kBase;
++  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
++  auto* node = ctx.graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
++  REQUIRE(node != nullptr);
++  node->Discover({{kBase, 8}}, {}, {});
++  node->Seal();
++
++  CodegenWriter writer(ctx);
++  REQUIRE(writer.Write(false));
++  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
++  std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++  rex::test::RemoveTree(root);
++  return code;
++}
++
++bool Contains(const std::string& text, std::string_view needle) {
++  return text.find(needle) != std::string::npos;
++}
++
++}  // namespace
++
++REX_TEST_CASE("mtfsfi sets the rounding mode with field 7 only", "[codegen][fpscr]") {
++  // mtfsfi 7,0, mtfsfi 7,1 and mtfsfi 6,1
++  CHECK(Contains(EmitFunction("nearest", 0xFF80010C), "ctx.fpscr.StoreToHost(0);"));
++  CHECK(Contains(EmitFunction("zero", 0xFF80110C), "ctx.fpscr.StoreToHost(1);"));
++  const std::string other = EmitFunction("other", 0xFF00110C);
++  CHECK_FALSE(Contains(other, "StoreToHost"));
++  CHECK_FALSE(Contains(other, "REX_UNIMPLEMENTED("));
++}
++
++REX_TEST_CASE("mtfsb0 and mtfsb1 change one bit of the rounding mode", "[codegen][fpscr]") {
++  // mtfsb1 31, mtfsb0 30 and mtfsb0 29
++  CHECK(Contains(EmitFunction("set", 0xFFE0004C),
++                 "ctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | 1u);"));
++  CHECK(Contains(EmitFunction("clear", 0xFFC0008C),
++                 "ctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~2u);"));
++  const std::string other = EmitFunction("other_bit", 0xFFA0008C);
++  CHECK_FALSE(Contains(other, "StoreToHost"));
++  CHECK_FALSE(Contains(other, "REX_UNIMPLEMENTED("));
++}
++
++REX_TEST_CASE("mtfsf takes the rounding mode from field 7", "[codegen][fpscr]") {
++  // mtfsf 1,f1 and mtfsf 128,f1
++  CHECK(Contains(EmitFunction("low_field", 0xFC020D8E), "(ctx.f1.u32 & 0x0000000F)"));
++  CHECK(Contains(EmitFunction("high_field", 0xFD000D8E), "(ctx.f1.u32 & 0xF0000000)"));
++}
