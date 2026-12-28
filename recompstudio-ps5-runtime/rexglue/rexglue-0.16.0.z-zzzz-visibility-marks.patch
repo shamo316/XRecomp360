@@ -1,0 +1,43 @@
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4108,6 +4108,7 @@
+ }
+ 
+ void VulkanCommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
++  DropOverwrittenOcclusionResults(address, length);
+   if (shared_memory_) {
+     shared_memory_->RangeWrittenByCommandProcessor(address, length);
+   }
+@@ -4788,6 +4789,16 @@
+   });
+ }
+ 
++void VulkanCommandProcessor::DropOverwrittenOcclusionResults(u32 address, u32 length) {
++  for (PendingOcclusion& pending : occlusion_pending_) {
++    const u32 result = pending.sample_count_address & kPhysicalAddressMask & ~u32(3);
++    if (pending.what == PendingOcclusion::kEnd &&
++        address < result + sizeof(xenos::DepthSampleCounts) && result < address + length) {
++      pending.what = PendingOcclusion::kDrop;
++    }
++  }
++}
++
+ bool VulkanCommandProcessor::PollOcclusionResults(bool is_idle) {
+   if (occlusion_pending_.empty()) {
+     return false;
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -519,6 +519,13 @@
+   void StartHostOcclusionQuery();
+   void StopHostOcclusionQuery(PendingOcclusion::What what, u32 sample_count_address);
+   bool IsOcclusionResultPending(u32 sample_count_address) const;
++  /**
++   * Gives up the results that the title has written over since, as the console would have written
++   * them before. Red Dead Redemption uses the place of an earlier query again without waiting for
++   * its result. It marks both halves of the place in two packets and lets the GPU wait for the
++   * marks, so a late result between the packets stopped the GPU for good.
++   */
++  void DropOverwrittenOcclusionResults(u32 address, u32 length);
+   bool PollOcclusionResults(bool is_idle) override;
+   /** Gives the title the results of all queries of this and earlier submissions. */
+   void DeliverOcclusionResults(u64 submission);
