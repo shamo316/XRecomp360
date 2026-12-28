@@ -1,0 +1,1089 @@
+--- /dev/null
++++ b/include/rex/kernel/fault_counts.h
+@@ -0,0 +1,26 @@
++/**
++ * @file        rex/kernel/fault_counts.h
++ *
++ * Added for XRecomp360: what it costs the title's threads that writes to watched memory are noticed.
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::kernel {
++
++/** Faults on guest memory that were repaired. Read and set back to 0 by the program. */
++struct FaultCounts {
++  std::atomic<u32> faults = 0;
++  std::atomic<u32> all_us = 0;    /**< In the handler, without the way there and back. */
++  std::atomic<u32> waited_us = 0; /**< Part of it, for the lock. */
++  std::atomic<u32> longest_us = 0;
++};
++
++inline REX_KERNEL_API FaultCounts fault_counts; /**< Exported, so that all libraries share it. */
++
++}  // namespace rex::kernel
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -395,6 +395,7 @@ void CommandProcessor::WorkerThreadMain() {
+       REX_PERF_ADD("pm4_burst_dwords",
+                    (write_ptr_index - read_ptr_index_) & (primary_buffer_size_ / 4 - 1));
+     }
++    OnTitleMayHaveWritten();
+     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
+ 
+     PublishReadPointer(read_ptr_index_);
+@@ -1119,6 +1120,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+   u32 wait = reader->ReadAndSwap<u32>();
+   WaitForRegisterOrMemory(reader, (wait_info & 0x10) != 0, poll_reg_addr, wait_info & 0x7, ref,
+                           mask, wait);
++  if (wait_info & 0x10) {
++    OnTitleMayHaveWritten();
++  }
+   return true;
+ }
+ 
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -308,6 +308,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+    */
+   virtual void ReturnFromWait(bool is_memory = false, u32 address = 0, u32 attempt = 0);
+ 
++  /** Called where the title may have written memory that the next commands use. */
++  virtual void OnTitleMayHaveWritten() {}
++
+   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
+   virtual void OnPrimaryBufferEnd() {}
+ 
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -63,6 +63,14 @@ struct PictureCounts {
+   std::atomic<u32> copies = 0; /**< Copies of written memory for the graphics processor. */
+   std::atomic<u32> pages_copied = 0;
+   std::atomic<u32> copied_us = 0; /**< Time of the graphics thread for these copies. */
++  std::atomic<u32> pages_compared = 0; /**< Written all the time, so compared and not watched. */
++  std::atomic<u32> pages_changed = 0;
++  std::atomic<u32> new_commands = 0; /**< Times after which these pages were compared again. */
++  std::atomic<u32> times_watched = 0;
++  // Parts of copied_us, but the thread also watches what the graphics processor wrote.
++  std::atomic<u32> waited_for_lock_us = 0; /**< Mostly for threads of the title with a fault. */
++  std::atomic<u32> watched_us = 0;
++  std::atomic<u32> compared_us = 0;
+   std::atomic<u32> textures_loaded = 0;
+ 
+   /** Call on a creation thread after each pipeline. */
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -535,6 +535,13 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+                i64{pending_load.load_base ? texture.GetGuestBaseSize() : 0u} +
+                    i64{pending_load.load_mips ? texture.GetGuestMipsSize() : 0u});
+ 
++  // The texture needs to know of every write.
++  if (pending_load.load_base) {
++    GetSharedMemory().WatchAgain(texture_key.base_page << 12, texture.GetGuestBaseSize());
++  }
++  if (pending_load.load_mips) {
++    GetSharedMemory().WatchAgain(texture_key.mip_page << 12, texture.GetGuestMipsSize());
++  }
+   // Scaled resolves are watched too, to detect CPU reuse of the memory.
+   texture.UpdateAndWatch(GetSharedMemory().AcquireLock());
+   texture.LogAction("Loaded");
+--- a/src/gpu/xenos/primitive_processor.cpp
++++ b/src/gpu/xenos/primitive_processor.cpp
+@@ -1124,6 +1124,11 @@ PrimitiveProcessor::CacheTransaction::CacheTransaction(PrimitiveProcessor& proce
+   }
+   u32 size_bytes =
+       (key_.format == xenos::IndexFormat::kInt16 ? sizeof(u16) : sizeof(u32)) * key_.count;
++  if (processor_.shared_memory_.IsAnyPageCompared(key_.base, size_bytes)) {
++    // The title writes it all the time, and the writes are not noticed.
++    key_.key = 0;
++    return;
++  }
+   {
+     std::lock_guard<std::mutex> cache_lock(processor_.cache_mutex_);
+     auto cache_map_it = processor_.cache_map_.find(key_);
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -34,6 +34,18 @@ namespace {
+ static_assert(std::atomic_ref<u64>::is_always_lock_free);
+ static_assert(std::atomic_ref<u64>::required_alignment == alignof(u64));
+ 
++/** Compares two parts of 1 KiB. The PS5's own function may compare byte by byte. */
++bool IsSamePart(const u8* one, const u8* other) {
++  u64 difference = 0;
++  for (u32 i = 0; i < 1024; i += sizeof(u64)) {
++    u64 a, b;
++    std::memcpy(&a, one + i, sizeof(a));
++    std::memcpy(&b, other + i, sizeof(b));
++    difference |= a ^ b;
++  }
++  return difference == 0;
++}
++
+ /** Writes valid page bits atomically so they can be read without the lock. */
+ void StoreBits(u64& bits, u64 value) {
+   std::atomic_ref<u64>(bits).store(value, std::memory_order_relaxed);
+@@ -55,6 +67,9 @@ void SharedMemory::InitializeCommon() {
+   system_page_flags_valid_.assign(num_system_page_flags_, 0);
+   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
+   pages_requested_.assign(num_system_page_flags_, 0);
++  page_faults_.assign(kBufferSize >> page_size_log2_, {});
++  pages_to_compare_.assign(num_system_page_flags_, 0);
++  compared_place_.assign(kBufferSize >> page_size_log2_, 0);
+   pages_often_written_.assign(num_system_page_flags_, 0);
+   pages_invalidated_with_others_.assign(num_system_page_flags_, 0);
+ 
+@@ -73,6 +88,7 @@ void SharedMemory::InitializeSparseHostGPUMemory(u32 granularity_log2) {
+ 
+ void SharedMemory::ShutdownCommon() {
+   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, false);
++  StopComparingAll();
+   REX_ASSERT(global_watches_.empty());
+   // No watches remain, so guest threads cannot reach the pools without the lock.
+   watch_node_first_free_ = nullptr;
+@@ -209,6 +225,7 @@ void SharedMemory::GiveBackWhereWrittenByGPU(u32 start, std::span<const u8> data
+ 
+ void SharedMemory::InvalidateAllPages() {
+   kept_pages_.clear();
++  StopComparingAll();
+   auto lock = AcquireLock();
+ 
+   for (u64& bits : system_page_flags_valid_) {
+@@ -233,6 +250,9 @@ void SharedMemory::RefreshSomePages() {
+   for (u32 i = next_refresh_; i < num_system_page_flags_; i += kPicturesToRefreshAll) {
+     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
+     pages_often_written_[i] = 0;
++    for (u32 page = i << 6; page < (i + 1) << 6; ++page) {
++      page_faults_[page].faults = 0;
++    }
+   }
+   next_refresh_ = (next_refresh_ + 1) % kPicturesToRefreshAll;
+   invalidation_generation_.fetch_add(1, std::memory_order_release);
+@@ -395,11 +415,18 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
+ 
+   FireWatches(page_first, page_last, true);
+ 
++  for (u32 page = page_first; page <= page_last; ++page) {
++    StopComparing(page);
++  }
+   KeepResultsInSharedPages(start, length);
+   MarkRangeValid(start, length, true);
+ }
+ 
+ void SharedMemory::AnyRangeMayBeWrittenByGPU() {
++  // What the GPU wrote must not be replaced by a comparison.
++  for (const u32 page : pages_up_to_date_) {
++    WatchAgain(page << page_size_log2_, u32{1} << page_size_log2_);
++  }
+   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
+ 
+   auto lock = AcquireLock();
+@@ -619,8 +646,207 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
+   }
+ 
+   if (write_listener_registered_) {
++    const auto watch_start = std::chrono::steady_clock::now();
+     write_watch_.WatchPhysicalWrites({valid_page_first << page_size_log2_,
+                                       (valid_page_last - valid_page_first + 1) << page_size_log2_});
++    ++vulkan::picture_counts.times_watched;
++    vulkan::picture_counts.watched_us += vulkan::MicrosecondsSince(watch_start);
++  }
++}
++
++u8* SharedMemory::GetComparedData(u32 place) const {
++  return compared_data_[place / kComparedPagesPerBlock].get() +
++         (static_cast<size_t>(place % kComparedPagesPerBlock) << page_size_log2_);
++}
++
++void SharedMemory::TakePagesToCompare() {
++  pages_to_compare_now_.clear();
++  if (!can_compare_ || exact_write_invalidation_) {
++    return;
++  }
++  const auto is_to_compare = [this](u32 page) {
++    if (compared_place_[page]) {
++      return true;
++    }
++    const u64 bit = u64{1} << (page & 63);
++    if (!(pages_to_compare_[page >> 6] & bit)) {
++      return false;
++    }
++    pages_to_compare_[page >> 6] &= ~bit;
++    if (kept_pages_.contains(page) ||
++        (free_compared_.empty() && compared_pages_.size() >= kMostComparedPages)) {
++      return false;
++    }
++    u32 place;
++    if (free_compared_.empty()) {
++      place = static_cast<u32>(compared_pages_.size());
++      compared_pages_.emplace_back();
++      if (place % kComparedPagesPerBlock == 0) {
++        compared_data_.push_back(std::make_unique_for_overwrite<u8[]>(
++            static_cast<size_t>(kComparedPagesPerBlock) << page_size_log2_));
++      }
++    } else {
++      place = free_compared_.back();
++      free_compared_.pop_back();
++    }
++    compared_pages_[place] = {page, 0, true};
++    compared_place_[page] = static_cast<u16>(place + 1);
++    return true;
++  };
++  const auto has_page_to_compare = [&](const std::pair<u32, u32>& range) {
++    for (u32 page = range.first; page < range.first + range.second; ++page) {
++      if (is_to_compare(page)) {
++        return true;
++      }
++    }
++    return false;
++  };
++  if (std::ranges::none_of(upload_ranges_, has_page_to_compare)) {
++    return;
++  }
++  watched_ranges_.clear();
++  for (const auto [first, count] : upload_ranges_) {
++    u32 watched_first = first;
++    for (u32 page = first; page < first + count; ++page) {
++      if (!is_to_compare(page)) {
++        continue;
++      }
++      if (page > watched_first) {
++        watched_ranges_.emplace_back(watched_first, page - watched_first);
++      }
++      watched_first = page + 1;
++      pages_to_compare_now_.push_back(page);
++      // Valid before it is read, so that a write that is noticed from now on is not lost.
++      const u64 bit = u64{1} << (page & 63);
++      StoreBits(system_page_flags_valid_[page >> 6], system_page_flags_valid_[page >> 6] | bit);
++      system_page_flags_valid_and_gpu_written_[page >> 6] &= ~bit;
++      pages_up_to_date_.push_back(page);
++    }
++    if (first + count > watched_first) {
++      watched_ranges_.emplace_back(watched_first, first + count - watched_first);
++    }
++  }
++  std::swap(upload_ranges_, watched_ranges_);
++}
++
++void SharedMemory::ComparePages() {
++  changed_parts_.clear();
++  const u32 page_size = u32{1} << page_size_log2_;
++  size_t idle_count = 0;
++  for (const u32 page : pages_to_compare_now_) {
++    const u32 place = compared_place_[page] - 1u, start = page << page_size_log2_;
++    ComparedPage& compared = compared_pages_[place];
++    u8* const known = GetComparedData(place);
++    const u8* const data = GetPhysicalForRead(physical_memory_, start, page_size);
++    bool is_changed = false;
++    for (u32 at = 0; data && at < page_size; at += kPartSize) {
++      if (!compared.is_new && IsSamePart(known + at, data + at)) {
++        continue;
++      }
++      // The title can write to another place of the part meanwhile. The GPU gets the same copy.
++      std::memcpy(known + at, data + at, kPartSize);
++      is_changed = true;
++      if (!changed_parts_.empty() &&
++          changed_parts_.back().address + changed_parts_.back().length == start + at &&
++          changed_parts_.back().data + changed_parts_.back().length == known + at) {
++        changed_parts_.back().length += kPartSize;
++      } else {
++        changed_parts_.push_back({start + at, kPartSize, known + at});
++      }
++    }
++    compared.is_new = false;
++    compared.idle = is_changed ? compared.idle - std::min(compared.idle, kIdleComparisonsPerChange)
++                               : compared.idle + 1;
++    vulkan::picture_counts.pages_changed += is_changed;
++    if (compared.idle >= kMostIdleComparisons) {
++      pages_to_compare_now_[idle_count++] = page;
++    }
++  }
++  vulkan::picture_counts.pages_compared += static_cast<u32>(pages_to_compare_now_.size());
++  pages_to_compare_now_.resize(idle_count);
++}
++
++void SharedMemory::StopComparing(u32 page) {
++  if (const u16 place = std::exchange(compared_place_[page], u16{0})) {
++    free_compared_.push_back(static_cast<u16>(place - 1));
++  }
++}
++
++void SharedMemory::StopComparingAll() {
++  std::ranges::fill(compared_place_, u16{0});
++  compared_pages_.clear();
++  free_compared_.clear();
++  compared_data_.clear();
++  pages_up_to_date_.clear();
++}
++
++void SharedMemory::WatchIdlePages() {
++  for (const u32 page : pages_to_compare_now_) {
++    WatchAgain(page << page_size_log2_, u32{1} << page_size_log2_);
++  }
++  pages_to_compare_now_.clear();
++}
++
++void SharedMemory::ExpectNewWrites() {
++  if (pages_up_to_date_.empty()) {
++    return;
++  }
++  {
++    auto lock = AcquireLock();
++    for (const u32 page : pages_up_to_date_) {
++      if (compared_place_[page]) {
++        StoreBits(system_page_flags_valid_[page >> 6],
++                  system_page_flags_valid_[page >> 6] & ~(u64{1} << (page & 63)));
++      }
++    }
++  }
++  pages_up_to_date_.clear();
++  ++vulkan::picture_counts.new_commands;
++  invalidation_generation_.fetch_add(1, std::memory_order_release);
++}
++
++bool SharedMemory::IsAnyPageCompared(u32 start, u32 length) const {
++  if (length == 0 || start >= kBufferSize || compared_pages_.empty()) {
++    return false;
++  }
++  const u32 page_last = (start + std::min(length, kBufferSize - start) - 1) >> page_size_log2_;
++  for (u32 page = start >> page_size_log2_; page <= page_last; ++page) {
++    if (compared_place_[page]) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void SharedMemory::WatchAgain(u32 start, u32 length) {
++  if (!IsAnyPageCompared(start, length)) {
++    return;
++  }
++  const u32 page_size = u32{1} << page_size_log2_;
++  const u32 page_last = (start + std::min(length, kBufferSize - start) - 1) >> page_size_log2_;
++  for (u32 page = start >> page_size_log2_; page <= page_last; ++page) {
++    if (!compared_place_[page]) {
++      continue;
++    }
++    const u32 page_start = page << page_size_log2_;
++    const u32 place = compared_place_[page] - 1u;
++    if (write_listener_registered_) {
++      write_watch_.WatchPhysicalWrites({page_start, page_size});
++    }
++    // A write from now on is noticed. One since the comparison is found here.
++    const u8* const data = GetPhysicalForRead(physical_memory_, page_start, page_size);
++    const bool is_same = data && !compared_pages_[place].is_new &&
++                         std::memcmp(GetComparedData(place), data, page_size) == 0;
++    StopComparing(page);
++    auto lock = AcquireLock();
++    PageFaults& faults = page_faults_[page];
++    faults.faults = 0;
++    faults.times_compared = static_cast<u8>(std::min(faults.times_compared + 1, 4));
++    if (!is_same) {
++      StoreBits(system_page_flags_valid_[page >> 6],
++                system_page_flags_valid_[page >> 6] & ~(u64{1} << (page & 63)));
++      invalidation_generation_.fetch_add(1, std::memory_order_release);
++    }
+   }
+ }
+ 
+@@ -789,11 +1015,21 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t
+       }
+     }
+     AddPagesNextToRanges();
++    TakePagesToCompare();
+   }
+ 
+-  if (upload_ranges_.empty()) {
++  auto& counts = vulkan::picture_counts;
++  const auto compare_start = std::chrono::steady_clock::now();
++  counts.waited_for_lock_us += static_cast<u32>(
++      std::chrono::duration_cast<std::chrono::microseconds>(compare_start - upload_start).count());
++  ComparePages();
++  if (upload_ranges_.empty() && changed_parts_.empty()) {
++    counts.compared_us += vulkan::MicrosecondsSince(compare_start);
++    counts.copied_us += vulkan::MicrosecondsSince(upload_start);
++    WatchIdlePages();
+     return true;
+   }
++  counts.compared_us += vulkan::MicrosecondsSince(compare_start);
+ 
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   u64 upload_pages = 0;
+@@ -805,12 +1041,16 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t
+ #endif
+ 
+   const bool uploaded = UploadRanges(upload_ranges_);
+-  auto& counts = vulkan::picture_counts;
++  if (!uploaded) {
++    // The GPU does not have the changes, so the pages are copied whole the next time.
++    StopComparingAll();
++  }
+   for (const auto& range : upload_ranges_) {
+     counts.pages_copied += range.second;
+   }
+   counts.copies += static_cast<u32>(upload_ranges_.size());
+   counts.copied_us += vulkan::MicrosecondsSince(upload_start);
++  WatchIdlePages();
+   return uploaded;
+ }
+ 
+@@ -833,6 +1073,28 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
+   return UploadMergedRanges(&range, 1);
+ }
+ 
++void SharedMemory::CountFaults(u32 page_first, u32 page_last) {
++  if (!can_compare_) {
++    return;
++  }
++  for (u32 page = page_first; page <= page_last; ++page) {
++    PageFaults& faults = page_faults_[page];
++    // A texture is loaded again after a write, so it needs to know of every one.
++    bool is_watched = false;
++    for (const WatchNode* node = watch_buckets_[page << page_size_log2_ >> kWatchBucketSizeLog2];
++         node && !is_watched; node = node->bucket_node_next) {
++      is_watched = node->range->page_first <= page && node->range->page_last >= page;
++    }
++    if (is_watched) {
++      faults.faults = 0;
++      pages_to_compare_[page >> 6] &= ~(u64{1} << (page & 63));
++    } else if (++faults.faults >= kFaultsToCompare << faults.times_compared) {
++      faults.faults = 0;
++      pages_to_compare_[page >> 6] |= u64{1} << (page & 63);
++    }
++  }
++}
++
+ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
+   u32 physical_address_start = range.address;
+   u32 length = range.length;
+@@ -854,6 +1116,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
+     for (u32 page = page_first; page <= page_last; ++page) {
+       pages_often_written_[page >> 6] |= u64{1} << (page & 63);
+     }
++    CountFaults(page_first, page_last);
+     const auto is_often_written = [this](u32 page) {
+       return (pages_often_written_[page >> 6] >> (page & 63) & 1) != 0;
+     };
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -162,6 +162,22 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   void ApplyCommandProcessorWrites();
+ 
++  /**
++   * Takes a point in the commands at which the title may have written memory before it, the start
++   * of new commands or the end of a wait for a value in memory. Pages that are compared in place of
++   * watched are compared again on their next use. Runs on the GPU thread, without the lock.
++   */
++  void ExpectNewWrites();
++
++  /**
++   * Watches the writes to the range again, where its pages are compared. Call it on the GPU thread
++   * without the lock, before WatchMemoryRange. A page with a write not seen yet becomes invalid.
++   */
++  void WatchAgain(u32 start, u32 length);
++
++  /** Whether a page of the range is compared, so that its writes are not noticed. GPU thread. */
++  bool IsAnyPageCompared(u32 start, u32 length) const;
++
+   /**
+    * Returns true when every page of the range holds the current guest data, uploaded or written by
+    * the GPU and not invalidated by the CPU since.
+@@ -199,6 +215,20 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+                                  IPhysicalWriteListener* listener);
+ 
+  protected:
++  /** A part of a compared page that the title changed. The data stays until the next request. */
++  struct ChangedPart {
++    u32 address;
++    u32 length;
++    const u8* data;
++  };
++  /** Sorted by address. UploadRanges copies them too. */
++  const std::vector<ChangedPart>& GetChangedParts() const { return changed_parts_; }
++  /**
++   * Compares pages that the title writes all the time, in place of watching them. Only for an
++   * implementation that copies GetChangedParts and calls ExpectNewWrites.
++   */
++  void EnableComparing() { can_compare_ = true; }
++
+   static constexpr u32 kGuestPageSize = 4096;
+   /** A part of a 4 KiB block, empty when end is 0. */
+   struct KeptPart {
+@@ -251,7 +281,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+ 
+   /**
+    * Uploads a range of host pages, only when the sparse host GPU memory allocation succeeded. The
+-   * ranges are page granular and sorted by address.
++   * ranges are page granular and sorted by address. There can be none, with changed parts only.
+    *
+    * @param upload_page_ranges The page ranges as start and count pairs.
+    */
+@@ -299,6 +329,44 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    * protection and a copy for each page. The caller holds the lock.
+    */
+   void AddPagesNextToRanges();
++
++  // A page that the title writes in every picture costs a fault and two protections each time, and
++  // the threads wait for each other meanwhile. Such a page is left open. The title has written what
++  // commands use before it sends them, so the page is compared with what the GPU has on its first
++  // use after new commands.
++  static constexpr u32 kFaultsToCompare = 4;  // within kPicturesToRefreshAll pictures
++  static constexpr u32 kMostComparedPages = 1024;
++  static constexpr u32 kComparedPagesPerBlock = 64;
++  static constexpr u32 kPartSize = 1024;
++  /** A page is watched again after so many comparisons without a change. A change allows more. */
++  static constexpr u32 kMostIdleComparisons = 64;
++  static constexpr u32 kIdleComparisonsPerChange = 16;
++  struct ComparedPage {
++    u32 page = 0;
++    u32 idle = 0;
++    bool is_new = false;
++  };
++  bool can_compare_ = false;
++  /** One more than the place of the page in compared_pages_, or 0. For the GPU thread. */
++  std::vector<u16> compared_place_;
++  std::vector<ComparedPage> compared_pages_;
++  std::vector<u16> free_compared_;
++  /** What the GPU has of the compared pages. */
++  std::vector<std::unique_ptr<u8[]>> compared_data_;
++  /** Compared since the last ExpectNewWrites and valid. */
++  std::vector<u32> pages_up_to_date_;
++  std::vector<u32> pages_to_compare_now_;
++  /** The rest of upload_ranges_. */
++  std::vector<std::pair<u32, u32>> watched_ranges_;
++  std::vector<ChangedPart> changed_parts_;
++  u8* GetComparedData(u32 place) const;
++  /** Takes the pages to compare out of upload_ranges_. The caller holds the lock. */
++  void TakePagesToCompare();
++  /** Fills changed_parts_, and returns the pages that no longer change in pages_to_compare_now_. */
++  void ComparePages();
++  void WatchIdlePages();
++  void StopComparing(u32 page);
++  void StopComparingAll();
+   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
+   std::vector<u64> host_gpu_memory_sparse_allocated_;
+   u32 host_gpu_memory_sparse_allocations_ = 0;
+@@ -348,6 +416,16 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    * that pages the title no longer writes are not invalidated with others for long.
+    */
+   std::vector<u64> pages_often_written_;
++  /** Faults of a page lately while no texture watched it, and how often it was compared before. */
++  struct PageFaults {
++    u8 faults = 0;
++    u8 times_compared = 0;
++  };
++  std::vector<PageFaults> page_faults_;
++  /** Finds the pages to compare. The caller holds the lock. */
++  void CountFaults(u32 page_first, u32 page_last);
++  /** Pages to compare from their next upload on, one bit each. */
++  std::vector<u64> pages_to_compare_;
+   /** Pages that the write to another page invalidated, one bit each. */
+   std::vector<u64> pages_invalidated_with_others_;
+   /** A larger gap between two often written pages is not worth the copies of the pages in it. */
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4114,6 +4114,12 @@ void VulkanCommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
+   }
+ }
+ 
++void VulkanCommandProcessor::OnTitleMayHaveWritten() {
++  if (shared_memory_) {
++    shared_memory_->ExpectNewWrites();
++  }
++}
++
+ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
+   if (shared_memory_) {
+     shared_memory_->ApplyCommandProcessorWrites();
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -295,6 +295,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void OnPrimaryBufferEnd() override;
+   void OnPacketMemoryWrite(u32 address, u32 length) override;
+   void OnFetchCacheInvalidate() override;
++  void OnTitleMayHaveWritten() override;
+ 
+   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
+ 
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -41,6 +41,7 @@ VulkanSharedMemory::~VulkanSharedMemory() {
+ bool VulkanSharedMemory::Initialize() {
+   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
+   InitializeCommon();
++  EnableComparing();
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+@@ -262,15 +263,23 @@ bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations
+ }
+ 
+ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
+-  if (upload_page_ranges.empty()) {
++  const std::vector<ChangedPart>& changed_parts = GetChangedParts();
++  if (upload_page_ranges.empty() && changed_parts.empty()) {
+     return true;
+   }
+-  // The ranges are sorted, so front and back bound the barrier.
+-  Use(Usage::kTransferDestination,
+-      std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
+-                     (upload_page_ranges.back().first + upload_page_ranges.back().second -
+-                      upload_page_ranges.front().first)
+-                         << GetPageSizeLog2()));
++  // The ranges and the parts are sorted, so front and back bound the barrier.
++  u32 written_start = UINT32_MAX, written_end = 0;
++  if (!upload_page_ranges.empty()) {
++    written_start = upload_page_ranges.front().first << GetPageSizeLog2();
++    written_end = (upload_page_ranges.back().first + upload_page_ranges.back().second)
++                  << GetPageSizeLog2();
++  }
++  if (!changed_parts.empty()) {
++    written_start = std::min(written_start, changed_parts.front().address);
++    written_end =
++        std::max(written_end, changed_parts.back().address + changed_parts.back().length);
++  }
++  Use(Usage::kTransferDestination, std::make_pair(written_start, written_end - written_start));
+   command_processor_.SubmitBarriers(true);
+   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+   REX_PROFILE_SCOPE("Shared memory upload");
+@@ -348,6 +357,31 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
+       break;
+     }
+   }
++  for (const ChangedPart& part : changed_parts) {
++    for (u32 done = 0; successful && done < part.length;) {
++      VkBuffer upload_buffer;
++      VkDeviceSize upload_buffer_offset, upload_buffer_size;
++      u8* upload_buffer_mapping = upload_buffer_pool_->RequestPartial(
++          submission_current, part.length - done, kGuestPageSize / 4, upload_buffer,
++          upload_buffer_offset, upload_buffer_size);
++      if (upload_buffer_mapping == nullptr) {
++        REXGPU_ERROR("Shared memory: Failed to get a Vulkan upload buffer");
++        successful = false;
++        break;
++      }
++      std::memcpy(upload_buffer_mapping, part.data + done, upload_buffer_size);
++      if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
++        command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
++                                       static_cast<u32>(upload_regions_.size()),
++                                       upload_regions_.data());
++        upload_regions_.clear();
++      }
++      upload_buffer_previous = upload_buffer;
++      upload_regions_.push_back(
++          {upload_buffer_offset, VkDeviceSize{part.address} + done, upload_buffer_size});
++      done += static_cast<u32>(upload_buffer_size);
++    }
++  }
+   if (!upload_regions_.empty()) {
+     REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
+     command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <chrono>
+ #include <cstring>
+ #include <optional>
+ #include <span>
+@@ -30,6 +31,7 @@
+ #include <rex/math.h>
+ #include <rex/bit.h>
+ #include <rex/kernel/function_dispatcher.h>
++#include <rex/kernel/fault_counts.h>
+ #include <rex/kernel/heap.h>
+ #include <rex/kernel/guest_allocator.h>
+ #include <rex/ppc/mmio.h>
+@@ -59,6 +61,12 @@ static std::atomic<kernel::GuestAddressSpace*> g_active_memory{nullptr};
+ 
+ namespace {
+ 
++u32 MicrosecondsSince(std::chrono::steady_clock::time_point start) {
++  return static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(
++                              std::chrono::steady_clock::now() - start)
++                              .count());
++}
++
+ constexpr std::string_view kFileMappingPrefix = "xenia_memory_";
+ 
+ enum class GuestFaultType : u8 { kMMIO, kUnhandled, kPhysicalWrite };
+@@ -631,8 +639,17 @@ AccessViolationResult GuestAddressSpace::HandleAccessViolation(void* host_addres
+   if (host < physical_base && rex::ppc::IsMMIOBlockAddress(static_cast<u32>(host - virtual_base))) {
+     return AccessViolationResult::kMMIOMiss;
+   }
+-  return AccessViolationCallback(host_address, is_write) ? AccessViolationResult::kResumed
+-                                                         : AccessViolationResult::kUnhandled;
++  const auto start = std::chrono::steady_clock::now();
++  if (!AccessViolationCallback(host_address, is_write)) {
++    return AccessViolationResult::kUnhandled;
++  }
++  const u32 us = MicrosecondsSince(start);
++  ++fault_counts.faults;
++  fault_counts.all_us += us;
++  for (u32 longest = fault_counts.longest_us;
++       us > longest && !fault_counts.longest_us.compare_exchange_weak(longest, us);) {
++  }
++  return AccessViolationResult::kResumed;
+ }
+ 
+ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_write) {
+@@ -641,7 +658,9 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
+       reinterpret_cast<size_t>(host_address) >= reinterpret_cast<size_t>(physical_membase_)) {
+     return false;
+   }
++  const auto lock_start = std::chrono::steady_clock::now();
+   std::unique_lock lock(watch_mutex_);
++  fault_counts.waited_us += MicrosecondsSince(lock_start);
+   u32 virtual_address = HostToGuestVirtual(host_address);
+   BaseHeap* heap = LookupHeap(virtual_address);
+   if (!heap) {
+--- a/tests/unit/gpu/gpu_test_double.h
++++ b/tests/unit/gpu/gpu_test_double.h
+@@ -76,6 +76,13 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
+   }
+ 
+   rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
++  /** Compares pages that are written all the time. Their changes go to changed_bytes and copy. */
++  void Compare() {
++    EnableComparing();
++    copy.resize(kBufferSize);
++  }
++  rex::u64 changed_bytes = 0;
++  std::vector<rex::u8> copy;
+ 
+   rex::u32 uploads = 0;
+   rex::u64 pages = 0;
+@@ -93,6 +100,10 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
+   }
+   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
+     ++uploads;
++    for (const ChangedPart& part : GetChangedParts()) {
++      changed_bytes += part.length;
++      std::copy_n(part.data, part.length, copy.begin() + part.address);
++    }
+     for (const auto& [start, count] : ranges) {
+       pages += count;
+       if (mark_valid) {
+--- a/tests/unit/gpu/shared_memory_benchmark_test.cpp
++++ b/tests/unit/gpu/shared_memory_benchmark_test.cpp
+@@ -319,16 +319,15 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory write invalidations with watched pa
+   };
+   CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+ 
+-  // With no GPU-written page in block K, the write widens to the whole block.
+-  CHECK(watch_then_write(BlockWatches::kPages) == 64);
++  // A write does not widen into watched pages.
++  CHECK(watch_then_write(BlockWatches::kPages) == 1);
+   BENCHMARK("64 one-page watches in one block, no GPU-written page, then a write to page 0") {
+     return watch_then_write(BlockWatches::kPages);
+   };
+   CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+ 
+-  // Page 32 is never invalidated below, so it stays GPU-written and stops the widening at page 31.
+   shared.RangeWrittenByGPU(block_k + (32 << page_size_log2), page_size);
+-  CHECK(watch_then_write(32) == 32);
++  CHECK(watch_then_write(32) == 1);
+   BENCHMARK("32 one-page watches on pages 0-31, a GPU-written page at 32, then a write to page 0") {
+     return watch_then_write(32);
+   };
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -221,12 +221,11 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
+   CHECK(fired == 1);
+ }
+ 
+-REX_TEST_CASE_METHOD(Fixture,
+-                     "A CPU write fault widens to GPU written pages unless invalidation is exact",
++REX_TEST_CASE_METHOD(Fixture, "A CPU write fault invalidates pages that the title writes with it",
+                      "[gpu][xenos][shared_memory]") {
+   auto& memory = rex::test::GetTestMemory();
+   FakeTitleContext title(memory);
+-  // The shutdown of shared memory fires the watch left on page 32, so the counter outlives it.
++  // The shutdown of shared memory fires the watches left, so the counter outlives it.
+   int fired = 0;
+   const rex::gpu::SharedMemory::WatchCallback callback = [](void* context, void*, rex::u64, bool) {
+     ++*static_cast<int*>(context);
+@@ -234,44 +233,75 @@ REX_TEST_CASE_METHOD(Fixture,
+   TestSharedMemory shared(title);
+   const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+   constexpr rex::u32 kBlock = 0x04000000;
+-  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+-  shared.RangeWrittenByGPU(kBlock + 40 * page, page);
++  REQUIRE(shared.RequestRange(kBlock, 128 * page));
+ 
+-  {
+-    auto lock = shared.AcquireLock();
+-    REQUIRE(shared.WatchMemoryRange(lock, kBlock + 32 * page, page, callback, &fired, nullptr, 0));
+-  }
++  // Checks the returned range, that only its pages lost their valid state, and that a request of
++  // one of them uploads them together.
++  const auto check_write = [&](rex::u32 written_page, rex::u32 first_page, rex::u32 page_count) {
++    rex::PhysicalRange invalidated;
++    {
++      auto lock = shared.AcquireLock();
++      invalidated = shared.OnPhysicalWrite({kBlock + written_page * page + 8, 4}, false);
++      CHECK_FALSE(shared.IsRangeValid(lock, kBlock + written_page * page, page));
++    }
++    CHECK(invalidated.address == kBlock + first_page * page);
++    CHECK(invalidated.length == page_count * page);
++    const rex::u64 pages_before = shared.pages;
++    REQUIRE(shared.RequestRange(kBlock + written_page * page, page));
++    CHECK(shared.pages - pages_before == page_count);
++    REQUIRE(shared.RequestRange(kBlock, 128 * page));
++    CHECK(shared.pages - pages_before == page_count);
++  };
+ 
+-  rex::u32 expected_start = kBlock;
+-  rex::u32 expected_pages = 40;
+-  int expected_fired = 1;
+-  SECTION("widening") {}
+-  SECTION("exact") {
+-    shared.SetExactWriteInvalidation(true);
+-    expected_start = kBlock + page;
+-    expected_pages = 1;
+-    expected_fired = 0;
++  SECTION("a single write") {
++    check_write(1, 1, 1);
++    check_write(1, 1, 1);
+   }
+-
+-  rex::PhysicalRange invalidated;
+-  {
+-    auto lock = shared.AcquireLock();
+-    invalidated = shared.OnPhysicalWrite({kBlock + page + 8, 4}, false);
++  SECTION("a page that was written before, across a small gap") {
++    check_write(5, 5, 1);
++    check_write(8, 5, 4);
++    check_write(5, 5, 4);
+   }
+-  CHECK(invalidated.address == expected_start);
+-  CHECK(invalidated.length == expected_pages * page);
+-  CHECK(fired == expected_fired);
+-  {
++  SECTION("a page that was written before, across a large gap") {
++    check_write(5, 5, 1);
++    check_write(10, 10, 1);
++  }
++  SECTION("writes in order reach further each time") {
++    check_write(10, 10, 1);
++    check_write(11, 10, 3);
++    check_write(13, 10, 7);
++  }
++  SECTION("the end of the block of 64 pages") {
++    check_write(63, 63, 1);
++    check_write(64, 64, 2);
++  }
++  SECTION("a page that the GPU wrote") {
++    shared.RangeWrittenByGPU(kBlock + 7 * page, page);
++    check_write(6, 6, 1);
++    check_write(8, 8, 1);
+     auto lock = shared.AcquireLock();
+-    CHECK(shared.IsRangeValid(lock, kBlock + 40 * page, page));
++    CHECK(shared.IsRangeValid(lock, kBlock + 7 * page, page));
++  }
++  SECTION("a watched range") {
++    {
++      auto lock = shared.AcquireLock();
++      REQUIRE(shared.WatchMemoryRange(lock, kBlock + 7 * page, page, callback, &fired, nullptr, 0));
++    }
++    check_write(6, 6, 1);
++    check_write(8, 8, 1);
++    CHECK(fired == 0);
++    check_write(7, 6, 3);
++    CHECK(fired == 1);
++  }
++  SECTION("exact invalidation") {
++    shared.SetExactWriteInvalidation(true);
++    for (rex::u32 written_page = 1; written_page < 5; ++written_page) {
++      check_write(written_page, written_page, 1);
++    }
+   }
+-  const rex::u64 pages_before = shared.pages;
+-  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+-  CHECK(shared.pages - pages_before == expected_pages);
+ }
+ 
+-REX_TEST_CASE_METHOD(Fixture,
+-                     "A CPU write fault does not widen into a watched range of 16 pages or more",
++REX_TEST_CASE_METHOD(Fixture, "A page that the title writes all the time is compared",
+                      "[gpu][xenos][shared_memory]") {
+   auto& memory = rex::test::GetTestMemory();
+   FakeTitleContext title(memory);
+@@ -281,65 +311,119 @@ REX_TEST_CASE_METHOD(Fixture,
+     ++*static_cast<int*>(context);
+   };
+   TestSharedMemory shared(title);
++  shared.Compare();
+   const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+-  constexpr rex::u32 kBlock = 0x04000000;
+-  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+-
+-  const auto watch = [&](rex::u32 first_page, rex::u32 page_count) {
+-    auto lock = shared.AcquireLock();
+-    REQUIRE(shared.WatchMemoryRange(lock, kBlock + first_page * page, page_count * page, callback,
+-                                    &fired, nullptr, 0));
+-  };
+-  const auto write = [&](rex::u32 written_page) {
++  const rex::u32 block = memory.SystemHeapAlloc(4 * page, page, rex::kernel::kSystemHeapPhysical);
++  const rex::u32 start = memory.GetPhysicalAddress(block);
++  rex::u8* const data = memory.TranslatePhysical<rex::u8*>(start);
++  std::fill_n(data, page, rex::u8{0});
++  const auto notice_write = [&] {
+     auto lock = shared.AcquireLock();
+-    return shared.OnPhysicalWrite({kBlock + written_page * page + 8, 4}, false);
+-  };
+-  // Checks the returned range and that only its pages lost their valid state.
+-  const auto check_invalidated = [&](rex::PhysicalRange invalidated, rex::u32 first_page,
+-                                     rex::u32 page_count) {
+-    CHECK(invalidated.address == kBlock + first_page * page);
+-    CHECK(invalidated.length == page_count * page);
+-    const rex::u64 pages_before = shared.pages;
+-    REQUIRE(shared.RequestRange(kBlock, 64 * page));
+-    CHECK(shared.pages - pages_before == page_count);
++    shared.OnPhysicalWrite({start + 8, 4}, false);
+   };
+ 
+-  SECTION("a write before a watched range leaves it watched and valid") {
+-    watch(40, 256);
+-    check_invalidated(write(6), 0, 40);
+-    CHECK(fired == 0);
+-    write(40);
+-    CHECK(fired == 1);
+-  }
+-  SECTION("a write after a watched range leaves it watched and valid") {
+-    watch(8, 16);
+-    check_invalidated(write(40), 24, 40);
+-    CHECK(fired == 0);
+-    write(23);
+-    CHECK(fired == 1);
+-  }
+-  SECTION("a write between two watched ranges") {
+-    watch(0, 16);
+-    watch(48, 16);
+-    check_invalidated(write(32), 16, 32);
+-    CHECK(fired == 0);
++  SECTION("not after a few writes") {
++    for (int i = 0; i < 3; ++i) {
++      notice_write();
++      REQUIRE(shared.RequestRange(start, page));
++    }
++    CHECK(shared.pages == 3);
++    CHECK_FALSE(shared.IsAnyPageCompared(start, page));
+   }
+-  SECTION("a write inside a watched range fires it and still widens") {
+-    watch(16, 16);
+-    check_invalidated(write(20), 0, 64);
+-    CHECK(fired == 1);
++  SECTION("not while a texture is loaded from it") {
++    for (int i = 0; i < 9; ++i) {
++      REQUIRE(shared.RequestRange(start, page));
++      {
++        auto lock = shared.AcquireLock();
++        REQUIRE(shared.WatchMemoryRange(lock, start, page, callback, &fired, nullptr, 0));
++      }
++      notice_write();
++    }
++    CHECK(fired == 9);
++    CHECK_FALSE(shared.IsAnyPageCompared(start, page));
+   }
+-  SECTION("a watched range under 16 pages is no limit") {
+-    watch(40, 15);
+-    check_invalidated(write(1), 0, 64);
+-    CHECK(fired == 1);
++  SECTION("after more writes") {
++    for (int i = 0; i < 4; ++i) {
++      notice_write();
++    }
++    REQUIRE(shared.RequestRange(start, page));
++    CHECK(shared.pages == 0);
++    CHECK(shared.changed_bytes == page);
++    CHECK(shared.IsAnyPageCompared(start, page));
++
++    // A write without a fault is found after new commands, and only its part is copied.
++    const rex::u64 generation = shared.GetInvalidationGeneration();
++    data[2000] = 77;
++    REQUIRE(shared.RequestRange(start, page));
++    CHECK(shared.changed_bytes == page);
++    shared.ExpectNewWrites();
++    CHECK(shared.GetInvalidationGeneration() != generation);
++    REQUIRE(shared.RequestRange(start, page));
++    CHECK(shared.changed_bytes == page + 1024);
++    CHECK(shared.copy[start + 2000] == 77);
++    const rex::u32 uploads_before = shared.uploads;
++    shared.ExpectNewWrites();
++    REQUIRE(shared.RequestRange(start, page));
++    CHECK(shared.uploads == uploads_before);
++
++    SECTION("a texture is loaded from it") {
++      shared.WatchAgain(start, page);
++      CHECK_FALSE(shared.IsAnyPageCompared(start, page));
++      auto lock = shared.AcquireLock();
++      CHECK(shared.IsRangeValid(lock, start, page));
++    }
++    SECTION("a texture is loaded from it, with a write not seen yet") {
++      data[3000] = 78;
++      shared.WatchAgain(start, page);
++      {
++        auto lock = shared.AcquireLock();
++        CHECK_FALSE(shared.IsRangeValid(lock, start, page));
++      }
++      REQUIRE(shared.RequestRange(start, page));
++      CHECK(shared.pages == 1);
++    }
++    SECTION("the title stops writing") {
++      for (int i = 0; i < 64; ++i) {
++        shared.ExpectNewWrites();
++        REQUIRE(shared.RequestRange(start, page));
++      }
++      CHECK_FALSE(shared.IsAnyPageCompared(start, page));
++      auto lock = shared.AcquireLock();
++      CHECK(shared.IsRangeValid(lock, start, page));
++    }
++    SECTION("the GPU writes to it") {
++      data[2000] = 79;
++      shared.RangeWrittenByGPU(start, page);
++      CHECK_FALSE(shared.IsAnyPageCompared(start, page));
++      shared.ExpectNewWrites();
++      REQUIRE(shared.RequestRange(start, page));
++      CHECK(shared.uploads == uploads_before);
++      CHECK(shared.copy[start + 2000] == 77);
++    }
++    SECTION("a shader may write anywhere") {
++      shared.AnyRangeMayBeWrittenByGPU();
++      CHECK_FALSE(shared.IsAnyPageCompared(start, page));
++      shared.ExpectNewWrites();
++      CHECK(shared.MayRangeDifferFromGuestMemory(start, page));
++    }
+   }
+-  SECTION("exact invalidation") {
+-    shared.SetExactWriteInvalidation(true);
+-    watch(40, 16);
+-    check_invalidated(write(1), 1, 1);
+-    CHECK(fired == 0);
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Shared memory refreshes all pages but not the ones the GPU wrote",
++                     "[gpu][xenos][shared_memory]") {
++  auto& memory = rex::test::GetTestMemory();
++  FakeTitleContext title(memory);
++  TestSharedMemory shared(title);
++  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
++  constexpr rex::u32 kBlock = 0x04000000;
++  REQUIRE(shared.RequestRange(kBlock, 256 * page));
++  shared.RangeWrittenByGPU(kBlock + 7 * page, page);
++  const rex::u64 pages_before = shared.pages;
++  for (int picture = 0; picture < 128; ++picture) {
++    shared.RefreshSomePages();
+   }
++  REQUIRE(shared.RequestRange(kBlock, 256 * page));
++  CHECK(shared.pages - pages_before == 255);
+ }
+ 
+ REX_TEST_CASE_METHOD(Fixture,

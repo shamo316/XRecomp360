@@ -10,6 +10,7 @@
 #include "shader_copies.h"
 #include "shell.h"
 
+#include <rex/kernel/fault_counts.h>
 #include <rex/kernel/sleep_counts.h>
 
 #include <algorithm>
@@ -91,6 +92,15 @@ void SayPictures() {
   Say("Memory: per picture %u writes of the game noticed, %u copies of %u pages and %u textures loaded, the graphics thread copied for %.1f s",
       counts.writes_noticed.exchange(0) / pictures, counts.copies.exchange(0) / pictures, counts.pages_copied.exchange(0) / pictures,
       counts.textures_loaded.exchange(0) / pictures, counts.copied_us.exchange(0) / 1e6);
+  // Memory that the game writes all the time is compared in place of protected. Copying itself is what is left of the time above.
+  Say("Open memory: per picture %u pages compared and %u changed, after new commands %u times, the graphics thread compared for %.2f s",
+      counts.pages_compared.exchange(0) / pictures, counts.pages_changed.exchange(0) / pictures, counts.new_commands.exchange(0) / pictures,
+      counts.compared_us.exchange(0) / 1e6);
+  auto& faults = rex::kernel::fault_counts;
+  const unsigned noticed = faults.faults.exchange(0);
+  Say("Protected memory: the graphics thread protected it %u times in %.2f s and waited %.2f s for threads of the game. These had %u faults in %.2f s, %.2f s of it waiting, longest %.1f ms",
+      counts.times_watched.exchange(0), counts.watched_us.exchange(0) / 1e6, counts.waited_for_lock_us.exchange(0) / 1e6, noticed, faults.all_us.exchange(0) / 1e6,
+      faults.waited_us.exchange(0) / 1e6, faults.longest_us.exchange(0) / 1e3);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
   const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
   Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later, %u halves made, %u known", made, longest_us / 1e3, made_us / 1e3,
