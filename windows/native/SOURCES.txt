@@ -1,4 +1,5 @@
 app\native\tools.zip, app\python and WebView2Loader.dll are programs that others made. This is where their source code is.
+Their licence texts are in app\data\licences, those of Python and Pillow in app\python and its folder pillow-13.0.0.dist-info.
 
 XRecomp360, and all changes to the programs below (GPL-3.0-or-later)
   Its source code is on the page of XRecomp360 on GitHub, where its releases are.
@@ -10,7 +11,7 @@ PS5_Mesa (MIT and others): the graphics driver parts/lib/libradv.a
   https://github.com/mihawk-99/PS5_Mesa, commit 25771336e69cad54f8d8a6dacdfa198fd00cf9a9
 PS5_Vulkan (GPL-3.0-or-later): host/ps5-native-tool.exe, parts/console/libc.prx and parts/objects/app_crt.o. It holds no file of Sony.
   https://github.com/mihawk-99/PS5_Vulkan, commit 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
-ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/lib. app\data\licences has its notices.
+ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/lib.
   https://github.com/rexglue/rexglue-sdk, commit 62ca06cdb403dcd7c3b87407d8295d6ec90d5e60
 LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in parts/toolkit
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
