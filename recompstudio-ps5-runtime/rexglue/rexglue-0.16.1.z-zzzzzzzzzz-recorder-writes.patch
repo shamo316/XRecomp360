@@ -1,0 +1,399 @@
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -57,6 +57,10 @@ class VulkanSettings : public SettingOwner {
+               "Let the threads that prepare and write the draws run before the threads of the title, "
+               "on systems where a thread that never waits can take half of their core",
+               kRequiresRestart);
++  REX_SETTING(bool, recorder_writes_descriptors, false,
++              "Let the recording thread write the descriptor sets of draws");
++  REX_SETTING(bool, recorder_begins_commands, false,
++              "Let the recording thread reset and begin the command buffers it writes");
+   REX_SETTING(bool, recording_thread, false,
+               "Write the commands for the driver on a thread of their own, while the next draws are "
+               "prepared", kRequiresRestart);
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1458,13 +1458,21 @@ bool VulkanCommandProcessor::SetupContext() {
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+ #ifndef REXGLUE_ENABLE_PROFILING  // its zones are places in the commands of a whole submission
+   if (GetVulkanSettings().recording_thread.Get() &&
+-      !command_recorder_.Initialize(GetVulkanSettings().graphics_threads_first.Get())) {
++      !command_recorder_.Initialize(GetVulkanDevice(),
++                                    GetVulkanSettings().graphics_threads_first.Get())) {
+     REXGPU_WARN("No thread for writing the driver's commands, they are written in between");
+   }
+ #endif
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   InitializeGPUTiming();
+ #endif
++  are_descriptors_recorded_ = command_recorder_.IsRunning() &&
++                              GetVulkanSettings().recorder_writes_descriptors.Get();
++  can_recorder_begin_ = command_recorder_.IsRunning() &&
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS  // its first time is written when the commands begin
++                        !gpu_timing_ &&
++#endif
++                        GetVulkanSettings().recorder_begins_commands.Get();
+ #ifdef REXGLUE_ENABLE_PROFILING
+   gpu_profile_zones_->Initialize("GPU emulation", GetVulkanDevice());
+ #endif
+@@ -5513,7 +5521,7 @@ void VulkanCommandProcessor::AwaitLatePipelines() {
+       std::chrono::steady_clock::now() - from);
+ }
+ 
+-bool VulkanCommandProcessor::BeginRecording() {
++bool VulkanCommandProcessor::BeginRecording(bool by_recorder) {
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+@@ -5547,6 +5555,11 @@ bool VulkanCommandProcessor::BeginRecording() {
+   recording_command_buffer_ = command_buffers_writable_.back();
+   command_buffers_writable_.pop_back();
+   const CommandBuffer& command_buffer = recording_command_buffer_;
++  is_recording_ = true;
++  is_beginning_left_to_recorder_ = by_recorder && can_recorder_begin_;
++  if (is_beginning_left_to_recorder_) {
++    return true;
++  }
+   if (dfn.vkResetCommandPool(device, command_buffer.pool, 0) != VK_SUCCESS) {
+     REXGPU_FAIL(false, "Failed to reset a Vulkan command pool");
+   }
+@@ -5568,7 +5581,6 @@ bool VulkanCommandProcessor::BeginRecording() {
+                             gpu_timestamp_pool_, 2 * recording_timestamp_slot_);
+   }
+ #endif
+-  is_recording_ = true;
+   return true;
+ }
+ 
+@@ -5590,10 +5602,11 @@ void VulkanCommandProcessor::HandOverCommands() {
+     return;
+   }
+   // Commands that bind a pipeline which is still being made wait for it at the end.
+-  if (!late_pipelines_.empty() || (!is_recording_ && !BeginRecording())) {
++  if (!late_pipelines_.empty() || (!is_recording_ && !BeginRecording(true))) {
+     return;
+   }
+-  command_recorder_.Record(deferred_command_buffer_, recording_command_buffer_.buffer);
++  command_recorder_.Record(deferred_command_buffer_, recording_command_buffer_.buffer,
++                           TakePoolToBegin());
+   is_recorder_used_ = true;
+ }
+ 
+@@ -5716,7 +5729,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+ 
+     SubmitBarriers(true);
+ 
+-    if (!is_recording_ && !BeginRecording()) {
++    if (!is_recording_ && !BeginRecording(is_submitted_by_recorder)) {
+       return false;
+     }
+     is_recording_ = false;
+@@ -5742,14 +5755,20 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     submission.wait_stage_masks = current_submission_wait_stage_masks_;
+     if (is_submitted_by_recorder) {
+       command_recorder_.RecordAndSubmit(deferred_command_buffer_, command_buffer.buffer,
+-                                        std::move(submission));
++                                        TakePoolToBegin(), std::move(submission));
+       is_recorder_used_ = false;
+     } else {
+       if (is_recorder_used_) {
+         // It holds the last commands of the submission too, as they come after the others.
+-        command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer);
++        command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer,
++                                 TakePoolToBegin());
+         is_recorder_used_ = false;
+       } else {
++        if (are_descriptors_recorded_) {
++          // These commands may bind sets that the thread still has to write.
++          const gpu::vulkan::StepScope waiting(gpu::vulkan::Step::kWaitRecorder);
++          command_recorder_.Finish();
++        }
+         deferred_command_buffer_.Execute(command_buffer.buffer);
+       }
+       {
+@@ -7000,8 +7019,13 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+   }
+   if (write_descriptor_set_count) {
+     REX_PERF_ADD("descriptor_writes", write_descriptor_set_count);
+-    dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(), 0,
+-                               nullptr);
++    if (are_descriptors_recorded_) {
++      deferred_command_buffer_.UpdateDescriptorSets(write_descriptor_set_count,
++                                                    write_descriptor_sets.data());
++    } else {
++      dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(),
++                                 0, nullptr);
++    }
+   }
+   // Mark valid only when all descriptor sets are allocated and written.
+   current_graphics_descriptor_set_values_up_to_date_ |= write_descriptor_set_bits;
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -673,7 +673,13 @@ class VulkanCommandProcessor : public CommandProcessor {
+   DeferredCommandBuffer deferred_command_buffer_;
+ 
+   /** Begins the command buffer for the open submission. */
+-  bool BeginRecording();
++  /** With by_recorder, the next commands go to the thread, which may begin the command buffer. */
++  bool BeginRecording(bool by_recorder);
++  /** The pool of the command buffer if the thread still has to begin it, only the first time. */
++  VkCommandPool TakePoolToBegin() {
++    return std::exchange(is_beginning_left_to_recorder_, false) ? recording_command_buffer_.pool
++                                                                : VK_NULL_HANDLE;
++  }
+   /**
+    * Waits until the recording thread has submitted a submission. Only then its fence can be used.
+    * False when that failed, and the device counts as lost then.
+@@ -694,6 +700,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+   u64 last_frame_with_wait_ = 0;
+   bool is_recording_ = false;     /**< The command buffer of the open submission has begun. */
+   CommandBuffer recording_command_buffer_;  /**< Valid while is_recording_. */
++  bool are_descriptors_recorded_ = false; /**< Those of draws are written with the commands. */
++  bool can_recorder_begin_ = false; /**< It may reset and begin the command buffers it writes. */
++  bool is_beginning_left_to_recorder_ = false; /**< For the command buffer of this submission. */
+   bool is_recorder_used_ = false; /**< The thread has commands of the open submission. */
+ 
+   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
+--- a/src/gpu/xenos/vulkan/command_recorder.cpp
++++ b/src/gpu/xenos/vulkan/command_recorder.cpp
+@@ -15,7 +15,9 @@
+ 
+ namespace rex::gpu::vulkan {
+ 
+-bool CommandRecorder::Initialize(bool before_title_threads) {
++bool CommandRecorder::Initialize(const gpu::vulkan::VulkanDevice* device,
++                                 bool before_title_threads) {
++  device_ = device;
+   before_title_threads_ = before_title_threads;
+   is_ending_ = false;
+   submit_result_ = VK_SUCCESS;
+@@ -60,17 +62,20 @@ VkResult RecordedSubmission::Submit(VkCommandBuffer command_buffer) const {
+   return dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
+ }
+ 
+-void CommandRecorder::Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer) {
++void CommandRecorder::Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer,
++                             VkCommandPool pool_to_begin) {
+   Part part;
+   part.command_buffer = command_buffer;
++  part.pool_to_begin = pool_to_begin;
+   Add(commands, std::move(part));
+ }
+ 
+ void CommandRecorder::RecordAndSubmit(DeferredCommandBuffer& commands,
+-                                      VkCommandBuffer command_buffer,
++                                      VkCommandBuffer command_buffer, VkCommandPool pool_to_begin,
+                                       RecordedSubmission submission) {
+   Part part;
+   part.command_buffer = command_buffer;
++  part.pool_to_begin = pool_to_begin;
+   part.submission = std::move(submission);
+   Add(commands, std::move(part));
+ }
+@@ -108,6 +113,19 @@ void CommandRecorder::AwaitSubmitted(u64 number) {
+   });
+ }
+ 
++VkResult CommandRecorder::Begin(const Part& part) const {
++  const gpu::vulkan::VulkanDevice::Functions& dfn = device_->GetFunctions();
++  if (const VkResult reset_result =
++          dfn.vkResetCommandPool(device_->GetDevice(), part.pool_to_begin, 0);
++      reset_result != VK_SUCCESS) {
++    return reset_result;
++  }
++  VkCommandBufferBeginInfo begin_info = {};
++  begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++  begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++  return dfn.vkBeginCommandBuffer(part.command_buffer, &begin_info);
++}
++
+ void CommandRecorder::Run() {
+   if (before_title_threads_) {
+     GoBeforeTitleThreads();
+@@ -123,7 +141,13 @@ void CommandRecorder::Run() {
+     is_writing_ = true;
+     lock.unlock();
+     const auto from = std::chrono::steady_clock::now();
+-    part.commands->Execute(part.stream, part.command_buffer);
++    if (part.pool_to_begin != VK_NULL_HANDLE &&
++        submit_result_.load(std::memory_order_relaxed) == VK_SUCCESS) {
++      submit_result_.store(Begin(part), std::memory_order_release);
++    }
++    if (submit_result_.load(std::memory_order_relaxed) == VK_SUCCESS) {
++      part.commands->Execute(part.stream, part.command_buffer);
++    }
+     part.stream.Clear();
+     if (part.submission.device && submit_result_.load(std::memory_order_relaxed) == VK_SUCCESS) {
+       submit_result_.store(part.submission.Submit(part.command_buffer), std::memory_order_release);
+--- a/src/gpu/xenos/vulkan/command_recorder.h
++++ b/src/gpu/xenos/vulkan/command_recorder.h
+@@ -42,12 +42,16 @@ class CommandRecorder {
+   ~CommandRecorder() { Shutdown(); }
+ 
+   /** Starts the thread. False when the system has none left. */
+-  bool Initialize(bool before_title_threads);
++  bool Initialize(const gpu::vulkan::VulkanDevice* device, bool before_title_threads);
+   void Shutdown();
+   bool IsRunning() const { return thread_ != nullptr; }
+ 
+-  /** Takes the commands, which are empty then, and writes them after those from before. */
+-  void Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer);
++  /**
++   * Takes the commands, which are empty then, and writes them after those from before. With a pool,
++   * the thread first resets it and begins the command buffer, which is the only one of the pool.
++   */
++  void Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer,
++              VkCommandPool pool_to_begin);
+   /** Waits until all commands are written. The caller can use the command buffer then. */
+   void Finish();
+ 
+@@ -56,7 +60,7 @@ class CommandRecorder {
+    * IsSubmitted, the caller must not use the fence.
+    */
+   void RecordAndSubmit(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer,
+-                       RecordedSubmission submission);
++                       VkCommandPool pool_to_begin, RecordedSubmission submission);
+   /** Reports whether the thread is done with all submissions up to this one. */
+   bool IsSubmitted(u64 number) const {
+     return number < first_waiting_.load(std::memory_order_acquire);
+@@ -71,9 +75,12 @@ class CommandRecorder {
+     DeferredCommandBuffer::Stream stream;
+     const DeferredCommandBuffer* commands = nullptr;
+     VkCommandBuffer command_buffer = VK_NULL_HANDLE;
++    VkCommandPool pool_to_begin = VK_NULL_HANDLE;
+     RecordedSubmission submission; /**< Without a device when more commands follow. */
+   };
+   void Add(DeferredCommandBuffer& commands, Part part);
++  /** Resets the pool of the part and begins its command buffer. */
++  VkResult Begin(const Part& part) const;
+   void Run();
+ 
+   std::mutex mutex_;
+@@ -88,6 +95,7 @@ class CommandRecorder {
+   bool is_writing_ = false;
+   bool is_ending_ = false;
+   bool before_title_threads_ = false;
++  const gpu::vulkan::VulkanDevice* device_ = nullptr;
+   std::unique_ptr<rex::platform::Thread> thread_;
+ };
+ 
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -104,6 +104,29 @@ void DeferredCommandBuffer::Execute(const Stream& commands, VkCommandBuffer comm
+                                     args.dynamic_offset_count, dynamic_offsets);
+       } break;
+ 
++      case Command::kVkUpdateDescriptorSets: {
++        auto& args = *reinterpret_cast<const ArgsVkUpdateDescriptorSets*>(stream);
++        const u8* const bytes = reinterpret_cast<const u8*>(stream);
++        constexpr size_t kWritesOffset =
++            rex::RoundUpPow2(sizeof(ArgsVkUpdateDescriptorSets), alignof(VkWriteDescriptorSet));
++        std::array<VkWriteDescriptorSet, kMaxDescriptorWrites> writes;
++        std::memcpy(writes.data(), bytes + kWritesOffset,
++                    sizeof(VkWriteDescriptorSet) * args.write_count);
++        size_t info_offset = kWritesOffset + sizeof(VkWriteDescriptorSet) * args.write_count;
++        for (u32 i = 0; i < args.write_count; ++i) {
++          VkWriteDescriptorSet& write = writes[i];
++          if (write.pBufferInfo) {
++            write.pBufferInfo = reinterpret_cast<const VkDescriptorBufferInfo*>(bytes + info_offset);
++            info_offset += sizeof(VkDescriptorBufferInfo) * write.descriptorCount;
++          } else {
++            write.pImageInfo = reinterpret_cast<const VkDescriptorImageInfo*>(bytes + info_offset);
++            info_offset += sizeof(VkDescriptorImageInfo) * write.descriptorCount;
++          }
++        }
++        dfn.vkUpdateDescriptorSets(command_processor_.GetVulkanDevice()->GetDevice(),
++                                   args.write_count, writes.data(), 0, nullptr);
++      } break;
++
+       case Command::kVkBindIndexBuffer: {
+         auto& args = *reinterpret_cast<const ArgsVkBindIndexBuffer*>(stream);
+         dfn.vkCmdBindIndexBuffer(command_buffer, args.buffer, args.offset, args.index_type);
+@@ -487,6 +510,34 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
+   }
+ }
+ 
++void DeferredCommandBuffer::UpdateDescriptorSets(u32 write_count,
++                                                 const VkWriteDescriptorSet* writes) {
++  REX_ASSERT(write_count <= kMaxDescriptorWrites);
++  constexpr size_t kWritesOffset =
++      rex::RoundUpPow2(sizeof(ArgsVkUpdateDescriptorSets), alignof(VkWriteDescriptorSet));
++  size_t info_offset = kWritesOffset + sizeof(VkWriteDescriptorSet) * write_count;
++  size_t arguments_size = info_offset;
++  for (u32 i = 0; i < write_count; ++i) {
++    arguments_size += (writes[i].pBufferInfo ? sizeof(VkDescriptorBufferInfo)
++                                             : sizeof(VkDescriptorImageInfo)) *
++                      writes[i].descriptorCount;
++  }
++  u8* args_ptr =
++      reinterpret_cast<u8*>(WriteCommand(Command::kVkUpdateDescriptorSets, arguments_size));
++  reinterpret_cast<ArgsVkUpdateDescriptorSets*>(args_ptr)->write_count = write_count;
++  std::memcpy(args_ptr + kWritesOffset, writes, sizeof(VkWriteDescriptorSet) * write_count);
++  for (u32 i = 0; i < write_count; ++i) {
++    const VkWriteDescriptorSet& write = writes[i];
++    const void* const infos = write.pBufferInfo ? static_cast<const void*>(write.pBufferInfo)
++                                                : static_cast<const void*>(write.pImageInfo);
++    const size_t size = (write.pBufferInfo ? sizeof(VkDescriptorBufferInfo)
++                                           : sizeof(VkDescriptorImageInfo)) *
++                        write.descriptorCount;
++    std::memcpy(args_ptr + info_offset, infos, size);
++    info_offset += size;
++  }
++}
++
+ void* DeferredCommandBuffer::WriteCommand(Command command, size_t arguments_size_bytes) {
+   return command_stream_.Write(command, arguments_size_bytes);
+ }
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+@@ -33,6 +34,8 @@ class VulkanCommandProcessor;
+ 
+ class DeferredCommandBuffer {
+  public:
++  static constexpr u32 kMaxDescriptorWrites = 16;
++
+   enum class Command : u8 {
+     kVkBeginRenderPass,
+     kVkBeginQuery,
+@@ -64,6 +67,7 @@ class DeferredCommandBuffer {
+     kVkSetStencilReference,
+     kVkSetStencilWriteMask,
+     kVkSetViewport,
++    kVkUpdateDescriptorSets,
+     kVkBeginDebugUtilsLabel,
+     kVkEndDebugUtilsLabel,
+     kVkInsertDebugUtilsLabel,
+@@ -151,6 +155,10 @@ class DeferredCommandBuffer {
+     }
+   }
+ 
++  // Written when the commands are, so the sets must not be in use and must not be bound before.
++  // Only image and buffer descriptors, without pNext.
++  void UpdateDescriptorSets(u32 write_count, const VkWriteDescriptorSet* writes);
++
+   void CmdVkBindIndexBuffer(VkBuffer buffer, VkDeviceSize offset, VkIndexType index_type) {
+     auto& args = *reinterpret_cast<ArgsVkBindIndexBuffer*>(
+         WriteCommand(Command::kVkBindIndexBuffer, sizeof(ArgsVkBindIndexBuffer)));
+@@ -495,6 +503,14 @@ class DeferredCommandBuffer {
+     VkQueryControlFlags flags;
+   };
+ 
++  struct ArgsVkUpdateDescriptorSets {
++    u32 write_count;
++    // Followed by aligned VkWriteDescriptorSet[], then the infos of each write in the same order.
++    static_assert(alignof(VkWriteDescriptorSet) <= alignof(uintmax_t));
++    static_assert(alignof(VkDescriptorImageInfo) == alignof(VkDescriptorBufferInfo));
++    static_assert(alignof(VkDescriptorImageInfo) <= alignof(uintmax_t));
++  };
++
+   struct ArgsVkBindDescriptorSets {
+     VkPipelineBindPoint pipeline_bind_point;
+     VkPipelineLayout layout;
