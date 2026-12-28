@@ -1,0 +1,133 @@
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -657,6 +657,8 @@
+ 
+ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+   bool rectangle_vertex_loop = IsSPIRVRectangleListVertexLoopEnabled();
++  // The next vertex of a rectangle comes from a block that is made after this instruction.
++  spv::Instruction* main_loop_pc_next_phi = nullptr;
+   if (!is_depth_only_fragment_shader_) {
+     CloseExecConditionals();
+     bool has_main_switch = !GetCurrentShader().GetLabelAddresses().empty();
+@@ -695,14 +697,17 @@
+       }
+       main_switch_next_pc_phi_operands_.resize(reachable_operand_count);
+       // OpPhi must be first in the block, and program counter -1 selects no switch case.
+-      if (main_switch_next_pc_phi_operands_.empty()) {
++      if (main_switch_next_pc_phi_operands_.empty() && !rectangle_vertex_loop) {
+         main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
+       }
+       std::unique_ptr<spv::Instruction> main_loop_pc_next_op = std::make_unique<spv::Instruction>(
+           main_loop_pc_next_, type_int,
+-          main_switch_next_pc_phi_operands_.size() >= 2 ? spv::Op::OpPhi : spv::Op::OpCopyObject);
++          main_switch_next_pc_phi_operands_.size() == 1 ? spv::Op::OpCopyObject : spv::Op::OpPhi);
+       for (spv::Id operand : main_switch_next_pc_phi_operands_) {
+         main_loop_pc_next_op->addIdOperand(operand);
++      }
++      if (rectangle_vertex_loop) {
++        main_loop_pc_next_phi = main_loop_pc_next_op.get();
+       }
+       builder_->getBuildPoint()->addInstruction(std::move(main_loop_pc_next_op));
+     }
+@@ -938,8 +943,9 @@
+         }
+ 
+         if (has_main_switch) {
+-          main_switch_next_pc_phi_operands_.push_back(const_int_0_);
+-          main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
++          // Each guest vertex runs the shader from its start.
++          main_loop_pc_next_phi->addIdOperand(const_int_0_);
++          main_loop_pc_next_phi->addIdOperand(builder_->getBuildPoint()->getId());
+         }
+         builder_->createBranch(false, main_loop_continue_);
+       }
+--- a/tests/unit/gpu/spirv_translator_test.cpp
++++ b/tests/unit/gpu/spirv_translator_test.cpp
+@@ -41,6 +41,7 @@
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include "gpu/xenos/texture_fixed_conversion.h"
+ #include "gpu/xenos/xenos_settings.h"
++#include "microcode_builder.h"
+ #include "shader_translate_fixture.h"
+ #include "ucode_corpus.h"
+ 
+@@ -409,6 +410,8 @@
+   u32 unused = 0;
+   /** Phis after another instruction of their block, other than OpLine and OpNoLine. */
+   u32 misplaced = 0;
++  /** Phis whose incoming blocks are not the predecessors of their block. */
++  u32 wrong_parents = 0;
+ };
+ 
+ /** Checks the phis of the module's functions, as spirv-val would for dominance. */
+@@ -431,6 +434,7 @@
+   std::unordered_map<u32, u32> uses;
+   struct Phi {
+     u32 result;
++    u32 block;
+     std::vector<std::pair<u32, u32>> incoming;
+   };
+   size_t i = 5;
+@@ -487,7 +491,7 @@
+           definition_block.try_emplace(words[i + 2], label);
+         }
+         if (opcode == kOpPhi) {
+-          Phi phi{words[i + 2], {}};
++          Phi phi{words[i + 2], label, {}};
+           for (u32 j = 3; j + 1 < count; j += 2) {
+             phi.incoming.emplace_back(words[i + j], words[i + j + 1]);
+           }
+@@ -535,6 +539,12 @@
+       }
+     }
+     for (const Phi& phi : phis) {
++      std::set<u32> parents;
++      for (const auto& [value, parent] : phi.incoming) {
++        parents.insert(parent);
++      }
++      const std::vector<u32>& expected = predecessors[phi.block];
++      check.wrong_parents += parents != std::set<u32>(expected.begin(), expected.end());
+       for (const auto& [value, parent] : phi.incoming) {
+         const auto definition = definition_block.find(value);
+         if (definition != definition_block.end() &&
+@@ -3234,4 +3244,40 @@
+   CHECK(prepared.GetShader().GetUsedTextureMaskAfterTranslation() == 0xFF);
+   CHECK(prepared.GetShader().GetForcedFilteringTextureMaskAfterTranslation() ==
+         rex::test::kForcedFilteringFetchMask);
++}
++
++REX_TEST_CASE("Each vertex of a rectangle runs a vertex shader with jumps from its start", "[gpu]") {
++  shader_test::Alu position;
++  position.export_data = true;
++  position.vector_dest = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
++  position.vector_mask = 0b1111;
++  const auto translate = [&](std::initializer_list<shader_test::Cf> control_flow) {
++    shader_test::Program program;
++    for (const shader_test::Cf& instruction : control_flow) {
++      program.Add(instruction);
++    }
++    program.AddBody(position);
++    rex::gpu::SPIRVShaderTranslator::Features features(true);
++    return Translate(features, program.Words(), rex::xenos::ShaderType::kVertex, false,
++                     rex::gpu::Shader::HostVertexShaderType::kRectangleListAsTriangleStrip, 0b1);
++  };
++  using shader_test::Exec;
++  using shader_test::Jump;
++  const std::array<std::pair<const char*, std::vector<u32>>, 3> modules = {{
++      {"conditional jump", translate({Jump(2, false, false, 0, true), Exec(0, 1, 0),
++                                      Exec(0, 1, 0, true)})},
++      {"unconditional jump", translate({Jump(2, true, false, 0, true), Exec(0, 1, 0),
++                                        Exec(0, 1, 0, true)})},
++      {"jump that is never reached", translate({Exec(0, 1, 0, true), Jump(2, true, false, 0, true),
++                                                Exec(0, 1, 0, true)})},
++  }};
++  for (const auto& [name, words] : modules) {
++    INFO(name);
++    // The jumps are there.
++    CHECK(CountOpcode(words, spv::Op::OpSwitch) != 0);
++    const PhiCheck phis = CheckPhis(words);
++    CHECK(phis.wrong_parents == 0);
++    CHECK(phis.undominated_incoming == 0);
++    CHECK(phis.misplaced == 0);
++  }
+ }
