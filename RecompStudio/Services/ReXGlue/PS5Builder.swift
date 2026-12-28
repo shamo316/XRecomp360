@@ -174,7 +174,9 @@ public struct PS5Kit: Sendable {
     static func packageTools(_ toolchain: URL) -> URL { toolchain.deletingLastPathComponent().appending(path: "pkg-tools", directoryHint: .isDirectory) }
 
     func environment(_ finder: ToolFinder) -> [String: String] {
-        finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path]) { $1 }
+        // The version is written into game.log, so that a log tells which app made the program.
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        return finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path, "APP_VERSION": version]) { $1 }
     }
 
     /// All scripts are there. It says nothing about the tools in Linux.

@@ -92,7 +92,11 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 ## After a crash on the console
 
-The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more.
+The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more:
+
+- The registers, and the places on the stack with the names of the functions. The names lie next to the program in `names.bin`, which `rexglue/tools/place_names.py` makes with each build, so a log can be read without that build. A function of the game has its address as its name, such as `sub_82001000`. Not every place on the stack is a caller, because old values stay there. A value that is the start of a function is left out.
+- "Calls up to here": the real callers, when the program ended itself with `abort` or an exception was not caught, and what the exception said.
+- "Crashed in thread": which thread of the game it was, and the places in the game's code that called each other. After it comes what every other thread did, and before it the step of the graphics thread.
 
 A game can reach a function through a pointer only. The app finds most of these when it makes the package. ReXGlue notices a missed one when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
@@ -214,6 +218,17 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 **Rectangles from shaders with jumps.** To work out the corners of a rectangle, the vertex shader runs the game's shader three times, once for each corner. When the game's shader had a jump in it, ReXGlue 0.16.0 did not say where the second and third run start. All corners could then end up in a wrong place, and nothing was drawn. In Forza Horizon this hit two shaders. One makes the finished picture out of the drawn scene, so the race was black, with sound, map and speedometer. `rexglue/rexglue-0.16.0.z-zzzz-rectangle-jumps.patch` lets each run start at the beginning, for every game, with a test. On a Mac the race was black in the same way, and with the repair it can be seen and driven. Of 384 stored shaders, only these two changed. Not run on a PS5 yet.
 
 **What limits the speed.** Every 10 seconds `game.log` says how long the graphics thread computed, how long it had no work, how long it waited for the graphics processor, and how many draws a picture has. When it computes nearly all the time, ReXGlue's graphics thread is the limit. When it waits for the graphics processor, that one is, and when it has no work for long, the game's own threads are.
+
+**What the threads do.** The program looks at every thread about 100 times a second, at uneven intervals, and writes what it saw every 10 seconds (`rexglue-0.16.0.z-zzzzz-log.patch` and `rexglue/app/what_runs.h`). A thread only marks when it starts and ends a wait, so the game does not wait for the log. The shares are samples, so small ones are rough. The lines are:
+
+- "Graphics steps": what the graphics thread was busy with or waited for, such as textures, pipelines, memory, or the lock of the memory.
+- "Speed": pictures a second now, and the most in this run. Some games move on by one step for each picture. Such a game plays in slow motion when it makes fewer pictures, and this line says how slow it would be.
+- "Game thread": the thread that finishes the pictures and up to five others that work the most. The line has the start address of the thread, the name that the game gave it, how much of the time it worked and what it waited for. After that come the places in the game's code where it was seen most often, each with the places that called it. The addresses are those of the recompiled code, so `sub_82001000` in the generated project starts at 82001000. "Computed" is the processor time, written at waits. When it is much lower than the share of "works", the thread wanted to go on and could not.
+- "Missing in … pictures", only when something was left out: draws whose shader was not ready, or that failed and at which step, parts of a picture that were not copied, and textures that could not be made or loaded, with the size, format and address of the last one.
+- "Visible", only for a game that asks: how many visibility tests a picture has and how many of them saw no pixel, how often the game asked where on the screen something is, and how many draws it left out of a part of the picture. A game leaves out objects for these answers, so objects that vanish can come from here.
+- "PS5 buttons", every 30 seconds when something new was seen: how many pictures the search looked at, which one was most like a button and was not taken, and which sizes and formats it did not look at.
+
+The second line of `game.log` is the version of the Mac app that made the program.
 
 **Pauses.** `game.log` has a line for each gap of 0.2 seconds or more between two pictures, at most four in 10 seconds: "Pause: 606 ms until 551.20, the game sent nothing for …". It also says how long the picture waited for new shaders and for the graphics processor, and how much the game loaded and stored in that time. On a Mac, Halo 3 pauses for 0.5 to 2 seconds while it loads a level, with hundreds of megabytes loaded. It pauses for 0.3 to 0.6 seconds when it goes back to the last checkpoint, with about 10 MB loaded. Two causes in ReXGlue are repaired in `rexglue/rexglue-0.16.0.z-zzz-shorter-pauses.patch`:
 

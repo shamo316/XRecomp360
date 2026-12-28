@@ -29,7 +29,7 @@
 +}  // namespace rex::kernel
 --- a/src/gpu/xenos/command_processor.cpp
 +++ b/src/gpu/xenos/command_processor.cpp
-@@ -395,6 +395,7 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -396,6 +396,7 @@ void CommandProcessor::WorkerThreadMain() {
        REX_PERF_ADD("pm4_burst_dwords",
                     (write_ptr_index - read_ptr_index_) & (primary_buffer_size_ / 4 - 1));
      }
@@ -37,7 +37,7 @@
      read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
  
      PublishReadPointer(read_ptr_index_);
-@@ -1119,6 +1120,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
+@@ -1122,6 +1123,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
    u32 wait = reader->ReadAndSwap<u32>();
    WaitForRegisterOrMemory(reader, (wait_info & 0x10) != 0, poll_reg_addr, wait_info & 0x7, ref,
                            mask, wait);
@@ -61,7 +61,7 @@
  
 --- a/src/gpu/xenos/host/picture_counts.h
 +++ b/src/gpu/xenos/host/picture_counts.h
-@@ -63,6 +63,14 @@ struct PictureCounts {
+@@ -103,6 +103,14 @@ struct PictureCounts {
    std::atomic<u32> copies = 0; /**< Copies of written memory for the graphics processor. */
    std::atomic<u32> pages_copied = 0;
    std::atomic<u32> copied_us = 0; /**< Time of the graphics thread for these copies. */
@@ -74,11 +74,11 @@
 +  std::atomic<u32> watched_us = 0;
 +  std::atomic<u32> compared_us = 0;
    std::atomic<u32> textures_loaded = 0;
- 
-   /** Call on a creation thread after each pipeline. */
+   /** Reasons for something that is missing in a picture. */
+   std::atomic<u32> draws_not_ready = 0; /**< Left out, because their pipeline was still being made. */
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
-@@ -535,6 +535,13 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+@@ -550,6 +550,13 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
                 i64{pending_load.load_base ? texture.GetGuestBaseSize() : 0u} +
                     i64{pending_load.load_mips ? texture.GetGuestMipsSize() : 0u});
  
@@ -587,7 +587,7 @@
    /** A larger gap between two often written pages is not worth the copies of the pages in it. */
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -4114,6 +4114,12 @@ void VulkanCommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
+@@ -4131,6 +4131,12 @@ void VulkanCommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
    }
  }
  
@@ -701,7 +701,7 @@
  #include <rex/kernel/heap.h>
  #include <rex/kernel/guest_allocator.h>
  #include <rex/ppc/mmio.h>
-@@ -59,6 +61,12 @@ static std::atomic<kernel::GuestAddressSpace*> g_active_memory{nullptr};
+@@ -60,6 +62,12 @@ static std::atomic<kernel::GuestAddressSpace*> g_active_memory{nullptr};
  
  namespace {
  
@@ -714,7 +714,7 @@
  constexpr std::string_view kFileMappingPrefix = "xenia_memory_";
  
  enum class GuestFaultType : u8 { kMMIO, kUnhandled, kPhysicalWrite };
-@@ -631,8 +639,17 @@ AccessViolationResult GuestAddressSpace::HandleAccessViolation(void* host_addres
+@@ -632,8 +640,17 @@ AccessViolationResult GuestAddressSpace::HandleAccessViolation(void* host_addres
    if (host < physical_base && rex::ppc::IsMMIOBlockAddress(static_cast<u32>(host - virtual_base))) {
      return AccessViolationResult::kMMIOMiss;
    }
@@ -734,10 +734,10 @@
  }
  
  bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_write) {
-@@ -641,7 +658,9 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
-       reinterpret_cast<size_t>(host_address) >= reinterpret_cast<size_t>(physical_membase_)) {
+@@ -643,7 +660,9 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
      return false;
    }
+   const ThreadActivity::Scope activity(Doing::kFault);
 +  const auto lock_start = std::chrono::steady_clock::now();
    std::unique_lock lock(watch_mutex_);
 +  fault_counts.waited_us += MicrosecondsSince(lock_start);

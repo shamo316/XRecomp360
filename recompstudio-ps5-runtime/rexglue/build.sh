@@ -40,7 +40,7 @@ for change in "$HERE"/rexglue-$VERSION*.patch; do patch -s -p1 -d "$WORK/new" < 
 cp "$HERE"/src/* "$WORK/new/src/base/"
 python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
 ID=$(cat "$HERE"/rexglue-$VERSION*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
-mkdir -p "$WORK/title"; APP_TITLE=$APP_TITLE python3 -I -c 'import json, os; print("#define APP_TITLE " + json.dumps(os.environ["APP_TITLE"], ensure_ascii=False))' > "$WORK/title/new"
+mkdir -p "$WORK/title"; APP_TITLE=$APP_TITLE APP_VERSION=${APP_VERSION:-unknown} python3 -I -c 'import json, os; [print("#define", name, json.dumps(os.environ[name], ensure_ascii=False)) for name in ("APP_TITLE", "APP_VERSION")]' > "$WORK/title/new"
 cmp -s "$WORK/title/new" "$WORK/title/app_title.h" || cp "$WORK/title/new" "$WORK/title/app_title.h"
 # The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -56,7 +56,7 @@ for name in app_ps5 system_ps5 folders_ps5 threads_ps5; do
 done
 # From the toolkit's libc only what makes no system calls.
 rm -rf "$WORK/libc"; mkdir "$WORK/libc"; (cd "$WORK/libc" && ar x "$LIB/libc.a" regcomp.o regexec.o regfree.o qsort_r.o localtime.o gmtime.o no-locale.o)
-WRAP=""; for name in malloc calloc realloc free posix_memalign aligned_alloc opendir readdir closedir pthread_create pthread_join pthread_detach sceVideoOutOpen \
+WRAP=""; for name in abort malloc calloc realloc free posix_memalign aligned_alloc opendir readdir closedir pthread_create pthread_join pthread_detach sceVideoOutOpen \
   _ZNSt3__14__fs10filesystem12__remove_allERKNS1_4pathEPNS_10error_codeE; do WRAP="$WRAP --wrap=$name"; done
 # The toolkit has no stub for saved data. pack-app.sh gives the file its real name: the converter takes the library's name from the file's.
 STUB=$WORK/libSceSaveData_native
@@ -74,6 +74,8 @@ app["localizedParameters"]["en-US"]["titleName"] = os.environ["APP_TITLE"]
 json.dump(app, sys.stdout, indent=2)
 PYTHON
 MORE_STUBS=$STUB.so sh "$HERE/../graphics/pack-app.sh" "$T" "$VULKAN" "$PROGRAM" "$WORK/param.json" "$OUT/$APP_ID"
+# With the names next to the program, game.log can name the places of a crash.
+"$TOOLS/bin/llvm-nm" -n -C --defined-only "$PROGRAM" | python3 -I "$HERE/tools/place_names.py" "$OUT/$APP_ID/names.bin"
 # A crash of an earlier game or build is looked up here too, so its names stay. Without the code they take about 8 MB instead of 140. The last 100 are kept.
 "$TOOLS/bin/llvm-objcopy" --only-keep-debug "$PROGRAM" "$PROGRAM.new"; mv "$PROGRAM.new" "$PROGRAM"
 ls -t "$WORK"/symbols/*.elf | tail -n +101 | while IFS= read -r old; do rm -f "$old"; done

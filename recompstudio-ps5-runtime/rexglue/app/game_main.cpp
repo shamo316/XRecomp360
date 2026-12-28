@@ -9,6 +9,7 @@
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shader_copies.h"
 #include "shell.h"
+#include "what_runs.h"
 
 #include <rex/kernel/fault_counts.h>
 #include <rex/kernel/sleep_counts.h>
@@ -25,6 +26,7 @@ extern "C" {
 
 namespace {
 
+std::atomic<bool> ps5_button_search = false;
 const std::chrono::steady_clock::time_point log_start = std::chrono::steady_clock::now();
 
 /// Copies ReXGlue's own messages into the log, up to a limit so that a message in every picture cannot fill the storage.
@@ -76,7 +78,7 @@ void SayPauses() {
 }
 
 /// How evenly the game finished its pictures since the last call.
-void SayPictures() {
+void SayPictures(WhatRuns& what_runs) {
   auto& counts = rex::gpu::vulkan::picture_counts;
   SayPauses();
   unsigned n[6], all = 0;
@@ -115,6 +117,8 @@ void SayPictures() {
   for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
   Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],
       stayed[3], stayed[4]);
+  for (const std::string& line : {WhatRuns::MissingLine(all), WhatRuns::VisibleLine(all)}) if (!line.empty()) Say("%s", line.c_str());
+  for (const std::string& line : what_runs.Lines(all)) Say("%s", line.c_str());
 }
 
 /// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
@@ -163,6 +167,7 @@ void ChooseButtonIcons(std::vector<std::string>& words) {
     std::erase_if(words, [&](const std::string& word) { return word.starts_with(name); });
     words.push_back(name + "false");
   }
+  ps5_button_search = on && !ps5_button_icons;
   Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures");
 }
 
@@ -220,16 +225,20 @@ void RunGame(const char* argument) {
   std::atomic<bool> ended = false;
   ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders", FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
+  WhatRuns what_runs;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
 #ifndef __PROSPERO__
       if (tenths % 100 == 0) WritePicture(tenths / 10);
 #endif
-      if (tenths % 100 == 0) SayPictures(), shaders.Update();
+      if (tenths % 100 == 0) SayPictures(what_runs), shaders.Update();
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
       SayMemory();
+      if (ps5_button_search) {
+        if (const std::string line = what_runs.ButtonLine(); !line.empty()) Say("%s", line.c_str());
+      }
     }
   });
   std::vector<std::string> settings = ReadSettings(folder);
@@ -253,7 +262,9 @@ void RunGame(const char* argument) {
 int main(int argc, char** argv) {
   OpenLog("game.log");
   Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.0");
+  Say("Program made with version " APP_VERSION " of the Mac app");
   WatchForCrashes();
+  say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayMemory();
   static const char* const argument = argc > 0 && argv ? argv[0] : nullptr;

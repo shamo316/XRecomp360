@@ -80,7 +80,7 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 
 **Never attach game files, `.pkg` files, disc images or console keys.**
 
-An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, and what the game did. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
+An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, the version of the app that made the game, what the game and its threads did, and where a crash happened. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
 
 ## What works
 
