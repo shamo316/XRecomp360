@@ -2,11 +2,13 @@
 
 # XRecomp360
 
-A Mac app that makes a PS5 `.pkg` from your own copy of an Xbox 360 game, for a jailbroken PS5. It recompiles the game with [ReXGlue](https://github.com/rexglue/rexglue-sdk), builds the PS5 program and packs it, with one button. Each step can also be done alone, with tools to look into a game, fix it, and build a Mac program from it.
+An app for Mac and Windows that makes a PS5 `.pkg` from your own copy of an Xbox 360 game, for a jailbroken PS5. It recompiles the game with [ReXGlue](https://github.com/rexglue/rexglue-sdk), builds the PS5 program and packs it, with one button. In the Mac app each step can also be done alone, with tools to look into a game, fix it, and build a Mac program from it.
 
 **This is an experiment. A `.pkg` that was made is not yet a game that works: many games will need fixes of their own.** What was played so far is under [Games](#games).
 
 ## Install
+
+### Mac
 
 You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not work.
 
@@ -16,22 +18,34 @@ You need a Mac with **Apple silicon** and macOS 14 or newer. Intel Macs do not w
 
 It was built and tested on macOS 27.3, M2 Pro and M5.
 
-From version 0.3.0 on, the app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates** has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
+### Windows
+
+You need **Windows 11** with an Intel or AMD processor, 16 GB of memory and about 40 GB of free space. It needs no Linux, no administrator and no restart.
+
+1. Download `XRecomp360-v…-Win.exe` from [Releases](../../releases/latest) and open it.
+2. Windows warns that it protected your PC, because the app has no signature of a company. Choose **More info**, then **Run anyway**.
+3. Open **XRecomp360** from the Start menu.
+
+It is new in version 0.5.8 and was tested on one PC. It has the pages Make .pkg, Queue, Logs and Setup.
+
+### Updates
+
+The app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates**, or **Setup** on Windows, has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
 
 ## Make a .pkg
 
-1. The app opens on **Make .pkg**. The first time on each Mac, choose **Set Up**. The app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal. After some updates the page shows **Continue Setup**, which adds only what is new.
+1. The app opens on **Make .pkg**. The first time on each computer, choose **Set Up**. On a Mac the app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal. On Windows it downloads about 115 MB and takes a few minutes. After some updates the page shows **Continue Setup**, which adds only what is new.
 2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The games move to the **Queue** page. The app does the rest there, one game after another, and shows each step.
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there. **Cancel** stops the present game, and the ones that wait go on after **Continue**.
-4. **Show in Finder** shows the finished `.pkg`. Install it on your PS5.
+4. **Show in Finder**, or **Open Folder** on Windows, shows the finished `.pkg`. Install it on your PS5.
 
-The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page. Each game on a console needs its own app id.
+The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page of the Mac app. Each game on a console needs its own app id. A game made on both a Mac and a PC gets two, so the PS5 shows it twice, with separate saves. Stay with one computer for each game.
 
 Games that keep A, B, X and Y as small pictures, or together in a larger one, show cross, circle, square and triangle instead. Other games look as before. The switch **Show PS5 buttons in place of A, B, X and Y**, which each chosen game has on the Make .pkg page, turns this off.
 
 If a game runs too fast on the PS5, choose it again, turn on **Hold at 30 pictures a second** on the Make .pkg page and press Start. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
-The package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
+On a Mac the package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
 
 More about this:
 
@@ -44,10 +58,10 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
-| Elder Scrolls V, The - Skyrim   | not playable yet | pending |
-| Mass Effect   | not playable yet | pending |
-| Call of Duty - Modern Warfare 2  | not playable yet | pending |
-| Bayonetta | Playable, poor in some levels | v0.5.7+ |
+| Elder Scrolls V, The - Skyrim | Playable | v0.5.8+ |
+| Mass Effect | Playable, saving fails in the first mission | v0.5.8+ |
+| Call of Duty - Modern Warfare 2 | Playable | v0.5.8+ |
+| Bayonetta | Playable | v0.5.8+ |
 | Forza Horizon | Playable | v0.5.7+ |
 | Half-Life 2: The Orange Box | Playable | v0.5.7+ |
 | Portal 2 | Playable | v0.5.7+ |
@@ -63,7 +77,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Batman: Arkham Asylum | Playable | v0.4.2+ |
 | N3: Ninety-Nine Nights | Playable | v0.5.5+ |
 
-No game was played to its end. Known problems with version 0.5.7: Red Dead Redemption and Need for Speed: Most Wanted still stutter a little, and The Orange Box shows a red and white screen for a moment when you quit a game back to its menu.
+No game was played to its end. Known problems with version 0.5.8: in Mass Effect the game could be saved at first, but not in the first mission. Halo 3 shows a black screen for 5 to 15 seconds at its start, then plays well.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
@@ -80,7 +94,7 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 3. Copy `/mnt/sandbox/PPSA12345_000/download0/game.log` to the computer, and also `game.log.1` if the game stopped. In place of `PPSA12345`, use the ID in the name of the game's `.pkg`.
 4. Open a [new issue](../../issues/new) and drag the files into it. GitHub does not take a file that ends in `.1`, so rename that one first, for example to `before.log`. Write down:
    - the game with its region and languages, as in the name of the disc image
-   - the version of XRecomp360 that made the `.pkg`
+   - the version of XRecomp360 that made the `.pkg`, and whether it was on a Mac or on Windows
    - what went wrong and where in the game, with a photo if you have one
 
 **Never attach game files, `.pkg` files, disc images or console keys.**
@@ -88,6 +102,8 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, the version of the app that made the game, what the game and its threads did, and where a crash happened. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
 
 ## What works
+
+This is the list of the Mac app. The Windows app has Make .pkg, Queue, updates and logs, and makes the same `.pkg` files.
 
 - **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. **Free Up Space** removes unpacked games that a finished `.pkg` holds. Each project keeps its own data.
 - **Game files:** a folder with an executable, a package (STFS or SVOD) or a disc image (GDFX). The app recognises them by their first bytes.
@@ -128,6 +144,8 @@ The app only reads the original game files. It refuses to put project data or ou
 | Files from before a change for several releases | `backups` in the project folder |
 | Log of each tool run | `logs` in the project folder |
 | Logs | `~/Library/Logs/RecompStudio` |
+| Windows: finished packages | `Documents\XRecomp360`, or the folder chosen in Setup |
+| Windows: tools, projects and logs | `%LOCALAPPDATA%\XRecomp360`. Uninstalling asks whether they should go too |
 
 ## Folders
 
@@ -136,6 +154,7 @@ The app only reads the original game files. It refuses to put project data or ou
 | `RecompStudio/Models`, `Services` | The core, with no interface code. Built and tested as a Swift package |
 | `RecompStudio/App`, `ViewModels`, `Views` | The app |
 | `RecompStudio/SDKData` | Export lists of ReXGlue, its change for the Mac, the list of PS5 areas, game profiles, licences and the source of the helper |
+| `windows` | The Windows app and its installer |
 | `Tests` | Core and interface tests |
 | `tools/make_mac_sdk.sh` | Builds the Mac package of ReXGlue that the app carries |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
@@ -167,12 +186,21 @@ The licence texts of the first five (Xenia's is in the one of ReXGlue) are in [`
 
 **Downloaded by Set Up**
 
+On Windows, the first three and LLVM are already in the installer.
+
 - [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom and contributors builds PS5 programs. GPL-3.0-or-later. One changed file of it is in `recompstudio-ps5-runtime`.
 - [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) by Mihawk-99, based on [Mesa](https://mesa3d.org), is the graphics driver. Mostly MIT.
 - [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by Mihawk-99 turns a program into the form that the PS5 starts. GPL-3.0-or-later.
 - [PS5 UltraPack](https://github.com/knutwurst/ps5-ultrapack) by knutwurst makes the `.pkg`. GPL-3.0-or-later.
 - [Packwright](https://github.com/itsmemac/Packwright) by itsmemac checks the `.pkg`. GPL-3.0.
 - [LLVM](https://github.com/llvm/llvm-project), [Lima](https://github.com/lima-vm/lima), [Meson](https://github.com/mesonbuild/meson) and [Ubuntu](https://ubuntu.com) are the build tools.
+
+**Only in the Windows app**
+
+- [Python](https://www.python.org) (PSF-2.0) and [Pillow](https://github.com/python-pillow/Pillow) (MIT-CMU) run it.
+- [WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) by Microsoft shows its window. BSD-3-Clause.
+- [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) by Martin Storsjö built its programs. Apache-2.0 with LLVM exception.
+- [Inno Setup](https://github.com/jrsoftware/issrc) by Jordan Russell and Martijn Laan made the installer. Inno Setup License.
 
 **Read for facts and ideas, no code copied**
 

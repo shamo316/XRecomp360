@@ -1,6 +1,6 @@
 # PS5 runtime for PS5 RecompForge
 
-Experimental PS5 code for ReXGlue 0.16.1, under GPL-3.0-or-later (`LICENSE`). **Several games were played on a console with 0.16.0, and nothing has run on one with 0.16.1 yet, see Games in the README of the project and `ps5-status.json`. The results of the test programs below are from 0.15.0.** With `REXGLUE_VERSION=0.15.0` the scripts in `rexglue` use the older patches. It is separate from the Mac app. **It holds test programs and the build of ReXGlue that the games use. The first real game, N3, ran on a console on 24 December 2026.** The console test ran on a PS5 (system 13.60) on 23 December 2026, and the console accepted every part. The system test passed there too, 32 of 32 checks.
+Experimental PS5 code for ReXGlue 0.16.1, under GPL-3.0-or-later (`LICENSE`). **Several games were played on a console with 0.16.0 and 0.16.1, see Games in the README of the project and `ps5-status.json`. The results of the test programs below are from 0.15.0.** With `REXGLUE_VERSION=0.15.0` the scripts in `rexglue` use the older patches. It is separate from the Mac app. **It holds test programs and the build of ReXGlue that the games use. The first real game, N3, ran on a console on 24 December 2026.** The console test ran on a PS5 (system 13.60) on 23 December 2026, and the console accepted every part. The system test passed there too, 32 of 32 checks.
 
 ## The console test
 
