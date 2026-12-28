@@ -128,7 +128,9 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 
 ## Several games on one disc
 
-The Orange Box starts with a menu for five games. To play one, the program starts itself again and hands over which game to run. ReXGlue ended the program there. With `rexglue/rexglue-0.16.1.z-zzzz-new-launch.patch` it starts again in the same process and gets what it handed over. A game that wants to start another program of its disc still ends, because only `default.xex` is translated, and the log then names that program. On the Mac the menu and all five games start with the right picture. It has not run on a PS5.
+The Orange Box starts with a menu for five games. To play one, the program starts itself again and hands over which game to run. ReXGlue ended the program there. With `rexglue/rexglue-0.16.1.z-zzzz-new-launch.patch` it starts again in the same process and gets what it handed over. A game that wants to start another program of its disc still ends, because only `default.xex` is translated, and the log then names that program. On the Mac the menu and all five games start with the right picture. On a PS5 all of them start, and Quit goes back to the menu.
+
+Before a program starts itself again, it can hand over the picture on the screen, so that the next start fades from it. ReXGlue ignored that picture and answered with an empty block of 64 bytes and a random size, so a red and white pattern filled the screen for a second or two after Quit. With `rexglue/rexglue-0.16.1.z-zzzzzz-last-picture.patch` the next start gets the picture that was handed over, and a first start is told that there is none. The Orange Box shows black for that time and not its loading picture, because the picture that it reads from memory is an older, black one: a game gets the pictures of the graphics processor back only after it has read there once. This is tested on the Mac, not on a PS5. The Mac package for 0.16.1 does not have this repair, so a Mac program made by the app still shows the pattern.
 
 ## Games on several discs
 
