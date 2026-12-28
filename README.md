@@ -2,9 +2,49 @@
 
 # XRecomp360
 
-An app for Mac and Windows that makes a PS5 `.pkg` from your own copy of an Xbox 360 game, for a jailbroken PS5. It recompiles the game with [ReXGlue](https://github.com/rexglue/rexglue-sdk), builds the PS5 program and packs it, with one button. In the Mac app each step can also be done alone, with tools to look into a game, fix it, and build a Mac program from it.
+**Turn your own Xbox 360 games into PS5 games.** XRecomp360 is a free app for Mac and Windows. You choose the disc image of a game that you own and press Start, and the app makes a `.pkg` for a jailbroken PS5.
 
-**This is an experiment. A `.pkg` that was made is not yet a game that works: many games will need fixes of their own.** What was played so far is under [Games](#games).
+It is not an emulator that you load games into. It recompiles the game's code with [ReXGlue](https://github.com/rexglue/rexglue-sdk), so each game becomes a PS5 program of its own. No games are included.
+
+![The first page of the Mac app with two chosen games, made up for this picture](docs/pictures/make-pkg.png)
+
+**This is an experiment.** The games under [Games Compatibility](#games-compatibility) were played on a PS5. Any other game may work, need fixes, or not start.
+
+## What you need
+
+- **A jailbroken PS5** that can install homebrew packages. It was tested on one PS5 with system 13.60.
+- **A computer:** a Mac with Apple silicon and macOS 14 or newer, or a PC with Windows 11.
+- **Your own copy of the game** as a disc image, a package or a folder.
+- **Free space:** about five times the size of the game while it is made.
+
+## Features
+
+- **One button:** choose a game and press Start. The app recompiles it, builds the PS5 program, packs it and checks the `.pkg`.
+- **Queue:** choose many games at once. They are made one after another, and a game that fails does not stop the others.
+- **Fixes come by themselves:** the app adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. For about 100 games it knows a reported problem, and sets what helps or warns.
+- **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, where the app can find their button pictures. A switch turns it off.
+- **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
+- **Your saves stay** when you delete a game and install it again.
+- **Name and picture:** the PS5 library shows the game's own name and picture.
+- **Game log:** each game writes a `game.log`. The app can repair some games with it, and you can [send it in](#send-in-a-game-log) so that more games work.
+- **Sets itself up:** the app gets the tools it needs with one button. You need no Terminal and no other programs.
+- **Updates in the app:** it tells you about a new version and installs it when you say so.
+- **Private:** there is no account. The app goes online only to get its tools and to look for updates, and sends nothing about you or your games.
+
+**More in the Mac app, for people who want to look deeper**
+
+- Do each step alone, and change the name, app ID and icon of a game.
+- **Game Analyzer:** look at the functions, imports and exports of a game, add notes, and write hooks that ReXGlue never overwrites.
+- **Compatibility:** see which console functions a game uses, and what ReXGlue has for each.
+- Build a Mac program from the game, import a ReXGlue project, and save reports as Markdown or CSV.
+- **Free Up Space** removes unpacked games that a finished `.pkg` holds.
+
+## How it works
+
+1. **Read:** the app reads your game and never changes it.
+2. **Translate:** ReXGlue turns the Xbox 360 program into new code, and the app adds the fixes it knows.
+3. **Build:** the code becomes a PS5 program, with parts that take over graphics, sound, controller and saves from the Xbox 360.
+4. **Pack:** the program and the game's files go into one `.pkg`, which is checked. You install it on your PS5 and play.
 
 ## Install
 
@@ -45,7 +85,7 @@ Games that keep A, B, X and Y as small pictures, or together in a larger one, sh
 
 If a game runs too fast on the PS5, choose it again, turn on **Hold at 30 pictures a second** on the Make .pkg page and press Start. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 
-On a Mac the package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew. Plan free space for about five times the size of the game.
+On a Mac the package is in `rexglue/ps5` in the project folder, and so are the unpacked files until the package is ready. They hold your game: keep them to yourself. The package is fake-signed, so it installs only on a console that was opened for homebrew.
 
 More about this:
 
@@ -81,7 +121,7 @@ No game was played to its end. Known problems with version 0.5.8: in Mass Effect
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
-Any other game is untested. It may work, need fixes, or not start. It has to start from one `default.xex`. The DLL files of a game are added by themselves. For a game on several discs, choose all of them. The app asks for a missing one. For about 100 games it knows a reported problem, and sets what helps or warns. Projects with several releases are refused for now.
+Any other game is untested. It has to start from one `default.xex`. For a game on several discs, choose all of them. The app asks for a missing one. Projects with several releases of a game are refused for now.
 
 A game keeps its saves when it is deleted and installed again. They are in the PS5's own saved data and in `/data/xrecomp360/saves`. When a game stops or stutters, [send in its `game.log`](#send-in-a-game-log).
 
@@ -101,32 +141,13 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 
 An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, the version of the app that made the game, what the game and its threads did, and where a crash happened. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
 
-## What works
+## Future plans
 
-This is the list of the Mac app. The Windows app has Make .pkg, Queue, updates and logs, and makes the same `.pkg` files.
+- **More Xbox 360 games**, with the help of the game logs that people send in.
+- **Original Xbox games:** we want to look into them once Xbox 360 games work well. Nothing is built yet, so this is an idea and not a promise.
+- **Starting a built game from the Mac app**, to try it before it goes to the PS5.
 
-- **Projects:** a new project starts with the game, which gives it a name that can be changed. Create, edit, search, make active, remove from the list, and open again from its folder. **Free Up Space** removes unpacked games that a finished `.pkg` holds. Each project keeps its own data.
-- **Game files:** a folder with an executable, a package (STFS or SVOD) or a disc image (GDFX). The app recognises them by their first bytes.
-- **Import:** reads an existing ReXGlue project and does not change it.
-- **Checks:** the size, date and SHA-256 of the executable, and a warning when it changes or goes missing. Packages and disc images are compared by size and date only.
-- **Recompiler:** sets up ReXGlue, creates its project, generates code and builds it. It shows the real output, stops on Cancel, and keeps a log and history of every run.
-- **Game Analyzer:** title ID, sections, imports and exports, and a searchable table of all functions with their real status. You can add notes, record tests, and create hooks that ReXGlue never overwrites.
-- **Compatibility:** twelve categories, from the Xbox kernel to system timing, with the console functions a game uses and what the SDK has for each. Nothing is shown as tested without a recorded test.
-- **Hints, profiles, releases and modules:** tell ReXGlue where a function starts, share what you know about one exact release, and keep several releases or DLL modules in one project.
-- **Reports:** analysis and missing functions, as Markdown or CSV. They hold names, addresses and counts, and no game code.
-- **Make .pkg:** the first page. It sets up the PS5 tools once, and then goes from a game to a checked `.pkg` with one button.
-- **Queue:** the game that is being made, the ones that wait, and the finished ones.
-- **PS5 Builder:** the same work one step at a time: unpacks the game, builds the PS5 program, and packs and checks the `.pkg`. It also shows which build tools are present, and which of 18 areas of the PS5 runtime were tested on a console.
-- **Logs and Settings:** search, filter and copy the log. Choose the theme, the default project folder and what is recorded.
-
-## What is not built yet
-
-| Section | Phase |
-|---|---|
-| Runtime: starting a built game from the app | Later |
-| PS5 programs from several releases | Later |
-
-Runtime is in the sidebar, marked "Later", and has no controls. Details are in [docs/roadmap.md](docs/roadmap.md).
+More is in the [roadmap](docs/roadmap.md).
 
 ## Your files
 
