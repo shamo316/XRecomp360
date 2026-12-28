@@ -44,6 +44,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Resident Evil 5  | not playable yet | pending |
+| Bayonetta  | crashes | pending |
 | Forza Horizon  | not playable yet | pending |
 | Half-Life 2: The Orange Box  | crashes | pending |
 | Portal 2  | crashes | pending |
