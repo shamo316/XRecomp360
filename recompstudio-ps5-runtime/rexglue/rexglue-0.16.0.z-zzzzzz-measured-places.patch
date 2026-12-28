@@ -1,0 +1,734 @@
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -1055,6 +1055,7 @@
+   REX_PROFILE_SCOPE("Guest interrupt");
+ 
+   u32 cpu_mask = reader->ReadAndSwap<u32>();
++  DeliverScreenExtents();
+   DeliverReadbacks();
+   for (int n = 0; n < 6; n++) {
+     if (cpu_mask & (1 << n)) {
+@@ -1349,6 +1350,10 @@
+                                                       [[maybe_unused]] u32 packet, u32 count) {
+   u32 initiator = reader->ReadAndSwap<u32>();
+   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
++  constexpr u32 kScreenExtInit = 0x19;
++  if ((initiator & 0x3F) == kScreenExtInit) {
++    BeginScreenExtent();
++  }
+   if (count == 1) {
+   } else {
+     REX_ASSERT_ALWAYS();
+@@ -1385,12 +1390,16 @@
+   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
+   DeliverReadbacks();
+ 
+-  const ScreenExtentReport& extents = kScreenExtentLegacyReport;
++  WriteScreenExtent(address, kScreenExtentLegacyReport);
++  EndScreenExtent(address);
++  return true;
++}
++
++void CommandProcessor::WriteScreenExtent(u32 address, const ScreenExtentReport& extents) {
+   // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
+   WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
+                     address & ~u32(3));
+   OnPacketMemoryWrite(address & kPhysicalAddressMask & ~u32(3), sizeof(extents));
+-  return true;
+ }
+ 
+ void CommandProcessor::WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 samples) {
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -319,6 +319,18 @@
+    * interrupt that can tell the title that the results are there.
+    */
+   virtual void DeliverReadbacks() {}
++
++  /** SCREEN_EXT_INIT: the title wants to know where on the screen the following draws are. */
++  virtual void BeginScreenExtent() {}
++  /** EVENT_WRITE_EXT, after the full screen was written as the answer. */
++  virtual void EndScreenExtent([[maybe_unused]] u32 address) {}
++  /**
++   * Replaces the answers by the measured ones. Runs before an interrupt, as D3D uses one to look at
++   * the answers, and leaves the draws out of the parts of the picture that they do not touch.
++   */
++  virtual void DeliverScreenExtents() {}
++  /** @param address With the endianness in the low bits, as in the packet. */
++  void WriteScreenExtent(u32 address, const ScreenExtentReport& extents);
+ 
+   /** Tells that this thread reads guest memory itself, which no read watch sees. */
+   virtual void OnHostRead([[maybe_unused]] u32 address, [[maybe_unused]] u32 length) {}
+--- a/src/gpu/xenos/screen_extent.h
++++ b/src/gpu/xenos/screen_extent.h
+@@ -10,7 +10,9 @@
+  */
+ #pragma once
+ 
++#include <algorithm>
+ #include <array>
++#include <climits>
+ 
+ #include <rex/types.h>
+ #include <rex/xenos/fetch.h>
+@@ -30,4 +32,68 @@
+ inline constexpr ScreenExtentReport kScreenExtentLegacyReport = {
+     0, kScreenExtentFullTile, 0, kScreenExtentFullTile, 0, 1};
+ 
++/**
++ * Where the vertices of a draw are, written by the vertex shader: the smallest and the largest X
++ * and Y in the host viewport, as normalized device coordinates in fixed point.
++ */
++struct MeasuredExtent {
++  /** The fraction bits. */
++  static constexpr i32 kOne = 1 << 20;
++  /** Coordinates stop here. A vertex that is not in front of the viewer sets all four to it. */
++  static constexpr i32 kLimit = 4 * kOne;
++
++  i32 min[2] = {INT_MAX, INT_MAX};
++  i32 max[2] = {INT_MIN, INT_MIN};
++
++  /** False when the graphics processor skipped the draw. */
++  bool IsMeasured() const { return min[0] <= max[0] && min[1] <= max[1]; }
++};
++
++/** The host viewport of a draw, in pixels of the title's whole picture. */
++struct ExtentViewport {
++  f32 offset[2];
++  f32 size[2];
++};
++
++/** Joins the extents of the draws between SCREEN_EXT_INIT and EVENT_WRITE_EXT. */
++class ScreenExtentUnion {
++ public:
++  void Add(const MeasuredExtent& extent, const ExtentViewport& viewport) {
++    if (!extent.IsMeasured()) {
++      is_full_ = true;
++      return;
++    }
++    // Lines and samples at the edge of a pixel can reach a little further than the vertices.
++    constexpr f32 kMargin = 2.0f;
++    for (u32 i = 0; i < 2; ++i) {
++      const auto to_pixel = [&](i32 value) {
++        return viewport.offset[i] +
++               (f32(value) / f32(MeasuredExtent::kOne) + 1.0f) * 0.5f * viewport.size[i];
++      };
++      min_[i] = std::min(min_[i], extent.min[i] <= -MeasuredExtent::kLimit
++                                      ? 0.0f
++                                      : to_pixel(extent.min[i]) - kMargin);
++      max_[i] = std::max(max_[i], extent.max[i] >= MeasuredExtent::kLimit
++                                      ? kFull
++                                      : to_pixel(extent.max[i]) + kMargin);
++    }
++  }
++
++  /** The full screen when a draw was not measured, or when there was none. */
++  ScreenExtentReport GetReport() const {
++    if (is_full_ || !(min_[0] <= max_[0]) || !(min_[1] <= max_[1])) {
++      return kScreenExtentLegacyReport;
++    }
++    const auto to_tile = [](f32 pixel) { return u16(std::clamp(pixel, 0.0f, kFull) / 8.0f); };
++    return {to_tile(min_[0]), to_tile(max_[0]), to_tile(min_[1]), to_tile(max_[1]), 0, 1};
++  }
++
++ private:
++  static constexpr f32 kFull = f32(kScreenExtentFullTile) * 8.0f;
++
++  bool is_full_ = false;
++  f32 min_[2] = {kFull, kFull};
++  f32 max_[2] = {0.0f, 0.0f};
++};
++
+ }  // namespace rex::gpu
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -123,6 +123,9 @@
+   std::atomic<u32> visibility_tests = 0;
+   std::atomic<u32> nothing_visible = 0; /**< Tests that counted no pixel. A title can leave such an object out. */
+   std::atomic<u32> extents_asked = 0; /**< The title asked where on the screen something was drawn. */
++  std::atomic<u32> extents_measured = 0; /**< Answered with the real place, not the full screen. */
++  std::atomic<u32> extents_late = 0;     /**< Pictures whose answers took too long. */
++  std::atomic<u32> waited_for_extents_us = 0;
+ 
+   /** The last texture that failed. */
+   struct FailedTexture {
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -605,7 +605,8 @@
+ 
+   bool edram_fragment_shader_interlock =
+       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+-  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[2];
++  InitializeScreenExtents();
++  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[3];
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].binding = 0;
+   shared_memory_and_edram_descriptor_set_layout_bindings[0].descriptorType =
+       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+@@ -631,6 +632,16 @@
+     shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 2;
+   } else {
+     shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 1;
++  }
++  if (measured_extents_) {
++    VkDescriptorSetLayoutBinding& extents_binding =
++        shared_memory_and_edram_descriptor_set_layout_bindings
++            [shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount++];
++    extents_binding.binding = SPIRVShaderTranslator::kExtentsBinding;
++    extents_binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++    extents_binding.descriptorCount = 1;
++    extents_binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
++    extents_binding.pImmutableSamplers = nullptr;
+   }
+   if (dfn.vkCreateDescriptorSetLayout(
+           device, &shared_memory_and_edram_descriptor_set_layout_create_info, nullptr,
+@@ -657,7 +668,8 @@
+   VkDescriptorPoolSize descriptor_pool_sizes[1];
+   descriptor_pool_sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+   descriptor_pool_sizes[0].descriptorCount =
+-      shared_memory_binding_count + static_cast<u32>(edram_fragment_shader_interlock);
++      shared_memory_binding_count + static_cast<u32>(edram_fragment_shader_interlock) +
++      static_cast<u32>(measured_extents_ != nullptr);
+   VkDescriptorPoolCreateInfo descriptor_pool_create_info;
+   descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+   descriptor_pool_create_info.pNext = nullptr;
+@@ -725,6 +737,14 @@
+   }
+   dfn.vkUpdateDescriptorSets(device, 1 + static_cast<u32>(edram_fragment_shader_interlock),
+                              write_descriptor_sets, 0, nullptr);
++  if (measured_extents_) {
++    const VkDescriptorBufferInfo extents_buffer_info = {extents_buffer_, 0, VK_WHOLE_SIZE};
++    VkWriteDescriptorSet write_extents = write_descriptor_set_shared_memory;
++    write_extents.dstBinding = SPIRVShaderTranslator::kExtentsBinding;
++    write_extents.descriptorCount = 1;
++    write_extents.pBufferInfo = &extents_buffer_info;
++    dfn.vkUpdateDescriptorSets(device, 1, &write_extents, 0, nullptr);
++  }
+ 
+   gamma_ramp_256_entry_table_current_frame_ = UINT32_MAX;
+   gamma_ramp_pwl_current_frame_ = UINT32_MAX;
+@@ -1577,6 +1597,10 @@
+                                              gamma_ramp_upload_buffer_);
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                                              gamma_ramp_upload_buffer_memory_);
++  measured_extents_ = nullptr;
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, extents_buffer_);
++  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, extents_memory_);
++
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, gamma_ramp_buffer_);
+   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, gamma_ramp_buffer_memory_);
+ 
+@@ -1853,6 +1877,7 @@
+ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
+                                        u32 frontbuffer_height) {
+   late_pictures_at_once = GetVulkanSettings().late_pictures_at_once.Get();
++  asked_extents_.clear();
+   REX_PROFILE_SCOPE("Swap");
+   const gpu::vulkan::StepScope step(gpu::vulkan::Step::kShow);
+   REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
+@@ -3145,6 +3170,8 @@
+   gpu::vulkan::StepScope step(gpu::vulkan::Step::kDraws);
+   HandOverCommands();
+   SubmitEarly();
++  // Until the draw is measured, it can be anywhere.
++  const bool was_extent_full = std::exchange(current_extent_.is_full, true);
+ 
+   const xenos::RegisterFile& regs = *register_file_;
+   auto draw_fail = [&](const char* stage) {
+@@ -3305,6 +3332,8 @@
+     vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
+         *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
+         ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
++    vertex_shader_modification.vertex.measure_extent = static_cast<u32>(
++        does_title_ask_extents_ && host_vertex_shader_type == Shader::HostVertexShaderType::kVertex);
+     pixel_shader_modification = pixel_shader
+                                     ? pipeline_cache_->GetCurrentPixelShaderModification(
+                                           *pixel_shader, interpolator_mask, ps_param_gen_pos,
+@@ -3663,12 +3692,17 @@
+         prim_type, primitive_processing_result, vertex_shader->GetUcodeDataHash(),
+         pixel_shader ? pixel_shader->GetUcodeDataHash() : 0));
+   }
++  const u32 extent_index =
++      MeasureDraw(primitive_processing_result,
++                  primitive_polygonal && !memexport_writes_possible && !was_extent_full,
++                  viewport_info);
+   if (primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+       shader_32bit_index_dma) {
+     REX_PERF_INC("draw_calls");
+     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
+-    deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
++    deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0,
++                                       extent_index);
+   } else {
+     std::pair<VkBuffer, VkDeviceSize> index_buffer;
+     switch (primitive_processing_result.index_buffer_type) {
+@@ -3702,7 +3736,7 @@
+     REX_PERF_INC("draw_calls");
+     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
+     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
+-                                              0, 0, 0);
++                                              0, 0, extent_index);
+   }
+   // A memexport readback may await the queue, ending the submission, so the draw's scratch
+   // buffer must be released first.
+@@ -4076,6 +4110,163 @@
+ 
+ // A title can write other results to the same memory several times in a frame, such as what each view
+ // of the scene can see. It has to get those of the last draw and not those of an earlier one.
++bool VulkanCommandProcessor::InitializeScreenExtents() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  const u32 storage_buffers =
++      (UINT32_C(1) << SPIRVShaderTranslator::GetSharedMemoryStorageBufferCountLog2(
++           vulkan_device->GetProperties().maxStorageBufferRange)) +
++      2;
++  if (GetVulkanSettings().screen_extents_wait_ms.Get() <= 0 ||
++      vulkan_device->GetProperties().maxPerStageDescriptorStorageBuffers < storage_buffers) {
++    return false;
++  }
++  constexpr VkDeviceSize kSize = 2 * kMostMeasuredDraws * sizeof(MeasuredExtent);
++  u32 memory_type = 0;
++  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
++          vulkan_device, kSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
++          gpu::vulkan::objects::MemoryPurpose::kReadback, extents_buffer_, extents_memory_,
++          &memory_type)) {
++    return false;
++  }
++  void* mapping = nullptr;
++  if (!(vulkan_device->GetMemoryTypes().host_coherent & (UINT32_C(1) << memory_type)) ||
++      dfn.vkMapMemory(device, extents_memory_, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
++    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, extents_buffer_);
++    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, extents_memory_);
++    return false;
++  }
++  measured_extents_ = static_cast<MeasuredExtent*>(mapping);
++  return true;
++}
++
++void VulkanCommandProcessor::BeginScreenExtent() {
++  if (!measured_extents_) {
++    return;
++  }
++  does_title_ask_extents_ = true;
++  is_extent_open_ = frame_current_ >= extents_paused_until_frame_;
++  if (is_extent_open_ && asked_extents_.empty()) {
++    if (!extent_viewports_.empty()) {
++      // Measured, but the title did not look at the answers.
++      extents_submissions_[extents_half_] = GetCurrentSubmission();
++      extent_viewports_.clear();
++    }
++    if (extents_submissions_[extents_half_] > submission_completed_) {
++      extents_half_ ^= 1;
++      is_extent_open_ = extents_submissions_[extents_half_] <= submission_completed_;
++    }
++  }
++  current_extent_ = {0, static_cast<u32>(extent_viewports_.size()), 0, false};
++}
++
++void VulkanCommandProcessor::EndScreenExtent(u32 address) {
++  if (!std::exchange(is_extent_open_, false)) {
++    return;
++  }
++  current_extent_.address = address;
++  current_extent_.draw_count =
++      static_cast<u32>(extent_viewports_.size()) - current_extent_.first_draw;
++  // Later draws can ask for the same place again, and the last answer counts.
++  asked_extents_.push_back(current_extent_);
++}
++
++u32 VulkanCommandProcessor::MeasureDraw(
++    const PrimitiveProcessor::ProcessingResult& primitive_processing_result, bool is_measurable,
++    const draw_state::HostViewport& viewport_info) {
++  if (!is_extent_open_ || !is_measurable ||
++      primitive_processing_result.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
++      (primitive_processing_result.host_primitive_type != xenos::PrimitiveType::kTriangleList &&
++       primitive_processing_result.host_primitive_type != xenos::PrimitiveType::kTriangleStrip) ||
++      extent_viewports_.size() + 1 >= kMostMeasuredDraws) {
++    return 0;
++  }
++  const xenos::RegisterFile& regs = *register_file_;
++  const f32 scale[2] = {f32(texture_cache_->GetDrawResolutionScaleX()),
++                        f32(texture_cache_->GetDrawResolutionScaleY())};
++  f32 window_offset[2] = {};
++  if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
++    const auto offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
++    window_offset[0] = f32(offset.window_x_offset);
++    window_offset[1] = f32(offset.window_y_offset);
++  }
++  ExtentViewport& viewport = extent_viewports_.emplace_back();
++  for (u32 i = 0; i < 2; ++i) {
++    viewport.offset[i] = f32(viewport_info.xy_offset[i]) / scale[i] - window_offset[i];
++    viewport.size[i] = f32(viewport_info.xy_extent[i]) / scale[i];
++  }
++  const u32 index =
++      extents_half_ * kMostMeasuredDraws + static_cast<u32>(extent_viewports_.size());
++  measured_extents_[index] = MeasuredExtent();
++  current_extent_.is_full = false;
++  return index;
++}
++
++bool VulkanCommandProcessor::AwaitScreenExtents() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  if (submission_open_) {
++    PushBufferMemoryBarrier(extents_buffer_, 0, VK_WHOLE_SIZE, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
++                            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT,
++                            VK_ACCESS_HOST_READ_BIT);
++    extents_submissions_[extents_half_] = GetCurrentSubmission();
++    if (!EndSubmission(false)) {
++      return false;
++    }
++  }
++  const u64 submission = GetCurrentSubmission() - 1;
++  extents_submissions_[extents_half_] = submission;
++  if (submission > submission_completed_ && !device_lost_) {
++    const auto limit =
++        std::chrono::steady_clock::now() +
++        std::chrono::milliseconds(GetVulkanSettings().screen_extents_wait_ms.Get());
++    const size_t fences = static_cast<size_t>(submission - submission_completed_);
++    for (size_t i = 0; i < fences; ++i) {
++      const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(
++          limit - std::chrono::steady_clock::now());
++      if (dfn.vkWaitForFences(vulkan_device->GetDevice(), 1, &submissions_in_flight_fences_[i],
++                              VK_TRUE, static_cast<u64>(std::max<i64>(left.count(), 0))) !=
++          VK_SUCCESS) {
++        return false;
++      }
++    }
++    CheckSubmissionFenceAndDeviceLoss(submission);
++  }
++  return !device_lost_;
++}
++
++void VulkanCommandProcessor::DeliverScreenExtents() {
++  if (asked_extents_.empty()) {
++    return;
++  }
++  const auto from = std::chrono::steady_clock::now();
++  // The graphics processor gets the next frames in parts, so that it is nearly done by now.
++  last_frame_with_wait_ = frame_current_;
++  if (AwaitScreenExtents()) {
++    const MeasuredExtent* const extents =
++        measured_extents_ + extents_half_ * kMostMeasuredDraws + 1;
++    for (const AskedScreenExtent& asked : asked_extents_) {
++      ScreenExtentUnion screen_extent;
++      for (u32 i = asked.first_draw; !asked.is_full && i < asked.first_draw + asked.draw_count;
++           ++i) {
++        screen_extent.Add(extents[i], extent_viewports_[i]);
++      }
++      gpu::vulkan::picture_counts.extents_measured += !asked.is_full;
++      WriteScreenExtent(asked.address, asked.is_full ? kScreenExtentLegacyReport
++                                                     : screen_extent.GetReport());
++    }
++  } else {
++    // A graphics processor that needs longer has no time to win here.
++    constexpr u64 kFramesOfPause = 60;
++    extents_paused_until_frame_ = frame_current_ + kFramesOfPause;
++    ++gpu::vulkan::picture_counts.extents_late;
++  }
++  asked_extents_.clear();
++  extent_viewports_.clear();
++  gpu::vulkan::picture_counts.waited_for_extents_us += gpu::vulkan::MicrosecondsSince(from);
++}
++
+ void VulkanCommandProcessor::DeliverReadbacks() {
+   const gpu::vulkan::StepScope step(gpu::vulkan::Step::kResults);
+   PollOcclusionResults(false);
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -478,6 +478,19 @@
+   /** Notes which of the watched results the title read since the last call. */
+   void TakeTitleReads();
+   void DeliverReadbacks() override;
++  void BeginScreenExtent() override;
++  void EndScreenExtent(u32 address) override;
++  void DeliverScreenExtents() override;
++  bool InitializeScreenExtents();
++  /**
++   * Starts measuring the draw when its extent is asked for.
++   *
++   * @return The instance index for the draw, 0 when it is not measured.
++   */
++  u32 MeasureDraw(const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
++                  bool is_measurable, const draw_state::HostViewport& viewport_info);
++  /** Ends the submission and waits for it, for a limited time. */
++  bool AwaitScreenExtents();
+   void OnHostRead(u32 address, u32 length) override;
+   /** The same in the middle of a draw, so the title's results come in time from the next frame. */
+   void NoteHostRead(u32 address, u32 length);
+@@ -883,6 +896,28 @@
+   MemexportReadback memexport_readback_;
+   std::array<MemexportReadback, kMaxFramesInFlight> late_memexport_readbacks_;
+ 
++  /** An answer that the title waits for, with the draws that belong to it. */
++  struct AskedScreenExtent {
++    u32 address = 0;
++    u32 first_draw = 0;
++    u32 draw_count = 0;
++    bool is_full = false;
++  };
++  // Per half of the buffer, and the first element of each half stays free. One half is in use, the
++  // other one is for the time after a wait that took too long.
++  static constexpr u32 kMostMeasuredDraws = 8192;
++  VkBuffer extents_buffer_ = VK_NULL_HANDLE;
++  VkDeviceMemory extents_memory_ = VK_NULL_HANDLE;
++  MeasuredExtent* measured_extents_ = nullptr;
++  std::array<u64, 2> extents_submissions_ = {};
++  u32 extents_half_ = 0;
++  std::vector<ExtentViewport> extent_viewports_; /**< Of the measured draws. */
++  std::vector<AskedScreenExtent> asked_extents_;
++  AskedScreenExtent current_extent_;
++  bool is_extent_open_ = false;
++  bool does_title_ask_extents_ = false; /**< Its vertex shaders can measure from now on. */
++  u64 extents_paused_until_frame_ = 0;
++
+ #ifdef REXGLUE_ENABLE_PROFILING
+   std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+       std::make_unique<gpu::vulkan::VulkanProfileZones>();
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -25,6 +25,7 @@
+ #include <rex/assert.h>
+ #include "gpu/xenos/pipeline/shader/spirv.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
++#include "gpu/xenos/screen_extent.h"
+ #include <rex/math.h>
+ #include <rex/bit.h>
+ #include <rex/string/text.h>
+@@ -142,6 +143,8 @@
+   uniform_float_constants_ = spv::NoResult;
+ 
+   input_vertex_index_ = spv::NoResult;
++  input_extent_index_ = spv::NoResult;
++  buffer_extents_ = spv::NoResult;
+   input_primitive_id_ = spv::NoResult;
+   input_tess_coord_ = spv::NoResult;
+   input_patch_control_point_indices_ = spv::NoResult;
+@@ -1758,6 +1761,9 @@
+     builder_->addDecoration(input_vertex_index_, spv::Decoration::BuiltIn,
+                             static_cast<int>(spv::BuiltIn::VertexIndex));
+     main_interface_.push_back(input_vertex_index_);
++    if (GetSPIRVShaderModification().vertex.measure_extent) {
++      DeclareMeasuredExtents();
++    }
+   }
+ 
+   u32 output_location = 0;
+@@ -2672,6 +2678,10 @@
+   position_xyz = builder_->CreateNoContractionBinOp(spv::Op::OpFAdd, type_float3, position_xyz,
+                                                     ndc_offset_mul_w);
+ 
++  if (buffer_extents_ != spv::NoResult) {
++    MeasureExtent(position_xyz, position_w);
++  }
++
+   spv::Id kill_vertex = spv::NoResult;
+   if (GetCurrentShader().GetWritesPointSizeEdgeFlagKillVertex() & 0b100) {
+     REX_ASSERT(var_main_point_size_edge_flag_kill_vertex_ != spv::NoResult);
+@@ -2943,8 +2953,104 @@
+                                 spv::Op::OpFDiv, type_float,
+                                 builder_->createLoad(clip_distance_ptr, spv::NoPrecision), divisor),
+                             clip_distance_ptr);
++    }
++  }
++}
++
++void SPIRVShaderTranslator::DeclareMeasuredExtents() {
++  input_extent_index_ = builder_->createVariable(spv::NoPrecision, spv::StorageClass::Input,
++                                                 type_int, "gl_InstanceIndex");
++  builder_->addDecoration(input_extent_index_, spv::Decoration::BuiltIn,
++                          static_cast<int>(spv::BuiltIn::InstanceIndex));
++  main_interface_.push_back(input_extent_index_);
++
++  id_vector_temp_.clear();
++  id_vector_temp_.push_back(builder_->makeRuntimeArray(type_int));
++  builder_->addDecoration(id_vector_temp_.back(), spv::Decoration::ArrayStride, sizeof(i32));
++  spv::Id type_extents = builder_->makeStructType(id_vector_temp_, {}, "XeExtents");
++  builder_->addMemberName(type_extents, 0, "extents");
++  builder_->addMemberDecoration(type_extents, 0, spv::Decoration::Offset, 0);
++  const bool is_storage_buffer = features_.spirv_version >= spv::Spv_1_3;
++  builder_->addDecoration(type_extents, is_storage_buffer ? spv::Decoration::Block
++                                                          : spv::Decoration::BufferBlock);
++  buffer_extents_ = builder_->createVariable(
++      spv::NoPrecision,
++      is_storage_buffer ? spv::StorageClass::StorageBuffer : spv::StorageClass::Uniform,
++      type_extents, "xe_extents");
++  builder_->addDecoration(buffer_extents_, spv::Decoration::DescriptorSet,
++                          static_cast<int>(kDescriptorSetSharedMemoryAndEDRAM));
++  builder_->addDecoration(buffer_extents_, spv::Decoration::Binding, kExtentsBinding);
++  if (features_.spirv_version >= spv::Spv_1_4) {
++    main_interface_.push_back(buffer_extents_);
++  }
++}
++
++void SPIRVShaderTranslator::MeasureExtent(spv::Id position_xyz, spv::Id position_w) {
++  spv::Id extent_index = builder_->createLoad(input_extent_index_, spv::NoPrecision);
++  SPIRVBuilder::IfBuilder if_measured(
++      builder_->createBinOp(spv::Op::OpINotEqual, type_bool, extent_index, const_int_0_),
++      spv::SelectionControlMask::DontFlatten, *builder_);
++
++  const spv::Id largest = builder_->makeFloatConstant(std::numeric_limits<f32>::max());
++  const auto is_finite = [&](spv::Id value) {
++    return builder_->createBinOp(
++        spv::Op::OpFOrdLessThanEqual, type_bool,
++        builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, value),
++        largest);
++  };
++  spv::Id coordinates[2];
++  spv::Id is_known = builder_->createBinOp(
++      spv::Op::OpLogicalAnd, type_bool,
++      builder_->createBinOp(spv::Op::OpFOrdGreaterThan, type_bool, position_w, const_float_0),
++      is_finite(position_w));
++  for (u32 i = 0; i < 2; ++i) {
++    coordinates[i] = builder_->createCompositeExtract(position_xyz, type_float, i);
++    is_known = builder_->createBinOp(spv::Op::OpLogicalAnd, type_bool, is_known,
++                                     is_finite(coordinates[i]));
++  }
++  // Behind the viewer the division means nothing, and the clipped primitive can be anywhere.
++  spv::Id divisor =
++      builder_->createTriOp(spv::Op::OpSelect, type_float, is_known, position_w, const_float_1);
++
++  const spv::StorageClass storage_class = features_.spirv_version >= spv::Spv_1_3
++                                              ? spv::StorageClass::StorageBuffer
++                                              : spv::StorageClass::Uniform;
++  const f32 limit = f32(MeasuredExtent::kLimit) / f32(MeasuredExtent::kOne);
++  const spv::Id scope = builder_->makeUintConstant(static_cast<unsigned int>(spv::Scope::Device));
++  const spv::Id first = builder_->createBinOp(spv::Op::OpIMul, type_int, extent_index,
++                                              builder_->makeIntConstant(4));
++  for (u32 i = 0; i < 2; ++i) {
++    spv::Id value = builder_->CreateTriBuiltinCall(
++        type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
++        builder_->createBinOp(spv::Op::OpFDiv, type_float, coordinates[i], divisor),
++        builder_->makeFloatConstant(-limit), builder_->makeFloatConstant(limit));
++    value = builder_->createUnaryOp(
++        spv::Op::OpConvertFToS, type_int,
++        builder_->createBinOp(spv::Op::OpFMul, type_float, value,
++                              builder_->makeFloatConstant(f32(MeasuredExtent::kOne))));
++    for (u32 is_max = 0; is_max < 2; ++is_max) {
++      const i32 full = is_max ? MeasuredExtent::kLimit : -MeasuredExtent::kLimit;
++      spv::Id bound = builder_->createTriOp(spv::Op::OpSelect, type_int, is_known, value,
++                                            builder_->makeIntConstant(full));
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(const_int_0_);
++      id_vector_temp_.push_back(builder_->createBinOp(
++          spv::Op::OpIAdd, type_int, first,
++          builder_->makeIntConstant(static_cast<int>(is_max * 2 + i))));
++      spv::Id pointer =
++          builder_->CreateAccessChain(storage_class, buffer_extents_, id_vector_temp_);
++      // Most vertices are inside what is known already, and need no atomic operation.
++      SPIRVBuilder::IfBuilder if_wider(
++          builder_->createBinOp(
++              is_max ? spv::Op::OpSGreaterThan : spv::Op::OpSLessThan, type_bool, bound,
++              builder_->createLoad(pointer, spv::NoPrecision)),
++          spv::SelectionControlMask::DontFlatten, *builder_);
++      builder_->CreateQuadOp(is_max ? spv::Op::OpAtomicSMax : spv::Op::OpAtomicSMin, type_int,
++                             pointer, scope, const_uint_0_, bound);
++      if_wider.MakeEndIf();
+     }
+   }
++  if_measured.MakeEndIf();
+ }
+ 
+ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -94,6 +94,8 @@
+        * the host interpolates in screen space and clips in the same place.
+        */
+       u32 persp_corr_dis : 1;
++      /** kVertex only. Notes where the vertices are, in the MeasuredExtent of the instance index. */
++      u32 measure_extent : 1;
+     } vertex;
+     struct PixelShaderModification {
+       u32 interpolator_mask : xenos::kMaxInterpolators;
+@@ -427,6 +429,9 @@
+ 
+     kConstantBufferCount,
+   };
++
++  /** In kDescriptorSetSharedMemoryAndEDRAM, only with room for one more storage buffer. */
++  static constexpr u32 kExtentsBinding = 2;
+ 
+   /**
+    * maxPerStageDescriptorStorageBuffers has a minimum of 4 and maxStorageBufferRange a minimum
+@@ -854,6 +859,10 @@
+   u32 GetOutputPerVertexMemberCullingDistance() const;
+   u32 GetOutputCullingDistanceFirst() const;
+ 
++  /** The input and the buffer of Modification::vertex measure_extent. */
++  void DeclareMeasuredExtents();
++  /** @param position_xyz In the host viewport, not yet divided by W. */
++  void MeasureExtent(spv::Id position_xyz, spv::Id position_w);
+   void StartFragmentShaderBeforeMain();
+   /**
+    * Pixel killing does not affect control flow, unlike OpKill, as on the Xenos, and keeps a single
+@@ -1517,6 +1526,9 @@
+ 
+   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */
+   spv::Id input_vertex_index_;
++  /** VS as VS with Modification::vertex measure_extent only: int, int[]. */
++  spv::Id input_extent_index_;
++  spv::Id buffer_extents_;
+   /** int, VS as TES only. */
+   spv::Id input_primitive_id_;
+   /** float3, VS as TES only. */
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -35,6 +35,10 @@
+   REX_SETTING(bool, late_pictures_at_once, true,
+               "Give a title whose picture is late its next vertical blank at once, not at the next "
+               "refresh of the screen");
++  REX_SETTING(i32, screen_extents_wait_ms, 6,
++              "How long the title's question where its draws are on the screen may wait for the GPU. "
++              "With the answer it leaves draws out of the parts of the picture that they do not "
++              "touch. In ms, 0 always answers with the full screen");
+   REX_SETTING(i32, async_wait_ms, 100,
+               "How long one frame may wait for the pipelines that its draws need, before the draws "
+               "whose pipelines are still being created are skipped. In ms, 0 skips them at once");
+--- a/tests/unit/gpu/screen_extent_test.cpp
++++ b/tests/unit/gpu/screen_extent_test.cpp
+@@ -142,3 +142,43 @@
+   driver.DetachTitle();
+   driver.Shutdown();
+ }
++
++REX_TEST_CASE("The answer covers all measured draws, or the full screen", "[gpu]") {
++  using rex::i32;
++  using rex::gpu::ExtentViewport;
++  using rex::gpu::MeasuredExtent;
++  using rex::gpu::ScreenExtentUnion;
++  constexpr i32 kOne = MeasuredExtent::kOne;
++  const ScreenExtentReport full = rex::gpu::kScreenExtentLegacyReport;
++  const ExtentViewport screen = {{0.0f, 0.0f}, {1280.0f, 720.0f}};
++  const MeasuredExtent middle = {{-kOne / 2, -kOne / 2}, {kOne / 2, kOne / 2}};
++
++  // Without a draw nothing is known.
++  CHECK(ScreenExtentUnion().GetReport() == full);
++
++  // 320 to 960 and 180 to 540, with 2 pixels around them.
++  ScreenExtentUnion one;
++  one.Add(middle, screen);
++  CHECK(one.GetReport() == ScreenExtentReport{39, 120, 22, 67, 0, 1});
++
++  // The lower part of a picture that a window offset moves up.
++  ScreenExtentUnion two = one;
++  two.Add({{-kOne, 0}, {-kOne, kOne}}, {{0.0f, 512.0f}, {1280.0f, 208.0f}});
++  CHECK(two.GetReport() == ScreenExtentReport{0, 120, 22, 90, 0, 1});
++
++  // Next to the screen, but not on the other side of it.
++  ScreenExtentUnion above;
++  above.Add({{0, -3 * kOne}, {kOne / 2, -2 * kOne}}, screen);
++  CHECK(above.GetReport() == ScreenExtentReport{79, 120, 0, 0, 0, 1});
++
++  // A vertex that is not in front of the viewer.
++  constexpr i32 kLimit = MeasuredExtent::kLimit;
++  ScreenExtentUnion behind = one;
++  behind.Add({{-kLimit, -kLimit}, {kLimit, kLimit}}, screen);
++  CHECK(behind.GetReport() == ScreenExtentReport{0, 1024, 0, 1024, 0, 1});
++
++  // The graphics processor skipped the draw, so it can be anywhere.
++  ScreenExtentUnion skipped = one;
++  skipped.Add(MeasuredExtent(), screen);
++  CHECK(skipped.GetReport() == full);
++}

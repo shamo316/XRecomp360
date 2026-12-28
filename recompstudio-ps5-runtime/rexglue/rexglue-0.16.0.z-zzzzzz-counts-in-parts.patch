@@ -1,0 +1,150 @@
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -363,8 +363,10 @@
+ 
+   if (!is_end) {
+     // The count at the end minus the count here is the result. A title can keep them in two places.
+-    WriteSampleCounts(*sample_counts, 0);
+-    BeginGuestOcclusionQuery();
++    if (!active_occlusion_query_.valid) {
++      WriteSampleCounts(*sample_counts, 0);
++    }
++    BeginGuestOcclusionQuery(sample_count_addr);
+     return true;
+   }
+ 
+@@ -3139,6 +3141,7 @@
+ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
+                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+   ++gpu::vulkan::picture_counts.draws;
++  has_query_draws_ = true;
+   gpu::vulkan::StepScope step(gpu::vulkan::Step::kDraws);
+   HandOverCommands();
+   SubmitEarly();
+@@ -4760,17 +4763,17 @@
+   occlusion_query_resources_available_ = false;
+ }
+ 
+-void VulkanCommandProcessor::BeginGuestOcclusionQuery() {
++void VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
+   if (occlusion_pending_.size() >= kMaxOcclusionQueries / 2) {
+     DeliverOcclusionResults(GetCurrentSubmission());
+   }
+   if (active_occlusion_query_.valid) {
+-    // The title gave up the query before, or put this one into it. Only one can count.
+-    REXGPU_WARN_ONCE(occlusion_warnings_, 0,
+-                     "VulkanCommandProcessor: An occlusion query began while another one counts");
+-    StopHostOcclusionQuery(PendingOcclusion::kDrop, 0);
++    // The console writes how much it counted so far at every event. This one can also be the end of
++    // a part of the picture, because D3D marks only the end in the last part.
++    StopHostOcclusionQuery(PendingOcclusion::kSoFar, sample_count_address);
+   }
+   active_occlusion_query_.valid = true;
++  has_query_draws_ = false;
+ }
+ 
+ void VulkanCommandProcessor::ReserveHostOcclusionQuery() {
+@@ -4806,8 +4809,10 @@
+   }
+   // Without an open submission everything before was submitted.
+   occlusion_pending_.push_back({active_occlusion_query_.host_index, sample_count_address, what,
+-                                GetCurrentSubmission() - (submission_open_ ? 0 : 1)});
++                                GetCurrentSubmission() - (submission_open_ ? 0 : 1),
++                                has_query_draws_});
+   active_occlusion_query_.host_index = kNoOcclusionQuery;
++  has_query_draws_ = has_query_draws_ && what == PendingOcclusion::kGoesOn;
+ }
+ 
+ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
+@@ -4821,17 +4826,18 @@
+ 
+ bool VulkanCommandProcessor::IsOcclusionResultPending(u32 sample_count_address) const {
+   return std::ranges::any_of(occlusion_pending_, [&](const PendingOcclusion& pending) {
+-    return pending.what == PendingOcclusion::kEnd &&
+-           pending.sample_count_address == sample_count_address;
++    return pending.WritesResult() && pending.sample_count_address == sample_count_address;
+   });
+ }
+ 
+ void VulkanCommandProcessor::DropOverwrittenOcclusionResults(u32 address, u32 length) {
+   for (PendingOcclusion& pending : occlusion_pending_) {
+     const u32 result = pending.sample_count_address & kPhysicalAddressMask & ~u32(3);
+-    if (pending.what == PendingOcclusion::kEnd &&
+-        address < result + sizeof(xenos::DepthSampleCounts) && result < address + length) {
+-      pending.what = PendingOcclusion::kDrop;
++    if (pending.WritesResult() && address < result + sizeof(xenos::DepthSampleCounts) &&
++        result < address + length) {
++      // What was counted so far still belongs to the results after it.
++      pending.what = pending.what == PendingOcclusion::kEnd ? PendingOcclusion::kDrop
++                                                            : PendingOcclusion::kGoesOn;
+     }
+   }
+ }
+@@ -4880,18 +4886,26 @@
+     }
+     if (pending.what == PendingOcclusion::kDrop) {
+       occlusion_samples_ = 0;
++      occlusion_samples_before_ = 0;
+       continue;
+     }
+     occlusion_samples_ += samples;
+-    if (pending.what == PendingOcclusion::kEnd) {
+-      ++gpu::vulkan::picture_counts.visibility_tests;
+-      gpu::vulkan::picture_counts.nothing_visible += occlusion_samples_ == 0;
++    if (pending.WritesResult()) {
++      if (pending.has_draws) {
++        ++gpu::vulkan::picture_counts.visibility_tests;
++        gpu::vulkan::picture_counts.nothing_visible +=
++            occlusion_samples_ == occlusion_samples_before_;
++      }
++      occlusion_samples_before_ = occlusion_samples_;
+       if (auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
+               physical_memory_, pending.sample_count_address, sizeof(xenos::DepthSampleCounts))) {
+         WriteSampleCounts(*sample_counts, static_cast<u32>(std::min<u64>(occlusion_samples_,
+                                                                          UINT32_MAX)));
+       }
++    }
++    if (pending.what == PendingOcclusion::kEnd) {
+       occlusion_samples_ = 0;
++      occlusion_samples_before_ = 0;
+     }
+   }
+   occlusion_pending_.erase(occlusion_pending_.begin(), occlusion_pending_.begin() + delivered);
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -500,16 +500,24 @@
+   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
+   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
+ #endif
+-  void BeginGuestOcclusionQuery();
++  void BeginGuestOcclusionQuery(u32 sample_count_address);
+   bool EndGuestOcclusionQuery(u32 sample_count_address);
+   void DisableHostOcclusionQueries();
+   u64 NormalizeOcclusionSamples(u64 samples) const;
+   struct PendingOcclusion {
+-    enum What { kGoesOn, kEnd, kDrop };
++    /**
++     * kSoFar writes the count without ending it. D3D counts each part of a picture that a title
++     * builds in parts on its own, and marks only the end of the last one. So in the other parts an
++     * end looks like a beginning, and with a count of 0 there everything that is only in the first
++     * part was hidden for the title: people in Red Dead Redemption disappeared.
++     */
++    enum What { kGoesOn, kSoFar, kEnd, kDrop };
+     u32 host_index;
+     u32 sample_count_address;
+     What what;
+     u64 submission;
++    bool has_draws = false;
++    bool WritesResult() const { return what == kSoFar || what == kEnd; }
+   };
+   static constexpr u32 kNoOcclusionQuery = UINT32_MAX;
+   /**
+@@ -832,6 +840,8 @@
+   // Parts of queries in order. A submission that ends within a query splits it.
+   std::vector<PendingOcclusion> occlusion_pending_;
+   u64 occlusion_samples_ = 0;
++  u64 occlusion_samples_before_ = 0; /**< At the last result, only for the counts in the log. */
++  bool has_query_draws_ = false;     /**< Since the last result. */
+   rex::log::OncePerKey<2> occlusion_warnings_;
+   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
+   struct ResolveWatch {

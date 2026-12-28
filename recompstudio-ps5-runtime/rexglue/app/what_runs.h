@@ -69,7 +69,10 @@ class WhatRuns {
     const unsigned extents = counts.extents_asked.exchange(0), out = counts.draws_out_of_tile.exchange(0);
     if (!tests && !extents && !out) return {};
     const double all = std::max(pictures, 1u);
-    return Text("Visible: per picture %.1f tests, %.1f of them saw nothing. The game asked %.1f times where something is, and left %.0f draws out of parts of the picture", tests / all, nothing / all, extents / all, out / all);
+    // Measured answers let the game leave draws out. The graphics thread waits for them once per picture.
+    const unsigned measured = counts.extents_measured.exchange(0), late = counts.extents_late.exchange(0), waited_us = counts.waited_for_extents_us.exchange(0);
+    return Text("Visible: per picture %.1f tests, %.1f of them saw nothing. The game asked %.1f times where something is, and left %.0f draws out of parts of the picture. %.1f answers were measured, waited %.2f s for them, %u times too long", tests / all, nothing / all, extents / all, out / all,
+                measured / all, waited_us / 1e6, late);
   }
 
   /// For a crash: the graphics thread's step, and the place of each thread. It takes no lock and no memory.
