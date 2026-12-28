@@ -1,0 +1,633 @@
+--- /dev/null
++++ b/include/rex/filesystem/cache_file.h
+@@ -0,0 +1,37 @@
++/**
++ * @file        rex/filesystem/cache_file.h
++ *
++ * Added for XRecomp360: the hard disk cache of a title without most of its memory. A title can copy
++ * gigabytes from its disc to the cache drives, which ReXGlue keeps in memory.
++ */
++
++#pragma once
++
++#include <atomic>
++#include <string>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::filesystem {
++
++/** What the files of all memory mounts hold. */
++struct CacheCounts {
++  std::atomic<u64> memory_bytes = 0;
++  std::atomic<u64> file_bytes = 0;
++  std::atomic<u32> file_error = 0; /**< The error that ended the use of the file, or 0. */
++};
++
++inline REX_KERNEL_API CacheCounts cache_counts; /**< Exported, so that all libraries share it. */
++
++/** The memory mounts together keep this much in memory before they use the file. */
++inline REX_KERNEL_API std::atomic<u64> cache_memory_limit = u64{256} << 20;
++
++/**
++ * The host file for what goes past cache_memory_limit. While it is empty, all stays in memory. Set
++ * it before the title starts. The file is deleted as soon as it is open, so nothing is left when
++ * the program ends.
++ */
++inline REX_KERNEL_API std::string cache_file_path;
++
++}  // namespace rex::filesystem
+--- a/src/filesystem/CMakeLists.txt
++++ b/src/filesystem/CMakeLists.txt
+@@ -10,6 +10,7 @@ add_library(
+   node_file.cpp
+   memory_layer.cpp
+   null_layer.cpp
++  overflow_file.cpp
+   provider.cpp
+   provider_layer.cpp
+   stfs.cpp
+--- a/src/filesystem/memory_layer.cpp
++++ b/src/filesystem/memory_layer.cpp
+@@ -10,9 +10,11 @@
+ #include <map>
+ #include <mutex>
+ #include <new>
++#include <optional>
+ #include <span>
+ #include <utility>
+ 
++#include <rex/filesystem/cache_file.h>
+ #include <rex/filesystem/file_open.h>
+ #include <rex/filesystem/file_stat.h>
+ #include <rex/filesystem/file_system_error.h>
+@@ -20,6 +22,8 @@
+ #include <rex/string/path.h>
+ #include <rex/string/text.h>
+ 
++#include "filesystem/overflow_file.h"
++
+ namespace rex::filesystem {
+ 
+ /** The bytes a memory volume may commit, shared by its files. */
+@@ -50,6 +54,72 @@ bool IsBelow(std::string_view key, std::string_view folder) {
+   return key.size() > folder.size() && key.starts_with(folder) && key[folder.size()] == '\\';
+ }
+ 
++static_assert(kChunkSize == OverflowFile::kPlaceSize);
++
++/** kChunkSize bytes in memory, or in the overflow file once the volumes hold much. */
++class Chunk {
++ public:
++  /**
++   * Makes a chunk of zeros with some bytes in it. Returns false if the host has no room.
++   *
++   * @param within Where the bytes go. They end inside the chunk.
++   */
++  [[nodiscard]] bool Create(std::span<const u8> bytes, size_t within) {
++    if (cache_counts.memory_bytes >= cache_memory_limit) {
++      if (bytes.size() == kChunkSize) {
++        place_ = OverflowFile::Get().Take(bytes);
++      } else {
++        std::vector<u8> whole(kChunkSize);  // too much for the stack of a thread
++        std::ranges::copy(bytes, whole.begin() + static_cast<ptrdiff_t>(within));
++        place_ = OverflowFile::Get().Take(whole);
++      }
++      if (place_) {
++        return true;
++      }
++    }
++    memory_.reset(new (std::nothrow) u8[kChunkSize]());
++    if (!memory_) {
++      return false;
++    }
++    cache_counts.memory_bytes += kChunkSize;
++    std::ranges::copy(bytes, memory_.get() + within);
++    return true;
++  }
++
++  Chunk() = default;
++  Chunk(const Chunk&) = delete;
++  Chunk& operator=(const Chunk&) = delete;
++  Chunk(Chunk&&) = delete;
++  Chunk& operator=(Chunk&&) = delete;
++  ~Chunk() {
++    if (place_) {
++      OverflowFile::Get().Give(*place_);
++    } else if (memory_) {
++      cache_counts.memory_bytes -= kChunkSize;
++    }
++  }
++
++  [[nodiscard]] bool Read(std::span<u8> buffer, size_t within) const {
++    if (place_) {
++      return OverflowFile::Get().Read(*place_, within, buffer);
++    }
++    std::memcpy(buffer.data(), memory_.get() + within, buffer.size());
++    return true;
++  }
++
++  [[nodiscard]] bool Write(std::span<const u8> bytes, size_t within) {
++    if (place_) {
++      return OverflowFile::Get().Write(*place_, within, bytes);
++    }
++    std::memcpy(memory_.get() + within, bytes.data(), bytes.size());
++    return true;
++  }
++
++ private:
++  std::unique_ptr<u8[]> memory_;
++  std::optional<u32> place_;
++};
++
+ }  // namespace
+ 
+ class MemoryFile {
+@@ -69,10 +139,10 @@ class MemoryFile {
+     return length_;
+   }
+ 
+-  [[nodiscard]] size_t Read(std::span<u8> buffer, u64 offset) {
++  [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) {
+     std::lock_guard lock(mutex_);
+     if (offset >= length_) {
+-      return 0;
++      return size_t{0};
+     }
+     const size_t count = static_cast<size_t>(std::min<u64>(buffer.size(), length_ - offset));
+     for (size_t done = 0; done < count;) {
+@@ -83,8 +153,8 @@ class MemoryFile {
+       const auto chunk = chunks_.find(index);
+       if (chunk == chunks_.end()) {
+         std::memset(buffer.data() + done, 0, step);
+-      } else {
+-        std::memcpy(buffer.data() + done, chunk->second.get() + within, step);
++      } else if (!chunk->second.Read(buffer.subspan(done, step), within)) {
++        return Err<size_t>(BuildError(FileSystemError::kIO, "the overflow file cannot be read"));
+       }
+       done += step;
+     }
+@@ -120,25 +190,25 @@ class MemoryFile {
+           return Err<size_t>(BuildError(FileSystemError::kDiskFull, "the memory volume is full"));
+         }
+       } while (!budget_->used.compare_exchange_weak(used, used + needed));
+-      for (u64 index = first; index <= last; ++index) {
+-        if (chunks_.contains(index)) {
+-          continue;
+-        }
++    }
++    for (size_t done = 0; done < buffer.size();) {
++      const u64 position = offset + done;
++      const size_t within = static_cast<size_t>(position % kChunkSize);
++      const size_t step = std::min(buffer.size() - done, kChunkSize - within);
++      const std::span<const u8> bytes = buffer.subspan(done, step);
++      const auto [chunk, is_new] = chunks_.try_emplace(position / kChunkSize);
++      if (is_new) {
+         // The host can have less memory than the volume, and a title can handle a full disk.
+-        std::unique_ptr<u8[]> chunk(new (std::nothrow) u8[kChunkSize]());
+-        if (!chunk) {
++        if (!chunk->second.Create(bytes, within)) {
++          chunks_.erase(chunk);
+           budget_->used -= missing * kChunkSize;
+           return Err<size_t>(BuildError(FileSystemError::kDiskFull, "the host is out of memory"));
+         }
+-        chunks_.emplace(index, std::move(chunk));
+         --missing;
++      } else if (!chunk->second.Write(bytes, within)) {
++        budget_->used -= missing * kChunkSize;
++        return Err<size_t>(BuildError(FileSystemError::kIO, "the overflow file cannot be written"));
+       }
+-    }
+-    for (size_t done = 0; done < buffer.size();) {
+-      const u64 position = offset + done;
+-      const size_t within = static_cast<size_t>(position % kChunkSize);
+-      const size_t step = std::min(buffer.size() - done, kChunkSize - within);
+-      std::memcpy(chunks_[position / kChunkSize].get() + within, buffer.data() + done, step);
+       done += step;
+     }
+     length_ = std::max(length_, end);
+@@ -159,7 +229,10 @@ class MemoryFile {
+       const size_t within = static_cast<size_t>(length % kChunkSize);
+       if (within) {
+         if (const auto chunk = chunks_.find(length / kChunkSize); chunk != chunks_.end()) {
+-          std::memset(chunk->second.get() + within, 0, kChunkSize - within);
++          const std::vector<u8> zeros(kChunkSize - within);
++          if (!chunk->second.Write(zeros, within)) {
++            return Err(BuildError(FileSystemError::kIO, "the overflow file cannot be written"));
++          }
+         }
+       }
+     }
+@@ -173,7 +246,7 @@ class MemoryFile {
+   u64 length_;
+   bool fixed_length_;
+   /** Keyed by chunk index. A missing chunk reads as zero. */
+-  std::map<u64, std::unique_ptr<u8[]>> chunks_;
++  std::map<u64, Chunk> chunks_;
+ };
+ 
+ namespace {
+@@ -188,7 +261,7 @@ class MemoryStream final : public NodeStream {
+       return Err<size_t>(
+           BuildError(FileSystemError::kAccessDenied, "the file was opened without read"));
+     }
+-    const size_t count = file_->Read(buffer, offset);
++    REX_TRY(const size_t count, file_->Read(buffer, offset));
+     if (count == 0 && !buffer.empty()) {
+       return Err<size_t>(
+           BuildError(FileSystemError::kEndOfFile, "read starts at or past the end of the file"));
+@@ -270,7 +343,8 @@ VolumeStat MemoryLayer::GetVolume() const {
+   u64 unit = options_.cluster_size;
+   if (raw_) {
+     std::array<u8, kFATXHeaderSize> header{};
+-    if (raw_->Read(header, 0) == header.size() &&
++    if (const auto read = raw_->Read(header, 0);
++        read && *read == header.size() &&
+         std::equal(kFATXMagic.begin(), kFATXMagic.end(), header.begin())) {
+       be_u32 sectors;
+       std::memcpy(&sectors, header.data() + kFATXSectorsPerClusterOffset, sizeof(sectors));
+--- /dev/null
++++ b/src/filesystem/overflow_file.cpp
+@@ -0,0 +1,208 @@
++/**
++ * @file        filesystem/overflow_file.cpp
++ *
++ * Added for XRecomp360, see overflow_file.h.
++ */
++
++#include "filesystem/overflow_file.h"
++
++#include <rex/filesystem/cache_file.h>
++#include <rex/logging/log_category.h>
++#include <rex/platform.h>
++
++#if REX_PLATFORM_WIN32
++
++// Only a console needs the file.
++namespace rex::filesystem {
++OverflowFile& OverflowFile::Get() {
++  static OverflowFile file;
++  return file;
++}
++std::optional<u32> OverflowFile::Take(std::span<const u8>) {
++  return std::nullopt;
++}
++void OverflowFile::Give(u32) {}
++bool OverflowFile::Read(u32, size_t, std::span<u8>) {
++  return false;
++}
++bool OverflowFile::Write(u32, size_t, std::span<const u8>) {
++  return false;
++}
++}  // namespace rex::filesystem
++
++#else
++
++#include <cerrno>
++#include <cstring>
++#include <limits>
++
++#include <fcntl.h>
++#include <sys/mount.h>
++#include <sys/param.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#ifdef __linux__
++#include <sys/vfs.h>
++#endif
++
++#ifdef __PROSPERO__
++extern "C" int _fstatfs(int file, struct statfs* out);
++#define fstatfs _fstatfs
++#endif
++
++namespace rex::filesystem {
++
++namespace {
++
++/** The console's drive keeps at least this much for saves and everything else. */
++constexpr u64 kKeptFree = u64{2} << 30;
++constexpr u32 kPlacesPerLook = 1024;
++
++/** True if the file can grow, also when the drive does not say how much is free. */
++bool HasRoom(int file) {
++  struct statfs volume{};
++  if (fstatfs(file, &volume) != 0 || volume.f_bsize <= 0 || volume.f_blocks <= 0) {
++    return true;
++  }
++  return volume.f_bavail > 0 &&
++         static_cast<u64>(volume.f_bavail) >= kKeptFree / static_cast<u64>(volume.f_bsize);
++}
++
++bool WriteAll(int file, std::span<const u8> bytes, u64 at) {
++  while (!bytes.empty()) {
++    const ssize_t count = pwrite(file, bytes.data(), bytes.size(), static_cast<off_t>(at));
++    if (count <= 0) {
++      if (count < 0 && errno == EINTR) {
++        continue;
++      }
++      errno = count == 0 ? ENOSPC : errno;
++      return false;
++    }
++    bytes = bytes.subspan(static_cast<size_t>(count));
++    at += static_cast<u64>(count);
++  }
++  return true;
++}
++
++bool ReadAll(int file, std::span<u8> bytes, u64 at) {
++  while (!bytes.empty()) {
++    const ssize_t count = pread(file, bytes.data(), bytes.size(), static_cast<off_t>(at));
++    if (count <= 0) {
++      if (count < 0 && errno == EINTR) {
++        continue;
++      }
++      return false;
++    }
++    bytes = bytes.subspan(static_cast<size_t>(count));
++    at += static_cast<u64>(count);
++  }
++  return true;
++}
++
++int OpenEmpty(const std::string& path) {
++  return open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
++}
++
++/** True if a file without a name still holds what is written to it. */
++bool WorksWithoutName(int file) {
++  const u8 written[] = {0x58, 0x52, 0x33, 0x36};
++  u8 read[sizeof(written)] = {};
++  return WriteAll(file, written, 0) && ReadAll(file, read, 0) &&
++         std::memcmp(written, read, sizeof(read)) == 0;
++}
++
++u64 PlaceAt(u32 place, size_t within) {
++  return u64{place} * OverflowFile::kPlaceSize + within;
++}
++
++}  // namespace
++
++OverflowFile& OverflowFile::Get() {
++  // Never destroyed, because threads of the title can still use it while the program ends.
++  static OverflowFile& file = *new OverflowFile;
++  return file;
++}
++
++bool OverflowFile::IsOpen() {
++  if (!tried_ && !cache_file_path.empty()) {
++    tried_ = true;
++    file_ = OpenEmpty(cache_file_path);
++    if (file_ >= 0 && unlink(cache_file_path.c_str()) == 0 && !WorksWithoutName(file_)) {
++      // The next start empties a file that keeps its name.
++      close(file_);
++      file_ = OpenEmpty(cache_file_path);
++    }
++    if (file_ < 0) {
++      Stop(errno);
++    } else {
++      REXFS_INFO("The title's cache drives go on in a file");
++    }
++  }
++  return file_ >= 0;
++}
++
++void OverflowFile::Stop(int error) {
++  stopped_ = true;
++  cache_counts.file_error = static_cast<u32>(error);
++  REXFS_WARN("The title's cache drives stay in memory from here, {} ({})", std::strerror(error),
++             error);
++}
++
++std::optional<u32> OverflowFile::Take(std::span<const u8> bytes) {
++  u32 place = 0;
++  int file = -1;
++  {
++    std::lock_guard lock(mutex_);
++    if (!IsOpen() || stopped_) {
++      return std::nullopt;
++    }
++    if (!free_.empty()) {
++      place = free_.back();
++      free_.pop_back();
++    } else {
++      if (places_ == std::numeric_limits<u32>::max() ||
++          (places_ % kPlacesPerLook == 0 && !HasRoom(file_))) {
++        Stop(ENOSPC);
++        return std::nullopt;
++      }
++      place = places_++;
++    }
++    file = file_;
++  }
++  if (!WriteAll(file, bytes, PlaceAt(place, 0))) {
++    const int error = errno;
++    std::lock_guard lock(mutex_);
++    free_.push_back(place);
++    if (!stopped_) {
++      Stop(error);
++    }
++    return std::nullopt;
++  }
++  cache_counts.file_bytes += kPlaceSize;
++  return place;
++}
++
++void OverflowFile::Give(u32 place) {
++  std::lock_guard lock(mutex_);
++  free_.push_back(place);
++  cache_counts.file_bytes -= kPlaceSize;
++  if (free_.size() == places_) {
++    // Nothing is left in it, so the drive gets its room back.
++    if (ftruncate(file_, 0) == 0) {
++      free_.clear();
++      places_ = 0;
++    }
++  }
++}
++
++bool OverflowFile::Read(u32 place, size_t within, std::span<u8> buffer) {
++  return ReadAll(file_, buffer, PlaceAt(place, within));
++}
++
++bool OverflowFile::Write(u32 place, size_t within, std::span<const u8> buffer) {
++  return WriteAll(file_, buffer, PlaceAt(place, within));
++}
++
++}  // namespace rex::filesystem
++
++#endif
+--- /dev/null
++++ b/src/filesystem/overflow_file.h
+@@ -0,0 +1,47 @@
++/**
++ * @file        filesystem/overflow_file.h
++ *
++ * Added for XRecomp360: one host file with places of equal size, for what the memory volumes do not
++ * keep in memory.
++ */
++
++#pragma once
++
++#include <mutex>
++#include <optional>
++#include <span>
++#include <vector>
++
++#include <rex/types.h>
++
++namespace rex::filesystem {
++
++/** Safe to use from every thread. A place belongs to whoever took it until it is given back. */
++class OverflowFile {
++ public:
++  static constexpr size_t kPlaceSize = 0x10000;
++
++  /** The file at cache_file_path, opened on the first call that finds a path. */
++  static OverflowFile& Get();
++
++  /** Takes a place with these kPlaceSize bytes. Returns nothing without a file or without room. */
++  [[nodiscard]] std::optional<u32> Take(std::span<const u8> bytes);
++  void Give(u32 place);
++  [[nodiscard]] bool Read(u32 place, size_t within, std::span<u8> buffer);
++  [[nodiscard]] bool Write(u32 place, size_t within, std::span<const u8> buffer);
++
++ private:
++  OverflowFile() = default;
++
++  [[nodiscard]] bool IsOpen();
++  void Stop(int error);
++
++  std::mutex mutex_;
++  int file_ = -1;
++  bool tried_ = false;
++  bool stopped_ = false; /**< No new places. The taken ones stay readable. */
++  u32 places_ = 0;       /**< The length of the file. */
++  std::vector<u32> free_;
++};
++
++}  // namespace rex::filesystem
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -114,6 +114,8 @@ struct PictureCounts {
+   std::atomic<u32> watched_us = 0;
+   std::atomic<u32> compared_us = 0;
+   std::atomic<u32> textures_loaded = 0;
++  std::atomic<u64> texture_bytes = 0; /**< Memory of all textures, the latest number. */
++  std::atomic<u64> target_bytes = 0;  /**< The same for what the title draws into. */
+   /** Reasons for something that is missing in a picture. */
+   std::atomic<u32> draws_not_ready = 0; /**< Left out, because their pipeline was still being made. */
+   std::atomic<u32> draws_late = 0; /**< Recorded before their pipeline was ready. */
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -20,6 +20,7 @@
+ #include <rex/assert.h>
+ #include "gpu/xenos/pipeline/render_target/cache.h"
+ #include <rex/xenos/register.h>
++#include "gpu/xenos/host/picture_counts.h"
+ #include "gpu/xenos/draw_state.h"
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+@@ -384,6 +385,7 @@ void RenderTargetCache::ClearCache() {
+         }
+         if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
+           render_targets_host_memory_usage_ -= it->second->GetHostMemoryUsage();
++          vulkan::picture_counts.target_bytes = render_targets_host_memory_usage_;
+           render_targets_.erase(it);
+         }
+       }
+@@ -1128,6 +1130,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
+           static_cast<u32>(key.base_tiles));
+       REX_PERF_INC("render_targets_created");
+       render_targets_host_memory_usage_ += render_target->GetHostMemoryUsage();
++      vulkan::picture_counts.target_bytes = render_targets_host_memory_usage_;
+       REX_PERF_SET("render_target_memory_bytes",
+                    static_cast<i64>(render_targets_host_memory_usage_));
+     } else {
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -1585,6 +1585,7 @@ bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const
+ 
+ void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
+   textures_total_host_memory_usage_ = textures_total_host_memory_usage_ - subtract + add;
++  vulkan::picture_counts.texture_bytes = textures_total_host_memory_usage_;
+   REX_PROFILE_PLOT(
+       "gpu/texture_cache/total_host_memory_usage_mb",
+       static_cast<u32>((textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20));
+--- a/tests/unit/filesystem/memory_layer_test.cpp
++++ b/tests/unit/filesystem/memory_layer_test.cpp
+@@ -12,6 +12,7 @@
+ #include <array>
+ #include <atomic>
+ #include <chrono>
++#include <filesystem>
+ #include <memory>
+ #include <span>
+ #include <string>
+@@ -21,6 +22,7 @@
+ 
+ #include "rex_test.h"
+ 
++#include <rex/filesystem/cache_file.h>
+ #include <rex/filesystem/file_system_provider.h>
+ 
+ #include "filesystem/fixture.h"
+@@ -192,6 +194,57 @@ REX_TEST_CASE("A write past the capacity of a memory layer returns kDiskFull",
+   CHECK((*stream)->Write(extra, 0x20000));
+ }
+ 
++#if !REX_PLATFORM_WIN32
++REX_TEST_CASE("A memory layer keeps what is past the memory limit in a host file",
++              "[filesystem][memory]") {
++  using rex::filesystem::cache_counts;
++  const auto path = std::filesystem::temp_directory_path() / "rex_cache_file_test.bin";
++  const rex::u64 limit_before = rex::filesystem::cache_memory_limit;
++  const rex::u64 memory_before = cache_counts.memory_bytes;
++  rex::filesystem::cache_file_path = path.string();
++  rex::filesystem::cache_memory_limit = memory_before + 0x20000;
++  {
++    MemoryLayer layer({});
++    REQUIRE(layer.Create("big.bin", FileAttributes::kNormal));
++    auto stream = layer.Open("big.bin", Access::kReadAccess | Access::kWriteAccess);
++    REQUIRE(stream);
++    // In parts that end inside a chunk, and with a hole.
++    std::vector<u8> expected(0x90000);
++    const std::vector<u8> bytes = Pattern(0x71234);
++    for (size_t done = 0; done < bytes.size();) {
++      const size_t step = std::min<size_t>(0x5432, bytes.size() - done);
++      REQUIRE((*stream)->Write(std::span(bytes).subspan(done, step), done));
++      done += step;
++    }
++    REQUIRE((*stream)->Write(std::span(bytes).first(0x1000), 0x8F000));
++    std::ranges::copy(bytes, expected.begin());
++    std::ranges::copy(std::span(bytes).first(0x1000), expected.begin() + 0x8F000);
++    CHECK(cache_counts.memory_bytes == memory_before + 0x20000);
++    CHECK(cache_counts.file_bytes == 0x70000);
++    CHECK_FALSE(std::filesystem::exists(path));
++
++    std::vector<u8> read(expected.size());
++    auto count = (*stream)->Read(read, 0);
++    REQUIRE(count);
++    CHECK(*count == read.size());
++    CHECK(read == expected);
++
++    // What is cut off reads as zero afterwards, also from a place that is used again.
++    REQUIRE((*stream)->SetLength(0x48000));
++    CHECK(cache_counts.file_bytes == 0x30000);
++    REQUIRE((*stream)->Write(std::span(bytes).first(0x10), 0x8FFF0));
++    std::fill(expected.begin() + 0x48000, expected.end(), u8{0});
++    std::ranges::copy(std::span(bytes).first(0x10), expected.begin() + 0x8FFF0);
++    REQUIRE((*stream)->Read(read, 0));
++    CHECK(read == expected);
++  }
++  CHECK(cache_counts.file_bytes == 0);
++  CHECK(cache_counts.memory_bytes == memory_before);
++  rex::filesystem::cache_file_path.clear();
++  rex::filesystem::cache_memory_limit = limit_before;
++}
++#endif
++
+ REX_TEST_CASE("A memory layer reports its volume in units of its cluster size",
+               "[filesystem][memory]") {
+   const MemoryLayer layer({.capacity = 0x100000, .cluster_size = 0x4000});
