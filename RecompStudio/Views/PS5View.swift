@@ -41,10 +41,12 @@ struct PS5View: View {
     }
 
     private func summary(_ overview: PS5Overview) -> some View {
-        let tested = overview.count(.testedOnHardware), missing = overview.count(.missing), total = overview.areas.count
+        let tested = overview.count(.testedOnHardware), partly = overview.count(.partlyTested), missing = overview.count(.missing), total = overview.areas.count
+        let untested = total - tested - partly - missing
+        let rest = [(partly, "partly tested"), (untested, "not tested"), (missing, "missing")].filter { $0.0 > 0 }.map { "\($0.0) \($0.0 == 1 ? "is" : "are") \($0.1)" }
         return VStack(alignment: .leading, spacing: 6) {
             Text(missing == total ? "No PS5 runtime is chosen" : "PS5 Runtime").font(.title2.weight(.semibold)).accessibilityIdentifier("ps5.title")
-            Text("\(tested) of \(total) areas are tested on a console, and \(missing) are missing.").accessibilityIdentifier("ps5.counts")
+            Text("\(tested) of \(total) areas are tested on a console\(rest.isEmpty ? "" : rest.count == 1 ? ", and \(rest[0])" : ", \(rest.dropLast().joined(separator: ", ")), and \(rest[rest.count - 1])").").accessibilityIdentifier("ps5.counts")
             Text("The runtime is experimental. That these areas work does not say that every game does. The areas are for ReXGlue \(overview.sdkVersion).")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -180,7 +182,7 @@ extension PS5AreaStatus {
     var tone: StatusBadge.Tone {
         switch self {
         case .missing, .written: .neutral
-        case .compiles: .warning
+        case .compiles, .partlyTested: .warning
         case .testedOnHardware: .good
         }
     }

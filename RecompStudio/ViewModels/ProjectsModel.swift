@@ -23,6 +23,16 @@ final class ProjectsModel {
 
     var selected: ProjectSummary? { all.first { $0.id == selection } }
 
+    /// The games in the order of the menu at the top of the pages.
+    var byName: [ProjectSummary] { all.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending } }
+    /// What a page says when it has no game to show.
+    var chooseHint: String { all.isEmpty ? "Create a project for an Xbox 360 game first." : "Choose a game at the top of this page, or create a project." }
+
+    /// The name, with the folder where several projects have the same one.
+    func label(_ project: ProjectSummary) -> String {
+        all.count { $0.displayName == project.displayName } > 1 ? "\(project.displayName) (\(project.folder.lastPathComponent))" : project.displayName
+    }
+
     func reload() async throws {
         all = try await store.list()
         loadDetail()

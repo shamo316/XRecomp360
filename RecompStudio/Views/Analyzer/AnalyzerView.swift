@@ -104,9 +104,9 @@ struct NoProjectView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("No Active Project", systemImage: symbol)
+            Label("No Game Chosen", systemImage: symbol)
         } description: {
-            Text("Create a project, or make one active in Projects.")
+            Text(model.projects.chooseHint)
         } actions: {
             Button("New Project…") { model.newProject() }.buttonStyle(.borderedProminent)
             Button("Show Projects") { model.section = .projects }

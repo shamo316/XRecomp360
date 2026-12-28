@@ -11,11 +11,16 @@ struct RootView: View {
         NavigationSplitView {
             SidebarView()
         } detail: {
-            content
-                .safeAreaInset(edge: .top, spacing: 0) { UpdateBanner(updates: model.updates) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle(model.section.title)
-                .navigationSubtitle(model.dashboard.project?.displayName ?? "No active project")
+            VStack(spacing: 0) {
+                if model.section.showsGame { GameBar() }
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) { UpdateBanner(updates: model.updates) }
+            // Without a smallest size of zero, a page with a long text asks for the height that the text has in the narrowest column.
+            // The split view then becomes many times as high as the window, and the page and the sidebar are out of sight.
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+            .navigationTitle(model.section.title)
+            .navigationSubtitle(model.section.showsGame ? model.dashboard.project?.displayName ?? "No game chosen" : "")
         }
         .sheet(item: $model.editor) { editor in
             ProjectEditorView(editor: editor)

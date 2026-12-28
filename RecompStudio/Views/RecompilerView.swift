@@ -13,6 +13,8 @@ struct RecompilerView: View {
     }
 
     @Environment(AppModel.self) private var model
+    /// Closed until someone opens it, because making a .pkg does not need these tools.
+    @State private var showsMacTools: Bool?
     @State private var pane = Pane.output
     @State private var question: Question?
 
@@ -51,9 +53,9 @@ struct RecompilerView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("No Active Project", systemImage: "cpu")
+                Label("No Game Chosen", systemImage: "cpu")
             } description: {
-                Text("Create a project, or make one active in Projects.")
+                Text(model.projects.chooseHint)
             } actions: {
                 Button("New Project…") { model.newProject() }.buttonStyle(.borderedProminent)
                 Button("Show Projects") { model.section = .projects }
@@ -77,25 +79,42 @@ struct RecompilerView: View {
             VStack(alignment: .leading, spacing: 10) {
                 sdk(project)
                 Divider()
-                HStack(alignment: .top, spacing: 16) {
-                    let reports = recompiler.tools.filter { !$0.tool.isOnlyForSourceBuild }
-                    if reports.isEmpty { Text("Looking for the tools").foregroundStyle(.secondary) }
-                    if recompiler.toolProblems.isEmpty {
-                        ForEach(reports) { ToolRow(report: $0) }
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) { ForEach(reports) { ToolRow(report: $0) } }
+                DisclosureGroup(isExpanded: Binding(get: { showsMacTools ?? !helperIsReady }, set: { showsMacTools = $0 })) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(helperIsReady ? "The tools below are only for step 3, a program for this Mac. A .pkg for the PS5 does not need them."
+                            : "The tools below are for step 3, a program for this Mac. CMake and Ninja are also needed to read a game with this ReXGlue version.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("recompiler.toolsNote")
+                        HStack(alignment: .top, spacing: 16) {
+                            let reports = recompiler.tools.filter { !$0.tool.isOnlyForSourceBuild }
+                            if reports.isEmpty { Text("Looking for the tools").foregroundStyle(.secondary) }
+                            if recompiler.toolProblems.isEmpty {
+                                ForEach(reports) { ToolRow(report: $0) }
+                            } else {
+                                VStack(alignment: .leading, spacing: 8) { ForEach(reports) { ToolRow(report: $0) } }
+                            }
+                            Spacer()
+                            if recompiler.toolProblems.contains(where: { $0.tool == .cmake || $0.tool == .ninja }) {
+                                Button("Download CMake and Ninja") { recompiler.downloadMacTools() }.disabled(recompiler.isBusy).accessibilityIdentifier("recompiler.downloadTools")
+                                    .help("\(MacBuildTools.bytes.formatted(.byteCount(style: .file))) from their GitHub pages, into the app's own folder")
+                            }
+                            Button("Check Again") { Task { await recompiler.refreshTools() } }.disabled(recompiler.isCheckingTools || recompiler.isBusy)
+                        }
                     }
-                    Spacer()
-                    if recompiler.toolProblems.contains(where: { $0.tool == .cmake || $0.tool == .ninja }) {
-                        Button("Download CMake and Ninja") { recompiler.downloadMacTools() }.disabled(recompiler.isBusy).accessibilityIdentifier("recompiler.downloadTools")
-                            .help("\(MacBuildTools.bytes.formatted(.byteCount(style: .file))) from their GitHub pages, into the app's own folder")
-                    }
-                    Button("Check Again") { Task { await recompiler.refreshTools() } }.disabled(recompiler.isCheckingTools || recompiler.isBusy)
+                    .padding(.top, 6)
+                } label: {
+                    Text(helperIsReady ? "Tools for a Mac program, not needed for a .pkg" : "Tools for a Mac program and for reading a game")
                 }
+                .accessibilityIdentifier("recompiler.macTools")
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// The app brings the helper that reads executables for its own ReXGlue version. For any other it is built with CMake and Ninja.
+    private var helperIsReady: Bool {
+        guard let sdk = recompiler.sdk else { return true }
+        return sdk.version == SDKCatalog.current.version && sdk.commit == SDKCatalog.current.commit
     }
 
     @ViewBuilder private func sdk(_ project: Project) -> some View {
@@ -184,7 +203,7 @@ struct RecompilerView: View {
                     more("More ways to build") { Button("Clean and Build") { recompiler.build(clean: true) } }.disabled(!ready)
                     if let program = recompiler.program { Button("Show in Finder") { model.showInFinder(program) } }
                 }
-                Text("A finished build is a Mac program. That it compiles does not mean that the game works.").font(.callout).foregroundStyle(.secondary)
+                Text("Step 3 is optional and makes a Mac program. That it compiles does not mean that the game works.").font(.callout).foregroundStyle(.secondary)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -308,18 +327,34 @@ private struct ToolRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            StatusBadge(text: "\(report.tool.title) \(report.version?.description ?? "")", tone: report.isReady ? .good : .error)
+            StatusBadge(text: "\(report.tool.title) \(report.version?.description ?? "")", tone: tone)
             if let location = report.location { Text(location.path).font(.callout).foregroundStyle(.secondary) }
             if let problem { Text(problem).font(.callout).textSelection(.enabled) }
+        }
+    }
+
+    /// Only the Mac program needs these tools, so a missing one is not a fault.
+    private var tone: StatusBadge.Tone {
+        switch report.state {
+        case .ready: .good
+        case .missing: .neutral
+        case .tooOld, .broken: .warning
+        }
+    }
+
+    private var installHint: String {
+        switch report.tool {
+        case .cmake, .ninja: "Use the download button, or Homebrew: \(report.tool.installCommand ?? "")"
+        default: report.tool.installHint
         }
     }
 
     private var problem: String? {
         switch report.state {
         case .ready: nil
-        case .missing: "Not found. \(report.tool.installHint)"
-        case .tooOld(let minimum): "ReXGlue needs version \(minimum) or newer. \(report.tool.installHint)"
-        case .broken(let reason): "\(reason) \(report.tool.installHint)"
+        case .missing: "Not installed. \(installHint)"
+        case .tooOld(let minimum): "ReXGlue needs version \(minimum) or newer. \(installHint)"
+        case .broken(let reason): "\(reason) \(installHint)"
         }
     }
 }

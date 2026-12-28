@@ -42,7 +42,9 @@ struct PS5StatusTests {
 
     @Test func refusesHardwareClaimWithoutPassedTest() throws {
         for tests in ["", #", "tests": []"#, #", "tests": [\#(test("2027-02-01", passed: true)), \#(test("2027-02-02", passed: false))]"#, #", "tests": [\#(test("2027-02-01", passed: true, console: " "))]"#] {
-            #expect(throws: AppError.self) { try apply(#""sound": {"status": "tested on hardware"\#(tests)}"#) }
+            for status in ["tested on hardware", "partly tested on hardware"] {
+                #expect(throws: AppError.self) { try apply(#""sound": {"status": "\#(status)"\#(tests)}"#) }
+            }
         }
     }
 
@@ -59,6 +61,7 @@ struct PS5StatusTests {
         let backend = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "recompstudio-ps5-runtime")
         guard FileManager.default.fileExists(atPath: backend.appending(path: PS5Overview.fileName).path) else { return }
         let overview = try PS5Overview.load(backend: backend)
+        #expect(overview.count(.missing) == 0)
         #expect(overview.areas.first { $0.id == "memory" }?.tests.isEmpty == false)
         #expect(overview.areas.first { $0.id == "graphics" }?.tests.isEmpty == false)
     }

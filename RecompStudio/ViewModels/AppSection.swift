@@ -7,6 +7,14 @@ enum AppSection: String, CaseIterable, Identifiable {
     /// The pages that do the same work one step at a time.
     static let stepByStep: [AppSection] = [.dashboard, .projects, .gameAnalyzer, .recompiler, .compatibility, .runtime, .ps5Builder]
 
+    /// The pages that are about one game, which is chosen at their top.
+    var showsGame: Bool {
+        switch self {
+        case .dashboard, .gameAnalyzer, .recompiler, .compatibility, .ps5Builder: true
+        case .makePackage, .queue, .projects, .runtime, .logs, .settings: false
+        }
+    }
+
     var title: String {
         switch self {
         case .makePackage: "Make .pkg"
@@ -46,7 +54,7 @@ enum AppSection: String, CaseIterable, Identifiable {
             SectionPlan(phase: "a later phase", summary: "Will start a built game on this Mac and keep its log.", items: [
                 "Starting and stopping the program that Recompiler built",
                 "Its output, speed and crashes",
-            ], note: "Until then, a game can only be started outside the app. What a PS5 runtime needs is on the PS5 Builder page.")
+            ], note: "This is only about Mac programs, which can be started outside the app until then. Games for the PS5 come from the Make .pkg page.")
         case .makePackage, .queue, .dashboard, .projects, .gameAnalyzer, .recompiler, .compatibility, .ps5Builder, .logs, .settings:
             nil
         }
