@@ -1,4 +1,4 @@
-app\native\tools.zip and app\python hold programs that others made. This is where their source code is.
+app\native\tools.zip, app\python and WebView2Loader.dll are programs that others made. This is where their source code is.
 
 XRecomp360, and all changes to the programs below (GPL-3.0-or-later)
   Its source code is on the page of XRecomp360 on GitHub, where its releases are.
@@ -16,5 +16,9 @@ LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in par
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
 llvm-mingw 20261215 (Apache-2.0 with LLVM exception): host/libc++.dll and host/libunwind.dll
   https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215
+WebView2 SDK 1.0.4443.33 (BSD-3-Clause, Microsoft): WebView2Loader.dll, unchanged. app\data\licences\WebView2.txt has its licence.
+  https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33
+Inno Setup 7.1.1 (Inno Setup License): made the installer, and unins000.exe is a part of it
+  https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1
 Python 3.13.11 (PSF-2.0) and Pillow 13.0.0 (MIT-CMU): app\python, unchanged but for the list of its folders
   https://www.python.org and https://github.com/python-pillow/Pillow

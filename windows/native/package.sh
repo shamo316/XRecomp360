@@ -34,22 +34,24 @@ names_nobody "$T"
 # Python, with Pillow and the app's own folder on its list. That list also keeps out other Pythons on the PC.
 (cd "$A/app/python" && unzip -q "$FROM/dl/python.zip" && unzip -q "$FROM/dl/pillow.whl" && printf 'python313.zip\r\n.\r\n..\\engine\r\n' > python313._pth)
 cp -R "$HERE/../app/engine" "$HERE/../app/web" "$A/app/"; cp "$HERE/build_ps5.py" "$A/app/native/"
-cp "$REPO/RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset/icon_32@2x.png" "$A/app/web/icon.png"
 for name in profiles known-problems.json licences; do cp -R "$REPO/RecompStudio/SDKData/$name" "$A/app/data/"; done
 printf '%s' "$VERSION" > "$A/app/VERSION"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 FEED=$FEED KEY=$KEY BUILD=$BUILD python3 -I -c 'import json, os; print(json.dumps({"feed": os.environ["FEED"], "key": os.environ["KEY"], "build": int(os.environ["BUILD"])}, indent=1))' > "$A/app/data/update.json"
-sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$WORK/window"; cp "$WORK/window/XRecomp360.exe" "$WORK/window/WebView2Loader.dll" "$A/"
+sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$WORK/window"; cp "$WORK/window/XRecomp360.exe" "$WORK/window/WebView2Loader.dll" "$A/"; cp "$WORK/window/icon.png" "$A/app/web/"
 cp "$FROM/webview2/LICENSE.txt" "$A/app/data/licences/WebView2.txt"
 for file in README.txt SOURCES.txt; do sed 's/$/\r/' "$HERE/$file" > "$A/$(basename "$file")"; done
 find "$A" \( -name .DS_Store -o -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
 names_nobody "$A"
+# The C++ library names the home folder in which the makers of llvm-mingw built it, that of their user runner. No other home folder may be there.
+HOMES=$(dirname "$HOME")/; ! strings -a "$A/XRecomp360.exe" | grep -F "$HOMES" | grep -vF "${HOMES}runner/" || { echo "XRecomp360.exe names a folder of this computer"; exit 1; }
 CHECK=$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd)/privacy/check.py; [ ! -f "$CHECK" ] || python3 "$CHECK" folder "$A" > "$WORK/found" || true
 # Python and WebView2Loader.dll are unchanged from their publishers, tools.zip was looked at above, XRecomp360.exe is a program, and update.json has to know the address.
-FOUND=$(sed '$d' "$WORK/found" 2>/dev/null | grep -v -e '^app/python/' -e '^app/native/tools.zip:' -e '^XRecomp360.exe: ' -e '^WebView2Loader.dll: ' -e '^app/data/update.json:' || true); [ -z "$FOUND" ] || { echo "$FOUND"; exit 1; }
+FOUND=$(sed '$d' "$WORK/found" 2>/dev/null | grep -v -e '^app/python/' -e '^app/native/tools.zip:' -e '^XRecomp360.exe:' -e '^WebView2Loader.dll: ' -e '^app/data/update.json:' -e '^app/web/icon.png: picture' || true); [ -z "$FOUND" ] || { echo "$FOUND"; exit 1; }
 FILE=XRecomp360-v$VERSION-Win; rm -f "$OUT/$FILE.exe"
 cp "$HERE/installer.iss" "$WORK/"; mkdir "$WORK/out"; sed -i.old 's/$/\r/' "$WORK/installer.iss"
 windows() { printf 'Z:%s' "$1" | tr / '\\'; }
-"$FROM/run.sh" 'C:\inno\ISCC.exe' /Q "/DVersion=$VERSION" "/DBuild=$BUILD" "/DFrom=$(windows "$A")" "/DWindow=$(windows "$WORK/window")" "/DOut=$(windows "$WORK/out")" "/DFile=$FILE" "$(windows "$WORK/installer.iss")" > "$WORK/inno.log" 2>&1 || { cat "$WORK/inno.log"; exit 1; }
+"$FROM/run.sh" 'C:\inno\ISCC.exe' /Q "/DVersion=$VERSION" "/DBuild=$BUILD" "/DFrom=$(windows "$A")" "/DWindow=$(windows "$WORK/window")" "/DOut=$(windows "$WORK/out")" "/DResult=$FILE" "$(windows "$WORK/installer.iss")" > "$WORK/inno.log" 2>&1 || { cat "$WORK/inno.log"; exit 1; }
 # Inno Setup packs what was looked at above. Its own part must not name this computer either, in letters of one byte or two.
 ! { grep -qaF "$(basename "$HOME")" "$WORK/out/$FILE.exe" || tr -d '\000' < "$WORK/out/$FILE.exe" | grep -qaF "$(basename "$HOME")"; } || { echo "The installer names this computer"; exit 1; }
-mv "$WORK/out/$FILE.exe" "$OUT/"; echo "Ready: $OUT/$FILE.exe, version $VERSION, build $BUILD"; ls -l "$OUT/$FILE.exe" | awk '{print $5 " bytes"}'; shasum -a 256 "$OUT/$FILE.exe" | cut -d' ' -f1
+mv "$WORK/out/$FILE.exe" "$OUT/"; cp "$A/app/data/update.json" "$OUT/$FILE.update.json"  # for release.sh, not for the release
+echo "Ready: $OUT/$FILE.exe, version $VERSION, build $BUILD"; ls -l "$OUT/$FILE.exe" | awk '{print $5 " bytes"}'; shasum -a 256 "$OUT/$FILE.exe" | cut -d' ' -f1

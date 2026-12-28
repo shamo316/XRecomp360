@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")"; VERSION=$1; mkdir -p "$2"; OUT=$(cd "$2" && pwd); REPO=$(cd .. && pwd); [ -n "$VERSION" ]
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; A=$WORK/XRecomp360; mkdir "$A"
-cp -R app "$A/app"; cp README.txt "$A/README.txt"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
+cp -R app "$A/app"; cp "$REPO/RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset/icon_32@2x.png" "$A/app/web/icon.png"; cp README.txt "$A/README.txt"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 # cmd.exe and Notepad want the line ends of Windows.
 for file in XRecomp360.cmd Uninstall.cmd; do sed 's/$/\r/' "$file" > "$A/$file"; done
 sed 's/$/\r/' app/launcher.ps1 > "$A/app/launcher.ps1"
