@@ -36,5 +36,5 @@ else
   A=$PROJECT/ps5/$APP_ID; mkdir -p "$A"  # the game's files in $A/game stay
   # Copied whole first, so that a full disk or a stop in the middle never leaves half of a program under its name.
   N=$A/.program-unfinished; rm -rf "$N"; cp -R "$T/out/$APP_ID/" "$N/"; [ -s "$N/eboot.bin" ] || { echo "The build made no program"; exit 1; }
-  rm -rf "$A/eboot.bin" "$A/sce_sys" "$A/sce_module"; mv "$N/sce_sys" "$N/sce_module" "$N/eboot.bin" "$A/"; rm -rf "$N"; echo "Ready: $A"
+  rm -rf "$A/eboot.bin" "$A/sce_sys" "$A/sce_module" "$A/names.bin"; mv "$N/names.bin" "$N/sce_sys" "$N/sce_module" "$N/eboot.bin" "$A/"; rm -rf "$N"; echo "Ready: $A"
 fi

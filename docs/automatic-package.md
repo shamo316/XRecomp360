@@ -92,7 +92,11 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 ## After a crash on the console
 
-The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more.
+The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more:
+
+- The registers, and the places on the stack with the names of the functions. The names lie next to the program in `names.bin`, which `rexglue/tools/place_names.py` makes with each build, so a log can be read without that build. A function of the game has its address as its name, such as `sub_82001000`. Not every place on the stack is a caller, because old values stay there. A value that is the start of a function is left out.
+- "Calls up to here": the real callers, when the program ended itself with `abort` or an exception was not caught, and what the exception said.
+- "Crashed in thread": which thread of the game it was, and the places in the game's code that called each other. After it comes what every other thread did, and before it the step of the graphics thread.
 
 A game can reach a function through a pointer only. The app finds most of these when it makes the package. ReXGlue notices a missed one when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
@@ -220,6 +224,8 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 - "Graphics steps": what the graphics thread was busy with or waited for, such as textures, pipelines, memory, or the lock of the memory.
 - "Speed": pictures a second now, and the most in this run. Some games move on by one step for each picture. Such a game plays in slow motion when it makes fewer pictures, and this line says how slow it would be.
 - "Game thread": the thread that finishes the pictures and up to five others that work the most. The line has the start address of the thread, the name that the game gave it, how much of the time it worked and what it waited for. After that come the places in the game's code where it was seen most often, each with the places that called it. The addresses are those of the recompiled code, so `sub_82001000` in the generated project starts at 82001000. "Computed" is the processor time, written at waits. When it is much lower than the share of "works", the thread wanted to go on and could not.
+- "Missing in … pictures", only when something was left out: draws whose shader was not ready, or that failed and at which step, parts of a picture that were not copied, and textures that could not be made or loaded, with the size, format and address of the last one.
+- "Visible", only for a game that asks: how many visibility tests a picture has and how many of them saw no pixel, how often the game asked where on the screen something is, and how many draws it left out of a part of the picture. A game leaves out objects for these answers, so objects that vanish can come from here.
 - "PS5 buttons", every 30 seconds when something new was seen: how many pictures the search looked at, which one was most like a button and was not taken, and which sizes and formats it did not look at.
 
 The second line of `game.log` is the version of the Mac app that made the program.

@@ -10,7 +10,7 @@
    u32 stack_base_ = 0;
 --- /dev/null
 +++ b/include/rex/kernel/thread_activity.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,156 @@
 +/**
 + * @file        rex/kernel/thread_activity.h
 + *
@@ -24,6 +24,7 @@
 +#include <array>
 +#include <atomic>
 +#include <mutex>
++#include <span>
 +#include <string>
 +#include <string_view>
 +#include <vector>
@@ -75,6 +76,16 @@
 +  std::vector<ThreadPlace> places; /**< The most frequent first. */
 +};
 +
++/** One thread at this moment. */
++struct ThreadNow {
++  u32 id = 0;
++  u32 start = 0;
++  std::array<char, 32> name{};
++  Doing doing = Doing::kWork;
++  std::array<u32, 12> calls{}; /**< As in ThreadPlace, up to the first 0. */
++  bool is_caller = false; /**< It is the thread that asks. */
++};
++
 +class REX_KERNEL_API ThreadActivity {
 + public:
 +  static constexpr std::string_view kGraphicsThread = "GPU Commands";
@@ -99,6 +110,16 @@
 +  /** Returns what was seen since the last call and starts anew. */
 +  std::vector<ThreadReport> Take();
 +
++  /**
++   * For a crash: takes no lock and no memory, so a signal handler can call it.
++   *
++   * @param index From 0 to kMostThreads - 1.
++   * @return False if no thread has this place.
++   */
++  bool GetNow(size_t index, ThreadNow& now) const;
++
++  static constexpr size_t kMostThreads = 128;
++
 +  /** Marks what the calling thread does until the end of the scope. */
 +  class REX_KERNEL_API Scope {
 +   public:
@@ -119,7 +140,6 @@
 +
 + private:
 +  friend class Scope;
-+  static constexpr size_t kMostThreads = 128;
 +  static constexpr size_t kMostPlaces = 24;
 +
 +  /** The marks have a line of the cache for each thread. Everything else is guarded by the mutex. */
@@ -138,6 +158,7 @@
 +  };
 +  static void Name(Slot& slot, std::string_view name);
 +  static void Note(Slot& slot, Doing doing);
++  static void ReadCalls(const Slot& slot, std::span<u32> calls);
 +
 +  std::mutex mutex_;
 +  std::array<Slot, kMostThreads> slots_;
@@ -156,7 +177,16 @@
        const auto wait_from = std::chrono::steady_clock::now();
        do {
          // The title can wait for a query before it sends anything else.
-@@ -1186,6 +1187,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool
+@@ -873,6 +874,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
+   if (packet & 1) {
+     bool any_pass = (bin_select_ & bin_mask_) != 0;
+     if (!any_pass || opcode == PM4_XE_SWAP) {
++      gpu::vulkan::picture_counts.draws_out_of_tile +=
++          opcode == PM4_DRAW_INDX || opcode == PM4_DRAW_INDX_2;
+       reader->AdvanceRead(count * sizeof(u32));
+       return true;
+     }
+@@ -1186,6 +1189,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool
    }
  
    REX_PROFILE_SCOPE("Wait for register or memory");
@@ -164,6 +194,14 @@
    const u32 blanks_before = title_blanks;
    std::optional<LatePictures::Clock::time_point> wait_from;
    const ScopeGuard after_wait([&] {
+@@ -1371,6 +1375,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
+ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* reader,
+                                                           [[maybe_unused]] u32 packet,
+                                                           [[maybe_unused]] u32 count) {
++  ++gpu::vulkan::picture_counts.extents_asked;
+   u32 initiator = reader->ReadAndSwap<u32>();
+   u32 address = reader->ReadAndSwap<u32>();
+   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
 --- a/src/gpu/xenos/host/picture_counts.h
 +++ b/src/gpu/xenos/host/picture_counts.h
 @@ -25,6 +25,46 @@ inline u32 MicrosecondsSince(std::chrono::steady_clock::time_point from) {
@@ -213,6 +251,48 @@
  /** What happened while the title finished no picture for long. Parts can overlap. */
  struct Pause {
    std::chrono::steady_clock::time_point end;
+@@ -64,6 +104,33 @@ struct PictureCounts {
+   std::atomic<u32> pages_copied = 0;
+   std::atomic<u32> copied_us = 0; /**< Time of the graphics thread for these copies. */
+   std::atomic<u32> textures_loaded = 0;
++  /** Reasons for something that is missing in a picture. */
++  std::atomic<u32> draws_not_ready = 0; /**< Left out, because their pipeline was still being made. */
++  std::atomic<u32> draws_late = 0; /**< Recorded before their pipeline was ready. */
++  std::atomic<u32> draws_failed = 0;
++  std::atomic<const char*> draw_failed_at = nullptr; /**< The step of the last one. */
++  std::atomic<u32> draws_out_of_tile = 0; /**< The title's commands leave them out of a part of the picture. */
++  std::atomic<u32> copies_failed = 0; /**< Finished parts of pictures that were not copied. */
++  std::atomic<u32> textures_failed = 0; /**< Not made or not loaded, so the draws see nothing. */
++  std::atomic<u32> visibility_tests = 0;
++  std::atomic<u32> nothing_visible = 0; /**< Tests that counted no pixel. A title can leave such an object out. */
++  std::atomic<u32> extents_asked = 0; /**< The title asked where on the screen something was drawn. */
++
++  /** The last texture that failed. */
++  struct FailedTexture {
++    u32 width = 0, height = 0, depth = 0, address = 0;
++    const char* format = nullptr;
++    const char* step = nullptr;
++  };
++  void TextureFailed(const FailedTexture& texture) {
++    ++textures_failed;
++    std::lock_guard lock(pauses_lock_);
++    failed_texture_ = texture;
++  }
++  FailedTexture GetFailedTexture() {
++    std::lock_guard lock(pauses_lock_);
++    return failed_texture_;
++  }
+ 
+   /** Call on a creation thread after each pipeline. */
+   void ShaderMade(u32 us) {
+@@ -137,6 +204,7 @@ struct PictureCounts {
+ 
+   std::mutex pauses_lock_;
+   std::vector<Pause> pauses_;
++  FailedTexture failed_texture_;
+   std::array<u64, 8> counts_before_{};
+   u64 last_used_us_ = 0;
+   std::chrono::steady_clock::time_point last_{};
 --- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
 +++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
 @@ -298,6 +298,14 @@ void ButtonIcons::Keep(u64 kind) {
@@ -415,7 +495,25 @@
  
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
-@@ -472,8 +472,12 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+@@ -320,6 +320,17 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
+   }
+ }
+ 
++namespace {
++
++/** For the log. Such a texture is missing in the picture. */
++void NoteFailedTexture(const auto& key, const char* step) {
++  vulkan::picture_counts.TextureFailed({key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
++                                        u32(key.base_page ? key.base_page : key.mip_page) << 12,
++                                        xenos::FormatInfo::Get(key.format)->name, step});
++}
++
++}  // namespace
++
+ TextureCache::~TextureCache() {
+   DestroyAllTextures(true);
+ 
+@@ -472,8 +483,12 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
    if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
        texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
        texture_key.GetDepthOrArraySize() == 1 &&
@@ -430,6 +528,42 @@
      const ButtonIcons::Ranges changed = button_icons_->Look(
          {static_cast<u32>(texture_key.base_page) << 12,
           static_cast<u32>(texture_key.mip_page) << 12, texture_key.GetWidth(),
+@@ -714,12 +729,16 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
+ 
+     if (batched_shared_memory_request_succeeded) {
+       for (size_t i = 0; i < pending_texture_load_count; ++i) {
+-        CommitPreparedTextureLoad(pending_texture_loads[i]);
++        if (!CommitPreparedTextureLoad(pending_texture_loads[i]) &&
++            pending_texture_loads[i].texture != nullptr) {
++          NoteFailedTexture(pending_texture_loads[i].texture->GetKey(), "not loaded");
++        }
+       }
+     } else {
+       for (size_t i = 0; i < pending_texture_load_count; ++i) {
+-        if (pending_texture_loads[i].texture != nullptr) {
+-          LoadTextureData(*pending_texture_loads[i].texture);
++        if (pending_texture_loads[i].texture != nullptr &&
++            !LoadTextureData(*pending_texture_loads[i].texture)) {
++          NoteFailedTexture(pending_texture_loads[i].texture->GetKey(), "not loaded");
+         }
+       }
+     }
+@@ -1006,6 +1025,7 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
+       size_adjusted = true;
+     }
+     if (!size_adjusted) {
++      NoteFailedTexture(key, "too large");
+       return nullptr;
+     }
+     get_host_extent(host_width, host_height, host_depth_or_array_size);
+@@ -1021,6 +1041,7 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
+     std::unique_ptr<Texture> new_texture = CreateTexture(key);
+     if (!new_texture) {
+       key.LogAction("Failed to create");
++      NoteFailedTexture(key, "not made");
+       return nullptr;
+     }
+     REX_ASSERT(new_texture->GetKey() == key);
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
 @@ -1842,6 +1842,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
@@ -440,7 +574,7 @@
    REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
-@@ -3125,6 +3126,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+@@ -3125,11 +3126,14 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
  bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                         IndexBuffer* index_buffer_info, bool major_mode_explicit) {
    ++gpu::vulkan::picture_counts.draws;
@@ -448,7 +582,25 @@
    HandOverCommands();
    SubmitEarly();
  
-@@ -3248,6 +3250,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   const xenos::RegisterFile& regs = *register_file_;
+   auto draw_fail = [&](const char* stage) {
++    ++gpu::vulkan::picture_counts.draws_failed;
++    gpu::vulkan::picture_counts.draw_failed_at = stage;
+     auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+     REXGPU_FAIL(
+         false,
+@@ -3146,7 +3150,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+ 
+   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
+   if (edram_mode == xenos::EDRAMMode::kCopy) {
+-    return IssueCopy();
++    const bool is_copied = IssueCopy();
++    gpu::vulkan::picture_counts.copies_failed += !is_copied;
++    return is_copied;
+   }
+ 
+   bool surface_pitch_is_zero = regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch == 0;
+@@ -3248,6 +3254,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
        return draw_fail("begin_submission");
      }
  
@@ -456,7 +608,7 @@
      if (!primitive_processor_->Process(
              primitive_processing_result,
              index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
-@@ -3288,6 +3291,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3288,6 +3295,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                            normalized_depth_control, interpolators_flat != 0)
                                      : SPIRVShaderTranslator::Modification(0);
  
@@ -464,7 +616,7 @@
      // Translate the shaders now to obtain the sampler bindings.
      vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
          vertex_shader->GetOrCreateTranslation(vertex_shader_modification.value));
-@@ -3299,6 +3303,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3299,6 +3307,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
        return draw_fail("shader_translation");
      }
  
@@ -472,7 +624,7 @@
      // Sampler bindings do not depend on the shader modification, so they repeat on iteration 2.
      u32 samplers_overflowed_count = 0;
      for (u32 j = 0; j < 2; ++j) {
-@@ -3377,6 +3382,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3377,6 +3386,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                             pixel_shader->GetTextureMasksByDimension());
    }
  
@@ -480,7 +632,7 @@
    const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
    if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
        pixel_shader_modification.pixel.rt0_dual_source != draw_state::RT0DualSource::kNone) {
-@@ -3389,6 +3395,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3389,6 +3399,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    }
    REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
  
@@ -488,7 +640,19 @@
    // The pipeline needs the render target cache render pass and translates the shaders.
    VkPipeline pipeline;
    void* pipeline_handle = nullptr;
-@@ -3454,6 +3461,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3408,9 +3419,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   if (pipeline_is_placeholder) {
+     if (GetVulkanSettings().async_wait_ms.Get() <= 0 || pipeline_layout_provider == nullptr) {
+       REX_PERF_INC("async_placeholder_draws_skipped");
++      ++gpu::vulkan::picture_counts.draws_not_ready;
+       frame_used_async_placeholder_pipeline_ = true;
+       return true;
+     }
++    ++gpu::vulkan::picture_counts.draws_late;
+     // The draw is recorded and gets its pipeline at the end of the submission.
+     if (std::ranges::find(late_pipelines_, pipeline_handle) == late_pipelines_.end()) {
+       late_pipelines_.push_back(pipeline_handle);
+@@ -3454,6 +3467,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      current_guest_graphics_pipeline_layout_ = pipeline_layout;
    }
  
@@ -496,7 +660,7 @@
    bool host_render_targets_used =
        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
    u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-@@ -3526,6 +3534,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3526,6 +3540,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      return draw_fail("update_bindings");
    }
  
@@ -504,7 +668,7 @@
    const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
    RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
    draw_request_ranges_.clear();
-@@ -3618,6 +3627,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3618,6 +3633,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
    }
  
@@ -512,7 +676,7 @@
    ReserveHostOcclusionQuery();
  
    // Barriers submit after all commands that may dispatch or copy, then the render pass resumes.
-@@ -4045,6 +4055,7 @@ void VulkanCommandProcessor::ForgetLateMemexports(u32 address, u32 length) {
+@@ -4045,6 +4061,7 @@ void VulkanCommandProcessor::ForgetLateMemexports(u32 address, u32 length) {
  // A title can write other results to the same memory several times in a frame, such as what each view
  // of the scene can see. It has to get those of the last draw and not those of an earlier one.
  void VulkanCommandProcessor::DeliverReadbacks() {
@@ -520,7 +684,7 @@
    PollOcclusionResults(false);
    DeliverLateMemexports();
    if (GetXenosSettings().readback_memexport_late.Get()) {
-@@ -4122,6 +4133,7 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
+@@ -4122,6 +4139,7 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
  
  bool VulkanCommandProcessor::IssueCopy() {
    REX_PROFILE_SCOPE("Resolve");
@@ -528,7 +692,16 @@
    shared_memory_->ApplyCommandProcessorWrites();
  
    if (!BeginSubmission(true)) {
-@@ -4920,6 +4932,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4847,6 +4865,8 @@ void VulkanCommandProcessor::DeliverOcclusionResults(u64 submission) {
+     }
+     occlusion_samples_ += samples;
+     if (pending.what == PendingOcclusion::kEnd) {
++      ++gpu::vulkan::picture_counts.visibility_tests;
++      gpu::vulkan::picture_counts.nothing_visible += occlusion_samples_ == 0;
+       if (auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
+               physical_memory_, pending.sample_count_address, sizeof(xenos::DepthSampleCounts))) {
+         WriteSampleCounts(*sample_counts, static_cast<u32>(std::min<u64>(occlusion_samples_,
+@@ -4920,6 +4940,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
          const auto wait_from = std::chrono::steady_clock::now();
@@ -536,7 +709,7 @@
          VkResult wait_result = dfn.vkWaitForFences(
              device, chunk_size, submissions_in_flight_fences_.data() + fences_awaited, VK_TRUE,
              UINT64_MAX);
-@@ -5293,6 +5306,7 @@ void VulkanCommandProcessor::HandOverCommands() {
+@@ -5293,6 +5314,7 @@ void VulkanCommandProcessor::HandOverCommands() {
  
  bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    REX_PROFILE_SCOPE("Submission");
@@ -544,7 +717,7 @@
    const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
-@@ -5414,6 +5428,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5414,6 +5436,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      if (is_recorder_used_) {
        // It holds the last commands of the submission too, as they come after the others.
        command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer);
@@ -856,7 +1029,7 @@
        },
 --- /dev/null
 +++ b/src/kernel/thread_activity.cpp
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,214 @@
 +#include <rex/kernel/thread_activity.h>
 +
 +#include <algorithm>
@@ -957,16 +1130,10 @@
 +  }
 +}
 +
-+void ThreadActivity::Note(Slot& slot, Doing doing) {
-+  if (!slot.start || !slot.context) {
-+    return;  // a thread of the runtime
-+  }
-+  // The place of a working thread changes all the time, so two calls are enough to know it. A wait is
-+  // mostly behind some functions of the console's library, which every wait of the title uses.
-+  std::array<u32, 4> calls{static_cast<u32>(Peek(slot.context->lr))};
-+  const size_t depth = doing == Doing::kWork ? 2 : calls.size();
++void ThreadActivity::ReadCalls(const Slot& slot, std::span<u32> calls) {
++  calls[0] = static_cast<u32>(Peek(slot.context->lr));
 +  u32 frame = Peek(slot.context->r1.u32);
-+  for (size_t i = 1; i < depth; ++i) {
++  for (size_t i = 1; i < calls.size(); ++i) {
 +    const auto load = [&](u32 address) {
 +      return __builtin_bswap32(Peek(*reinterpret_cast<const u32*>(slot.stack + (address - slot.stack_low))));
 +    };
@@ -984,6 +1151,32 @@
 +    calls[i] = address;
 +    frame = caller;
 +  }
++}
++
++bool ThreadActivity::GetNow(size_t index, ThreadNow& now) const {
++  const Slot& slot = slots_[index];
++  if (!Peek(slot.used) || !Peek(slot.context)) {
++    return false;
++  }
++  now = {.id = slot.id,
++         .start = slot.start,
++         .name = slot.name,
++         .doing = slot.doing.load(std::memory_order_relaxed),
++         .is_caller = t_slot == &slot};
++  if (slot.start) {
++    ReadCalls(slot, now.calls);
++  }
++  return true;
++}
++
++void ThreadActivity::Note(Slot& slot, Doing doing) {
++  if (!slot.start || !slot.context) {
++    return;  // a thread of the runtime
++  }
++  // The place of a working thread changes all the time, so two calls are enough to know it. A wait is
++  // mostly behind some functions of the console's library, which every wait of the title uses.
++  std::array<u32, 4> calls{};
++  ReadCalls(slot, std::span(calls).first(doing == Doing::kWork ? 2 : calls.size()));
 +  ThreadPlace* least = &slot.places[0];
 +  for (ThreadPlace& place : slot.places) {
 +    if (place.seen && place.doing == doing && place.calls == calls) {
@@ -1160,7 +1353,7 @@
    rex::test::FakeTitleContext title(memory);
 --- /dev/null
 +++ b/tests/unit/kernel/thread_activity_test.cpp
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,139 @@
 +#include "rex_test.h"
 +
 +#include <algorithm>
@@ -1168,6 +1361,7 @@
 +#include <atomic>
 +#include <cstring>
 +#include <memory>
++#include <string_view>
 +#include <thread>
 +#include <vector>
 +
@@ -1240,8 +1434,19 @@
 +  CHECK(report->places[0].calls == std::array<u32, 4>{0x82001000, 0x82002000, 0, 0});
 +  CHECK(report->places[1].calls == std::array<u32, 4>{0x82001000, 0x82002000, 0x82003000, 0});
 +
++  rex::kernel::ThreadNow now;
++  REQUIRE(activity->GetNow(0, now));
++  CHECK(now.id == 7);
++  CHECK(now.is_caller);
++  CHECK(now.doing == Doing::kWork);
++  CHECK(std::string_view(now.name.data()) == "Loader");
++  CHECK(now.calls[2] == 0x82003000);
++  CHECK(now.calls[3] == 0);
++  CHECK_FALSE(activity->GetNow(1, now));
++
 +  CHECK(activity->Take().empty());
 +  activity->Leave();
++  CHECK_FALSE(activity->GetNow(0, now));
 +  activity->Look();
 +  CHECK(activity->Take().empty());
 +}

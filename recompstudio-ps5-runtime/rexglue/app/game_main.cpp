@@ -107,6 +107,7 @@ void SayPictures(WhatRuns& what_runs) {
   for (size_t i = 0; i < screen_report.stayed.size(); ++i) stayed[i] = screen_report.stayed[i].exchange(0);
   Say("Screen: %u refreshes set the pace, pictures shown for 1: %u, 2: %u, 3: %u, 4: %u, more: %u", screen_report.blanks.exchange(0), stayed[0], stayed[1], stayed[2],
       stayed[3], stayed[4]);
+  for (const std::string& line : {WhatRuns::MissingLine(all), WhatRuns::VisibleLine(all)}) if (!line.empty()) Say("%s", line.c_str());
   for (const std::string& line : what_runs.Lines(all)) Say("%s", line.c_str());
 }
 
@@ -253,6 +254,7 @@ int main(int argc, char** argv) {
   Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.0");
   Say("Program made with version " APP_VERSION " of the Mac app");
   WatchForCrashes();
+  say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayMemory();
   static const char* const argument = argc > 0 && argv ? argv[0] : nullptr;

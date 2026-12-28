@@ -5,16 +5,19 @@
 #include <chrono>
 #include <csignal>
 #include <cmath>
+#include <cxxabi.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <strings.h>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include <fcntl.h>
@@ -34,6 +37,7 @@
 #include <rex/string/text.h>
 #include <rex/xam/content_manager.h>
 
+#include "place_names.h"
 #include "save_copies.h"
 #include "saved_data_place.h"
 
@@ -49,8 +53,10 @@
 
 #ifdef __PROSPERO__
 #include "base/signal_registers_ps5.h"
+#include <unwind.h>
 // The program is an installed app. It sees its own folder as /app0, and the system keeps /download0 for it.
 #define DATA_FOLDER "/download0"
+#define NAMES_FILE "/app0/names.bin"
 #define COPIES_FOLDER "/data/xrecomp360/saves"  // stays when the app is deleted, see save_copies.h
 extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, size_t size, int wait);
 extern "C" int sceSystemServiceHideSplashScreen();
@@ -114,6 +120,7 @@ void Notify([[maybe_unused]] const char* text) {
 // ---- If something goes wrong
 
 [[maybe_unused]] char last_words[200];  // the message with which ReXGlue gave up, if it did
+[[maybe_unused]] void (*say_threads)(void (*write)(const char* text, int length)) = nullptr;  // what the threads do at a crash, from what_runs.h
 
 /// On the console _exit was refused with signal 12, so this ends the program in the hardest way first.
 [[noreturn]] void EndNow() {
@@ -147,6 +154,31 @@ void WriteLine(const char* text, int length) {
   if (log_file) [[maybe_unused]] ssize_t written = write(fileno(log_file), text, static_cast<size_t>(length));
 }
 
+/// One place in the program: its distance from the start, and its name from the file that ../tools/place_names.py makes.
+void WritePlace(const char* title, uintptr_t place, PlaceNames& names) {
+  char text[260];
+  uint64_t into = 0;
+  const char* name = names.Find(place, into);
+  WriteLine(text, std::min<int>(sizeof text - 1, name ? std::snprintf(text, sizeof text, "  %s +%lx %s+%lx\n", title, (unsigned long)place, name, (unsigned long)into)
+                                                      : std::snprintf(text, sizeof text, "  %s +%lx\n", title, (unsigned long)place)));
+}
+
+/// The functions that called each other up to here, the innermost first. Unlike the words on the stack these are only the real ones.
+/// Not for a signal: the way out of its handler is not known.
+void WriteCalls() {
+  struct Walk {
+    PlaceNames names{NAMES_FILE};
+    int left = 60;
+  } walk;
+  WriteLine("Calls up to here:\n", 18);
+  _Unwind_Backtrace([](_Unwind_Context* context, void* data) {
+    auto& walk = *static_cast<Walk*>(data);
+    WritePlace("call", _Unwind_GetIP(context) - reinterpret_cast<uintptr_t>(__image_start), walk.names);
+    return --walk.left ? _URC_NO_REASON : _URC_END_OF_STACK;
+  }, &walk);
+  if (log_file) fsync(fileno(log_file));
+}
+
 /// Prints places in the program as distances from its start, which can be looked up in the copy with symbols. The first ones are also shown
 /// on the screen, so that a photo is enough to start with: the log of an installed app can be hard to get.
 void OnCrash(int number, siginfo_t* info, void* context) {
@@ -162,20 +194,32 @@ void OnCrash(int number, siginfo_t* info, void* context) {
   std::snprintf(text, sizeof text, "crash %d at +%lx, address %p", number, (unsigned long)(r.mc_rip - start), info->si_addr);
   Notify(text);
   if (last_words[0]) Notify(last_words);
+  // An address from 400000000 on is one of the game's memory, whose own addresses begin there with 0.
+  WriteLine(text, std::snprintf(text, sizeof text, "Registers: rax %lx rcx %lx rdx %lx rbx %lx rsp %lx rbp %lx rsi %lx rdi %lx\n", (unsigned long)r.mc_rax, (unsigned long)r.mc_rcx,
+                                (unsigned long)r.mc_rdx, (unsigned long)r.mc_rbx, (unsigned long)r.mc_rsp, (unsigned long)r.mc_rbp, (unsigned long)r.mc_rsi, (unsigned long)r.mc_rdi));
+  WriteLine(text, std::snprintf(text, sizeof text, "Registers: r8 %lx r9 %lx r10 %lx r11 %lx r12 %lx r13 %lx r14 %lx r15 %lx\n", (unsigned long)r.mc_r8, (unsigned long)r.mc_r9,
+                                (unsigned long)r.mc_r10, (unsigned long)r.mc_r11, (unsigned long)r.mc_r12, (unsigned long)r.mc_r13, (unsigned long)r.mc_r14, (unsigned long)r.mc_r15));
+  PlaceNames names(NAMES_FILE);
   WriteLine("RESULT stopped by a crash, the places follow\n", 45);
+  if (static_cast<uintptr_t>(r.mc_rip) >= start && static_cast<uintptr_t>(r.mc_rip) < end) WritePlace("at", static_cast<uintptr_t>(r.mc_rip) - start, names);
   // Everything on the stack that looks like a place in the program. The stacks of threads_ps5.c end at a multiple of 2 MB, with nothing behind.
   const auto* stack = reinterpret_cast<const uintptr_t*>(r.mc_rsp & ~7L);
   const auto* stack_end = reinterpret_cast<const uintptr_t*>((static_cast<uintptr_t>(r.mc_rsp) | 0x1FFFFF) + 1);
   char places[160] = "stack";
   size_t used = std::strlen(places);
-  for (int i = 0, shown = 0; i < 1500 && shown < 40 && stack + i < stack_end; ++i) {
+  for (int i = 0, shown = 0; i < 4000 && shown < 60 && stack + i < stack_end; ++i) {
     if (stack[i] <= start || stack[i] >= end) continue;
     const auto place = static_cast<unsigned long>(stack[i] - start);
-    WriteLine(text, std::snprintf(text, sizeof text, "  stack +%lx\n", place));
+    uint64_t into = 1;
+    if (names.Find(place, into) && into == 0) continue;  // the start of a function is a pointer to it, and no call came from there
+    WritePlace("stack", place, names);
     if (++shown <= 12) used += static_cast<size_t>(std::snprintf(places + used, sizeof places - used, " %lx", place));
   }
   if (log_file) fsync(fileno(log_file));
   Notify(places);
+  // Last, because these read more. If that fails, everything above is there.
+  if (say_threads) say_threads(WriteLine);
+  if (log_file) fsync(fileno(log_file));
   EndNow();
 }
 #endif
@@ -189,10 +233,36 @@ void WatchForCrashes() {
   for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) sigaction(number, &action, nullptr);
 #endif
   std::set_terminate([] {
-    Say("CRASH an exception was not caught");
+    const char* kind = "";
+    if (const std::type_info* type = abi::__cxa_current_exception_type()) kind = type->name();
+    try {
+      if (std::current_exception()) std::rethrow_exception(std::current_exception());
+      Say("CRASH the program ended itself without an exception");
+    } catch (const std::exception& error) {
+      Say("CRASH an exception was not caught: %.300s (%.100s)", error.what(), kind);
+    } catch (...) {
+      Say("CRASH an exception was not caught, of the kind %.100s", kind);
+    }
+#ifdef __PROSPERO__
+    WriteCalls();
+#endif
     __builtin_trap();
   });
 }
+
+}  // namespace
+
+#ifdef __PROSPERO__
+/// ../build.sh links every call of abort to this one. The signal that follows comes from inside the system, where its handler cannot see the callers.
+extern "C" [[noreturn]] void __real_abort();
+extern "C" [[noreturn]] void __wrap_abort() {
+  static std::atomic<bool> is_described = false;
+  if (!is_described.exchange(true)) WriteCalls();
+  __real_abort();
+}
+#endif
+
+namespace {
 
 rex::IModule* Get(rex::CreateInterfaceFn create) {
   return static_cast<rex::IModule*>(create(rex::IModule::kInterface.name, rex::IModule::kInterface.version));

@@ -42,6 +42,59 @@ class WhatRuns {
     return lines;
   }
 
+  /// What is missing in the pictures since the last call, and why. Empty when nothing is.
+  static std::string MissingLine(unsigned pictures) {
+    auto& counts = rex::gpu::vulkan::picture_counts;
+    std::string text;
+    const auto add = [&](std::atomic<unsigned>& count, const char* what) {
+      const unsigned n = count.exchange(0);
+      if (n) text += Text("%s%u %s", text.empty() ? "" : ", ", n, what);
+      return n != 0;
+    };
+    add(counts.draws_not_ready, "draws without their shader");
+    add(counts.draws_late, "draws that got their shader late");
+    if (add(counts.draws_failed, "draws that failed")) text += Text(" (the last at %s)", counts.draw_failed_at.load());
+    add(counts.copies_failed, "parts of pictures not copied");
+    if (add(counts.textures_failed, "textures that failed")) {
+      const auto t = counts.GetFailedTexture();
+      text += Text(" (the last %s: %ux%ux%u %s at %08X)", t.step, t.width, t.height, t.depth, t.format, t.address);
+    }
+    return text.empty() ? text : Text("Missing in %u pictures: ", pictures) + text;
+  }
+
+  /// What the game leaves out itself, because of what it was told. Empty when it asks for nothing.
+  static std::string VisibleLine(unsigned pictures) {
+    auto& counts = rex::gpu::vulkan::picture_counts;
+    const unsigned tests = counts.visibility_tests.exchange(0), nothing = counts.nothing_visible.exchange(0);
+    const unsigned extents = counts.extents_asked.exchange(0), out = counts.draws_out_of_tile.exchange(0);
+    if (!tests && !extents && !out) return {};
+    const double all = std::max(pictures, 1u);
+    return Text("Visible: per picture %.1f tests, %.1f of them saw nothing. The game asked %.1f times where something is, and left %.0f draws out of parts of the picture", tests / all, nothing / all, extents / all, out / all);
+  }
+
+  /// For a crash: the graphics thread's step, and the place of each thread. It takes no lock and no memory.
+  static void SayNow(void (*write)(const char* text, int length)) {
+    char text[400];
+    const auto end = [&](int size) { write(text, std::min<int>(size, sizeof text - 1)); };
+    const size_t step = size_t(rex::gpu::vulkan::graphics_step.load(std::memory_order_relaxed));
+    end(std::snprintf(text, sizeof text, "The graphics thread was at: %s\n", step < kSteps ? kStepNames[step] : "?"));
+    // The thread that crashed first, because reading the others can fail.
+    for (const bool caller : {true, false}) {
+      for (size_t i = 0; i < rex::kernel::ThreadActivity::kMostThreads; ++i) {
+        rex::kernel::ThreadNow now;
+        if (!rex::kernel::thread_activity.GetNow(i, now) || now.is_caller != caller) continue;
+        if (!caller && !now.start) continue;  // a thread of ReXGlue, which only marks what the log counts
+        for (char& c : now.name) if (c && (c < ' ' || c > '~')) c = '?';
+        now.name.back() = 0;
+        const size_t doing = size_t(now.doing);
+        int size = std::snprintf(text, sizeof text, "%s %u from %08X %s: %s", caller ? "Crashed in thread" : "  thread", now.id, now.start, now.name.data(), doing < kDoings ? kDoingNames[doing] : "?");
+        for (size_t n = 0; n < now.calls.size() && now.calls[n] && size < 380; ++n) size += std::snprintf(text + size, sizeof text - size_t(size), "%s%08X", n ? "<" : " in ", now.calls[n]);
+        if (size < 399) size += std::snprintf(text + size, sizeof text - size_t(size), "\n");
+        end(size);
+      }
+    }
+  }
+
   /// Empty when nothing new was seen since the last call.
   std::string ButtonLine() {
     rex::gpu::ButtonSearch s;

@@ -35,7 +35,7 @@ extension Recompiler {
             found.items += copies
             // The program of an app id that the project no longer uses. The build replaces exactly these files too.
             for app in apps where app.lastPathComponent != output.appID && runs.contains(where: { $0.kind == .ps5Build && $0.outcome == .succeeded && $0.command.contains(" \(app.lastPathComponent) ") }) {
-                found.items += try contents(app).filter { ["eboot.bin", "sce_sys", "sce_module", "settings.txt"].contains($0.lastPathComponent) }
+                found.items += try contents(app).filter { ["eboot.bin", "sce_sys", "sce_module", "names.bin", "settings.txt"].contains($0.lastPathComponent) }
             }
         }
         if let source = project.gameSource {

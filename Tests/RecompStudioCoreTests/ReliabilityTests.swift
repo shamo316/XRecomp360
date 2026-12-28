@@ -141,7 +141,7 @@ import Testing
         let linux = try sandbox.file("tools/vm.sh", """
             #!/bin/sh
             case "$*" in *rexglue/build.sh*) ;; *) exit 0 ;; esac
-            O=$(echo "$(dirname "$0")"/shared/ps5-game-*)/out/PPSA90001; mkdir -p "$O/sce_sys" "$O/sce_module"; echo x > "$O/sce_sys/param.json"; echo x > "$O/sce_module/libc.prx"
+            O=$(echo "$(dirname "$0")"/shared/ps5-game-*)/out/PPSA90001; mkdir -p "$O/sce_sys" "$O/sce_module"; echo x > "$O/sce_sys/param.json"; echo x > "$O/sce_module/libc.prx"; echo x > "$O/names.bin"
             printf "$PROGRAM" > "$O/eboot.bin"
             """)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: linux.path)
@@ -155,7 +155,7 @@ import Testing
         #expect(try String(contentsOf: app.appending(path: "eboot.bin"), encoding: .utf8) == "old", "The program from before stays whole")
         #expect(try await build("new").succeeded)
         #expect(try String(contentsOf: app.appending(path: "eboot.bin"), encoding: .utf8) == "new")
-        #expect(try files() == ["eboot.bin", "game", "game/default.xex", "sce_module", "sce_module/libc.prx", "sce_sys", "sce_sys/param.json"])
+        #expect(try files() == ["eboot.bin", "game", "game/default.xex", "names.bin", "sce_module", "sce_module/libc.prx", "sce_sys", "sce_sys/param.json"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("tools/shared").path).isEmpty)
     }
 
