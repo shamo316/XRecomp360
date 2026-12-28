@@ -10,7 +10,8 @@
   },
   "tested_with_sdk": [
     "0.12.0",
-    "0.16.0"
+    "0.16.0",
+    "0.16.1"
   ],
   "functions": [
     {
@@ -78,7 +79,8 @@
       "reason": "Without it the game runs too fast",
       "tested_with_sdk": [
         "0.15.0",
-        "0.16.0"
+        "0.16.0",
+        "0.16.1"
       ],
       "source": "recompforge"
     }

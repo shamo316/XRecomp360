@@ -183,7 +183,11 @@ import Testing
         let folder = AppData.folder.appending(path: "profiles")
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".json") }
         #expect(!files.isEmpty)
-        for file in files { _ = try GameProfile.parse(Data(contentsOf: folder.appending(path: file))) }
+        for file in files {
+            let profile = try GameProfile.parse(Data(contentsOf: folder.appending(path: file)))
+            // The app leaves out the fixes of a game that do not name its ReXGlue. After a change of the version, check them and add it.
+            #expect(([profile.testedWithSDK] + (profile.hooks ?? []).map(\.testedWithSDK)).allSatisfy { $0.contains(SDKCatalog.current.version) }, "\(file)")
+        }
     }
 
     @Test func hintsBecomeAFunctionsTable() {

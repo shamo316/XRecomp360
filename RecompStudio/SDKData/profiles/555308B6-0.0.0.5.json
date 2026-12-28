@@ -9,7 +9,8 @@
   },
   "tested_with_sdk": [
     "0.15.0",
-    "0.16.0"
+    "0.16.0",
+    "0.16.1"
   ],
   "functions": [],
   "hooks": [
@@ -22,7 +23,8 @@
       "reason": "The game shows the buttons of an Xbox controller",
       "tested_with_sdk": [
         "0.15.0",
-        "0.16.0"
+        "0.16.0",
+        "0.16.1"
       ],
       "source": "zacksly"
     }

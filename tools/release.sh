@@ -8,7 +8,7 @@
 set -e
 export TZ=UTC LC_ALL=C
 ROOT=$(cd "$(dirname "$0")/.." && pwd); COMMIT=$(git -C "$ROOT" rev-parse --verify "${1:-HEAD}^{commit}")
-SDK=$(cd "${REXGLUE_SDK:-$ROOT/ThirdParty/rexglue-prebuilt-0.16.1}" && pwd)
+SDK=$(cd "${REXGLUE_SDK:-$ROOT/ThirdParty/rexglue-prebuilt-0.16.1}" && pwd -P)
 WORK=/private/tmp/xrecomp360-release; rm -rf "$WORK"; mkdir -m 700 "$WORK"; trap 'hdiutil detach -quiet "$WORK/disk" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/src/ThirdParty"; git -C "$ROOT" archive "$COMMIT" | tar -x -C "$WORK/src"
 # A copy and not a link, because the compiler would write the real path into the helper. APFS shares the data.

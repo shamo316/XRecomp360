@@ -99,7 +99,7 @@ import Testing
     }
 
     /// From a game of your own to a `.pkg` with nothing but the app and the tools of `realSetup`: no Homebrew, Xcode or folder of this repository.
-    /// FRESH_GAME is the game, FRESH_OUT a new folder, and FRESH_APP the app, whose helper and runtime are used.
+    /// FRESH_GAME is the game, FRESH_OUT a new folder or one that an older version used, and FRESH_APP the app, whose helper and runtime are used.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRESH_GAME"] != nil)) func gameToPackageOnAFreshMac() async throws {
         let environment = ProcessInfo.processInfo.environment
         let folder = URL(filePath: try #require(environment["FRESH_OUT"]), directoryHint: .isDirectory), app = URL(filePath: try #require(environment["FRESH_APP"]), directoryHint: .isDirectory)
@@ -110,6 +110,7 @@ import Testing
         let reader = ExecutableReader(cache: folder.appending(path: "Helpers"), ready: app.appending(path: "Contents/Helpers/xexinfo-0.16.1"), logger: logger, tools: tools)
         let analyzer = GameAnalyzer(store: store, reader: reader, logger: logger)
         let installer = PS5Installer(root: URL(filePath: try #require(environment["PS5_SETUP_ROOT"]), directoryHint: .isDirectory), backend: app.appending(path: "Contents/Resources/PS5Runtime"), logger: logger)
+        print("FRESH kit before: \(installer.kit != nil), started: \(installer.hasStarted)")
         let kit = try #require(installer.kit)
         let sdk = try await SDKManager(libraryURL: library, sdkFolder: folder.appending(path: "SDKs"), packages: app.appending(path: "Contents/Resources"), logger: logger, tools: tools, registry: folder.appending(path: "none")).installPackage { _ in }
         var draft = ProjectDraft(folder: folder.appending(path: "project"))
@@ -117,7 +118,14 @@ import Testing
         draft.rexName = environment["FRESH_NAME"] ?? "fresh"
         draft.gameSource = try GameSourceDetector.detect(URL(filePath: try #require(environment["FRESH_GAME"])))
         draft.entrypointPath = "default.xex"
-        let project = try await store.create(draft)
+        // A folder that an older version of the app used holds its project, which goes on.
+        let project: Project
+        if let known = try await store.list().first {
+            project = try await store.load(known.id)
+            print("FRESH goes on with the project made with ReXGlue \(project.sdkVersion ?? "none")")
+        } else {
+            project = try await store.create(draft)
+        }
         let package = try await AutomaticPackager(store: store, recompiler: recompiler, analyzer: analyzer).run(project.id, sdk: sdk, kit: kit) { event in
             switch event {
             case .step(let step): print("FRESH \(Date.now.formatted(date: .omitted, time: .standard)) \(step.title)")

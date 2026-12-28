@@ -9,7 +9,8 @@
   },
   "tested_with_sdk": [
     "0.15.0",
-    "0.16.0"
+    "0.16.0",
+    "0.16.1"
   ],
   "functions": [
     {
@@ -34,7 +35,8 @@
       "reason": "Without it, light and shadows are missing where the game draws its picture in strips. Pictures are shown equally long on the PS5",
       "tested_with_sdk": [
         "0.15.0",
-        "0.16.0"
+        "0.16.0",
+        "0.16.1"
       ],
       "source": "xrecomp360"
     },
@@ -48,7 +50,8 @@
       "reason": "The game shows the buttons of an Xbox controller",
       "tested_with_sdk": [
         "0.15.0",
-        "0.16.0"
+        "0.16.0",
+        "0.16.1"
       ],
       "source": "zacksly"
     }
