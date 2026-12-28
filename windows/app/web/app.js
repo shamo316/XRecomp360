@@ -31,6 +31,27 @@ function tell(error) {
   if (!box.open) box.showModal();
 }
 
+/** Asks in the app's own look. Escape and Cancel mean no. */
+function ask(title, text, yes) {
+  const box = $("ask");
+  if (box.open) return Promise.resolve(false);
+  box.querySelector("h3").textContent = title;
+  box.querySelector("p").textContent = text;
+  box.querySelector("button.main").textContent = yes;
+  box.showModal();
+  return new Promise(done => {
+    box.querySelector("form").onsubmit = event => done(event.submitter?.value === "yes");
+    box.onclose = () => box.open || done(false);  // Escape. The event comes late, so it can be the one of an earlier question.
+  });
+}
+
+/** XRecomp360.exe calls this when someone closes the window while the app works. The answer true means that the page asks. */
+window.askToClose = () => {
+  if (!window.chrome?.webview || $("ask").open) return false;
+  ask("Close XRecomp360?", "It is still working. You can go on later with Continue.", "Close").then(yes => window.chrome.webview.postMessage(yes ? "close" : "stay"));
+  return true;
+};
+
 async function act(name, body = {}, button) {
   if (button) button.disabled = true;
   try { return await call(name, body); } catch (error) { tell(error); return null; } finally { if (button) button.disabled = false; }
@@ -95,7 +116,7 @@ function newGame(game) {
 }
 
 function removeButton(game) {
-  return el("button", { textContent: "Remove", "data-id": "remove" + game.id, onclick: event => { if (confirm(`Remove “${game.name}” from XRecomp360? Your disc image and a finished .pkg stay.`)) act("remove", { id: game.id }, event.target); } });
+  return el("button", { textContent: "Remove", "data-id": "remove" + game.id, onclick: async event => { const button = event.target; if (await ask(`Remove “${game.name}”?`, "It leaves the list of XRecomp360. Your disc image and a finished .pkg stay.", "Remove")) act("remove", { id: game.id }, button); } });
 }
 
 function queued(game) {

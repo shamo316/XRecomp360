@@ -27,13 +27,14 @@ namespace {
 
 constexpr wchar_t kName[] = L"XRecomp360";
 constexpr wchar_t kClass[] = L"XRecomp360.Window";
-constexpr UINT kReady = WM_APP + 1, kBusy = WM_APP + 2, kInstall = WM_APP + 3, kEnded = WM_APP + 4;
+constexpr UINT kReady = WM_APP + 1, kBusy = WM_APP + 2, kInstall = WM_APP + 3, kEnded = WM_APP + 4, kClose = WM_APP + 5;
+constexpr UINT_PTR kNoAnswer = 1;
 
 HWND window;
 HANDLE program, program_input, mutex;
 std::wstring folder, home, address, installer;
 ICoreWebView2Controller* controller;
-bool busy, in_browser, ending;
+bool busy, in_browser, ending, asking;
 
 std::wstring Wide(const std::string& text) {
   std::wstring result(MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0), L'\0');
@@ -88,6 +89,27 @@ void Fit() {
   if (controller) controller->put_Bounds(area);
 }
 
+void AskPlainly() {
+  asking = false;
+  KillTimer(window, kNoAnswer);
+  if (MessageBoxW(window, L"XRecomp360 is still working. Close it anyway?\n\nYou can go on later with Continue.", kName, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) DestroyWindow(window);
+}
+
+/// The page asks in its own look. When it does not say that it does, or when someone closes the window again meanwhile, Windows asks, so the window can always be closed.
+void AskToClose() {
+  ICoreWebView2* page = nullptr;
+  if (asking || in_browser || !controller || FAILED(controller->get_CoreWebView2(&page)) || !page) return AskPlainly();
+  asking = true;
+  SetTimer(window, kNoAnswer, 2000, nullptr);
+  const HRESULT sent = page->ExecuteScript(L"window.askToClose ? window.askToClose() : false", new Callback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>([](HRESULT code, LPCWSTR answer) {
+    if (!asking || ending) return;
+    if (SUCCEEDED(code) && answer && std::wstring(answer) == L"true") KillTimer(window, kNoAnswer);
+    else AskPlainly();
+  }));
+  page->Release();
+  if (FAILED(sent)) AskPlainly();
+}
+
 /// Windows 11 always has WebView2, but it can be damaged or removed. Then the page opens in the browser, and this window only ends the app.
 void ShowInBrowser() {
   if (in_browser) return;
@@ -120,6 +142,14 @@ void SetUpPage(ICoreWebView2* page) {
     if (FAILED(what->get_Uri(&link)) || !link) return;
     if (!std::wstring(link).starts_with(address.substr(0, address.find(L'#')))) what->put_Cancel(TRUE);
     CoTaskMemFree(link);
+  }), &token);
+  page->add_WebMessageReceived(new Callback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>([](auto, auto what) {
+    LPWSTR text = nullptr;
+    if (!asking || FAILED(what->TryGetWebMessageAsString(&text)) || !text) return;
+    const bool close = std::wstring(text) == L"close";
+    CoTaskMemFree(text);
+    asking = false;
+    if (close) PostMessageW(window, kClose, 0, 0);  // not from inside a call of the page that this ends
   }), &token);
   page->add_ProcessFailed(new Callback<ICoreWebView2ProcessFailedEventHandler, ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*>([](auto sender, auto what) {
     COREWEBVIEW2_PROCESS_FAILED_KIND kind;
@@ -288,8 +318,14 @@ LRESULT CALLBACK Procedure(HWND handle, UINT message, WPARAM first, LPARAM secon
       }
       return 0;
     case WM_CLOSE:
-      if (busy && MessageBoxW(handle, L"XRecomp360 is still working. Close it anyway?\n\nYou can go on later with Continue.", kName, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return 0;
+      if (busy) AskToClose();
+      else DestroyWindow(handle);
+      return 0;
+    case kClose:
       DestroyWindow(handle);
+      return 0;
+    case WM_TIMER:
+      if (first == kNoAnswer && asking) AskPlainly();
       return 0;
     case WM_ENDSESSION:
       if (first) SavePlace(), EndProgram();
