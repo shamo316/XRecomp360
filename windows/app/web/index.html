@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XRecomp360</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+<nav>
+  <h1><img src="icon.png" alt="" width="36" height="36"> XRecomp360</h1>
+  <button data-page="make">Make .pkg</button>
+  <button data-page="queue">Queue <span id="count"></span></button>
+  <button data-page="logs">Logs</button>
+  <button data-page="setup">Setup <span id="mark"></span></button>
+  <p id="about"></p>
+</nav>
+<main>
+  <div id="offline" class="box bad" hidden></div>
+  <div id="update" role="status"></div>
+  <section id="make">
+    <h2>Make .pkg</h2>
+    <p>Choose your Xbox 360 games, then press Start. XRecomp360 recompiles each one and makes a .pkg for your PS5.</p>
+    <div id="needs" class="box" hidden><p>The PS5 tools are not set up yet. This is needed once.</p><button id="to-setup" class="main">Open Setup</button></div>
+    <div id="chooser">
+      <div class="row"><button id="choose" class="main">Choose Games…</button><button id="choose-folder">Choose a Folder…</button></div>
+      <details><summary>Paste a path instead</summary><textarea id="paths" rows="2" placeholder="D:\Games\Game.iso" aria-label="Paths of games, one in each line"></textarea><button id="add">Add</button></details>
+      <p class="quiet">An .iso, a package, or a folder with default.xex. Choose all discs of a game together. Your files are only read.</p>
+    </div>
+    <div id="new"></div>
+    <div id="start-row" class="row" hidden><button id="start" class="main">Start</button><span id="start-text" class="quiet"></span></div>
+  </section>
+  <section id="queue" hidden>
+    <h2>Queue</h2>
+    <div id="rows"></div>
+  </section>
+  <section id="logs" hidden>
+    <h2>Logs</h2>
+    <p>If something goes wrong, save a problem report and send the file. It has the logs, without your Windows user name and folders and without any file of a game.</p>
+    <div class="row"><button id="report" class="main">Save Problem Report</button></div>
+    <div class="row"><select id="which" aria-label="Log"></select><button id="reload">Reload</button></div>
+    <pre id="log" tabindex="0"></pre>
+  </section>
+  <section id="setup" hidden>
+    <h2>Setup</h2>
+    <div id="setup-box"></div>
+    <h3>Folder for finished .pkg files</h3>
+    <div class="row"><code id="output"></code><button id="show">Open</button><button id="change">Change…</button></div>
+    <p id="free" class="quiet"></p>
+    <div id="updates" hidden>
+      <h3>Updates</h3>
+      <label><input type="checkbox" id="automatic"> Look for updates when the app opens</label>
+      <div class="row"><button id="check">Check for Updates</button></div>
+    </div>
+    <details><summary>What the setup gets, and from where</summary><table id="parts"></table></details>
+  </section>
+</main>
+<dialog id="message"><h3></h3><p></p><p></p><details><summary>Details</summary><pre></pre></details><form method="dialog"><button class="main">OK</button></form></dialog>
+</html>

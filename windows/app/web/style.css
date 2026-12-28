@@ -1,0 +1,35 @@
+:root { color-scheme: light dark; --back: #f5f6f8; --card: #fff; --text: #1c1f24; --quiet: #5d6570; --line: #d9dde3; --main: #0b62c4; --on-main: #fff; --good: #1b7a3d; --bad: #b3261e; --warn: #8a5a00; }
+@media (prefers-color-scheme: dark) { :root { --back: #16181c; --card: #20242a; --text: #eceef1; --quiet: #a3abb6; --line: #363c45; --main: #6cb0ff; --on-main: #08203c; --good: #6fd08f; --bad: #ff9a91; --warn: #f0bf62; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; display: grid; grid-template-columns: 200px 1fr; min-height: 100vh; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; background: var(--back); color: var(--text); }
+nav { padding: 20px 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
+nav h1 { font-size: 18px; margin: 0 10px 14px; display: flex; align-items: center; gap: 8px; }
+#update .row { margin-top: 0; } #update details { width: 100%; } .news { white-space: pre-wrap; max-height: 300px; overflow: auto; font-size: 14px; }
+nav button { text-align: left; border: 0; background: none; padding: 8px 10px; }
+nav button[aria-current] { background: var(--card); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+nav p { margin: auto 10px 0; font-size: 12px; color: var(--quiet); }
+main { padding: 28px 32px 60px; max-width: 900px; width: 100%; min-width: 0; }
+h2 { margin: 0 0 8px; font-size: 24px; } h3 { margin: 24px 0 8px; font-size: 16px; } p { margin: 6px 0; }
+button, select, input, textarea { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 14px; }
+button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+button:hover:enabled { border-color: var(--main); }
+button.main { background: var(--main); color: var(--on-main); border-color: var(--main); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+textarea { width: 100%; margin: 8px 0; } summary { cursor: pointer; padding: 4px 0; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.quiet { color: var(--quiet); font-size: 13px; } .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+.box, .game { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 12px 0; color: var(--text); }
+.box.bad { border-color: var(--bad); }
+.game h3 { margin: 0; overflow-wrap: anywhere; } .game .name { width: 100%; font-weight: 600; font-size: 16px; }
+.game label { display: flex; gap: 8px; margin: 6px 0; align-items: baseline; }
+.path { overflow-wrap: anywhere; }
+progress { width: 100%; height: 8px; accent-color: var(--main); }
+ol.steps { list-style: none; padding: 0; margin: 10px 0; } ol.steps li::before { content: "○"; display: inline-block; width: 1.6em; color: var(--quiet); }
+ol.steps li.done::before { content: "✓"; color: var(--good); } ol.steps li.now::before { content: "▸"; color: var(--main); } ol.steps li.now { font-weight: 600; } ol.steps li.wrong::before { content: "✕"; color: var(--bad); }
+pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; max-height: 60vh; font: 12px/1.45 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.small { max-height: 180px; }
+ul.notes { padding-left: 18px; margin: 8px 0; font-size: 14px; }
+code { overflow-wrap: anywhere; } table { border-collapse: collapse; font-size: 13px; } td { padding: 5px 14px 5px 0; vertical-align: top; border-top: 1px solid var(--line); }
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); max-width: 560px; padding: 20px 24px; } dialog h3 { margin-top: 0; } dialog::backdrop { background: #0008; } dialog form { text-align: right; margin-top: 14px; }
+@media (max-width: 640px) { body { display: block; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); } nav h1, nav p { width: 100%; margin: 0 10px; } main { padding: 18px 16px; } }

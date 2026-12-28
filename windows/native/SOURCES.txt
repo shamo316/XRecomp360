@@ -1,0 +1,24 @@
+app\native\tools.zip, app\python and WebView2Loader.dll are programs that others made. This is where their source code is.
+
+XRecomp360, and all changes to the programs below (GPL-3.0-or-later)
+  Its source code is on the page of XRecomp360 on GitHub, where its releases are.
+  RecompStudio/SDKData has the changes to ReXGlue and the scripts of the toolkit, recompstudio-ps5-runtime what runs on the PS5,
+  and windows/native how these files were made.
+ps5-payload-sdk (GPL-3.0-or-later): headers and libraries in parts/toolkit
+  https://github.com/ps5-payload-dev/sdk, commit dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+PS5_Mesa (MIT and others): the graphics driver parts/lib/libradv.a
+  https://github.com/mihawk-99/PS5_Mesa, commit 25771336e69cad54f8d8a6dacdfa198fd00cf9a9
+PS5_Vulkan (GPL-3.0-or-later): host/ps5-native-tool.exe, parts/console/libc.prx and parts/objects/app_crt.o. It holds no file of Sony.
+  https://github.com/mihawk-99/PS5_Vulkan, commit 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
+ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/lib. app\data\licences has its notices.
+  https://github.com/rexglue/rexglue-sdk, commit 62ca06cdb403dcd7c3b87407d8295d6ec90d5e60
+LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in parts/toolkit
+  https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
+llvm-mingw 20261215 (Apache-2.0 with LLVM exception): host/libc++.dll and host/libunwind.dll
+  https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215
+WebView2 SDK 1.0.4443.33 (BSD-3-Clause, Microsoft): WebView2Loader.dll, unchanged. app\data\licences\WebView2.txt has its licence.
+  https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33
+Inno Setup 7.1.1 (Inno Setup License): made the installer, and unins000.exe is a part of it
+  https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1
+Python 3.13.11 (PSF-2.0) and Pillow 13.0.0 (MIT-CMU): app\python, unchanged but for the list of its folders
+  https://www.python.org and https://github.com/python-pillow/Pillow

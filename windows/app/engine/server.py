@@ -1,0 +1,618 @@
+"""The app itself: a small web server inside Linux. The window on Windows is a page of it, and launcher.ps1 asks it what to do on Windows, like showing the
+window that chooses a file. It answers only this PC, and only with the key that the launcher made for this start.
+usage: python3 server.py <port> <address to listen on>, with the key in XR_KEY"""
+import glob, http.server, json, mmap, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
+
+import disc, library, packager
+from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
+
+if NATIVE:
+    import desktop, update
+    import setup_native as tools
+else:
+    import setup as tools
+
+WEB = os.path.join(APP, "web")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png"}
+PROTECTION = {"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+              "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+UNEXPECTED = "This is a problem of XRecomp360. Choose Save Problem Report on the Logs page and send the file."
+
+
+def as_error(error):
+    if isinstance(error, AppError):
+        return error
+    if isinstance(error, OSError) and error.errno == 28:
+        return AppError("The disk is full", str(error), "Free some space on the drive with XRecomp360, then try again.")
+    return AppError("Something unexpected happened", f"{type(error).__name__}: {error}", UNEXPECTED, traceback.format_exc())
+
+
+# Paths of Windows
+
+def from_windows(path):
+    """The path in Linux of a path that Windows gave. A drive that was connected later is not there yet, so it is added."""
+    path = path.strip().strip('"')
+    if NATIVE and re.match(r"[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+", path):
+        return os.path.normpath(path)
+    if path.startswith("/") and not NATIVE:
+        return path
+    drive, share = (None, None) if NATIVE else re.match(r"([A-Za-z]):[\\/]", path), re.match(r"\\\\([^\\]+)\\([^\\]+)", path)
+    if drive:
+        letter = drive[1].lower()
+        return mounted(f"{letter.upper()}:", f"/mnt/{letter}", path[3:])
+    if share and share[1].lower() in ("wsl.localhost", "wsl$"):
+        return path[share.end():].replace("\\", "/") or "/"
+    if share:
+        return mounted(share[0], "/mnt/xrecomp360-" + re.sub(r"\W", "_", f"{share[1]}_{share[2]}").lower(), path[share.end():])
+    raise AppError("This is not a full path", path, "Choose the file with the button, or paste its whole path, like D:\\Games\\Game.iso.")
+
+
+def mounted(source, folder, rest):
+    def works():
+        try:
+            return os.path.ismount(folder) and os.listdir(folder) is not None
+        except OSError:
+            return False
+    if not works():
+        # A drive that was taken out and put in again leaves a dead entry.
+        subprocess.run(["umount", "-l", folder], capture_output=True)
+        os.makedirs(folder, exist_ok=True)
+        done = subprocess.run(["mount", "-t", "drvfs", source, folder], capture_output=True, text=True)
+        if done.returncode:
+            raise AppError("Linux could not open the drive", f"{source}: {(done.stderr or done.stdout).strip()}", "Check that the drive is connected and that you can open it in Explorer. A copy of the game on drive C: always works.")
+    return os.path.join(folder, *[part for part in re.split(r"[\\/]", rest) if part])
+
+
+def to_windows(path):
+    """For the texts on the page."""
+    if NATIVE:
+        return path.replace("/", "\\")
+    m = re.match(r"/mnt/([a-z])(/.*)?$", path)
+    return f"{m[1].upper()}:{(m[2] or '/')}".replace("/", "\\") if m else path
+
+
+def check_readable(path):
+    """ReXGlue maps a disc image into memory. Some network drives cannot do that."""
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as view:
+            view[0], view[len(view) - 1]
+    except (OSError, ValueError) as error:
+        raise AppError("The game cannot be read from this drive", f"{to_windows(path)}: {error}", "Copy the game to drive C: and choose it there.")
+
+
+class App:
+    """What the page shows, and the one worker that does the long jobs."""
+
+    def __init__(self):
+        self.change = threading.Condition(threading.RLock())
+        self.revision, self.job, self.now, self.lines = 1, None, None, []
+        self.setup_error, self.wants_setup = None, False
+        self.requests, self.answers, self.open_request = [], {}, None
+        self.windows = {"seen": None, "free": None, "disk": None}
+        self.config = read_json(f"{STATE}/settings.json", {})
+        self.updates = update.Updates(self, lambda file: desktop.say(f"install {file}")) if NATIVE else None
+        # Work that ran when the app was closed waits for Continue.
+        self.queue = [{**entry, "state": "stopped" if entry["state"] in ("running", "waiting") else entry["state"]} for entry in read_json(f"{STATE}/queue.json", [])]
+        have = {p.id for p in library.projects()}
+        self.queue = [entry for entry in self.queue if entry["id"] in have]
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def changed(self):
+        with self.change:
+            self.revision += 1
+            self.change.notify_all()
+
+    def save(self):
+        with self.change:
+            write_json(f"{STATE}/queue.json", self.queue)
+        self.changed()
+
+    def entry(self, project_id):
+        found = next((e for e in self.queue if e["id"] == project_id), None)
+        if not found:
+            raise AppError("This game is not in the list anymore")
+        return found
+
+    def project(self, project_id):
+        found = next((p for p in library.projects() if p.id == project_id), None)
+        if not found:
+            raise AppError("This game is not in the list anymore")
+        return found
+
+    @property
+    def output(self):
+        return self.config.get("output") or os.path.join(STATE, "packages")
+
+    def free(self):
+        """The disk of the Linux system is a file on Windows that grows. What Linux deleted stays in the file and can be used again."""
+        disk = shutil.disk_usage(STATE)
+        if NATIVE:
+            return disk.free
+        if self.windows["free"] is None:
+            return disk.free
+        return min(disk.free, self.windows["free"] + max(0, (self.windows["disk"] or 0) - disk.used))
+
+    # The worker
+
+    def event(self, kind, value):
+        with self.change:
+            if not self.now:
+                return
+            if kind == "step":
+                self.now.update(step=value, activity=None)
+                self.now["times"].append([value, time.time()])
+            elif kind == "activity":
+                if self.now["activity"] == value:
+                    return
+                self.now["activity"] = value
+            elif kind == "note" and self.now["id"]:
+                self.entry(self.now["id"])["notes"].append(value)
+            elif kind == "line":
+                if value.strip():
+                    self.lines = self.lines[-199:] + [value[:400]]
+        self.changed()
+
+    def work(self):
+        while True:
+            with self.change:
+                while True:
+                    entry = next((e for e in self.queue if e["state"] == "waiting"), None)
+                    if self.wants_setup or entry:
+                        break
+                    self.change.wait()
+                self.job, self.lines = Job(), []
+                is_setup, self.wants_setup = self.wants_setup, False
+                self.now = {"id": None if is_setup else entry["id"], "step": None, "activity": None, "started": time.time(), "times": []}
+                if is_setup:
+                    self.setup_error = None
+                else:
+                    entry.update(state="running", error=None, notes=[], result=None)
+            self.save()
+            if NATIVE:
+                desktop.busy(True)
+            try:
+                if is_setup:
+                    tools.Setup(self.job, self.event, self.free).install()
+                else:
+                    result = packager.Packager(self.project(entry["id"]), self.job, self.event, self.output, self.free).make()
+                    entry.update(state="done", result=result, size=os.path.getsize(result), finished=time.time())
+            except Cancelled:
+                if not is_setup:
+                    entry["state"] = "cancelled"
+            except Exception as error:  # the worker must go on with the next game
+                problem = as_error(error).json()
+                if is_setup:
+                    self.setup_error = problem
+                else:
+                    entry.update(state="failed", error=problem, finished=time.time())
+            with self.change:
+                self.now, self.job = None, None
+            self.save()
+            if NATIVE and not any(e["state"] == "waiting" for e in self.queue):
+                desktop.busy(False)
+
+    # What the page asks for
+
+    def state(self):
+        with self.change:
+            projects, rows = {p.id: p for p in library.projects()}, []
+            for entry in self.queue:
+                p = projects.get(entry["id"])
+                if not p:
+                    continue
+                first = p.discs[0]
+                rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs), "discs": first["count"],
+                             "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1", "file": p.package_name, "result": entry.get("result") and to_windows(entry["result"])})
+            return {"revision": self.revision, "version": version(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
+                    "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
+                    "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
+
+    def idle(self):
+        """Nothing is being made or waits, and no window is open."""
+        return not (self.now or self.wants_setup or self.open_request or any(e["state"] == "waiting" for e in self.queue))
+
+    def add(self, paths):
+        if not tools.is_ready():
+            raise AppError("The PS5 tools are not set up yet", "XRecomp360 needs them to read a game.", "Open the Setup page and choose Set Up.")
+        added, problems = [], []
+        for given in paths:
+            try:
+                added.append(self.add_one(from_windows(given)))
+            except Exception as error:
+                problems.append({**as_error(error).json(), "file": re.split(r"[\\/]", given.rstrip("\\/"))[-1]})
+        self.save()
+        return {"added": added, "problems": problems}
+
+    def add_one(self, path):
+        job, kind = Job(), disc.detect(path)
+        check_readable(path)
+        if kind == "image":
+            disc.check_image(path)
+        info = packager.read_info(job, path)
+        if info["is_dll"]:
+            raise AppError("This is not a game", "Its default.xex is a DLL file.", "Choose the disc image of the game.")
+        found = disc.disc_of(path, info)
+        with self.change:
+            for entry in self.queue:  # another disc of a game that is there
+                p = self.project(entry["id"])
+                if disc.same_game(p.discs[0], found) and entry["state"] != "running":
+                    p.data["discs"] = sorted([d for d in p.discs if d["number"] != found["number"]] + [found], key=lambda d: d["number"])
+                    p.save()
+                    entry.update(state="new", error=None, notes=[], result=None)
+                    return p.id
+        title = packager.card(job, path)["title"]
+        with self.change:
+            p = library.find(found)
+            entry = p and next((e for e in self.queue if e["id"] == p.id), None)
+            if entry and entry["state"] in ("running", "waiting"):
+                raise AppError("The game is in the queue already", p.name)
+            if p:
+                p.data["discs"] = [found]
+                p.save()
+            else:
+                p = library.create(disc.name_of(path, kind, title), kind, [found], info, title)
+            self.queue = [e for e in self.queue if e["id"] != p.id] + [{"id": p.id, "state": "new", "error": None, "notes": [], "result": None}]
+        return p.id
+
+    def ask_windows(self, kind, **more):
+        """Lets launcher.ps1 do something on Windows, and waits for the answer. The person can take their time with a window."""
+        if NATIVE:
+            return self.ask_directly(kind, **more)
+        if self.windows["seen"] is None:
+            raise AppError("The window for files is not there", "The black window of XRecomp360 is closed or did not start.", "Paste the path of the file into the field instead, or start XRecomp360 again.")
+        request = {"id": str(uuid.uuid4()), "kind": kind, **more}
+        with self.change:
+            if self.open_request:
+                raise AppError("Another window is open already", "It may be behind this one.", "Close it first.")
+            self.open_request = request
+            self.requests.append(request)
+            self.change.notify_all()
+            try:
+                while request["id"] not in self.answers:
+                    self.change.wait(5)
+                    if time.monotonic() - self.windows["seen"] > 3600:
+                        raise AppError("Windows did not answer", suggestion="Start XRecomp360 again.")
+                return self.answers.pop(request["id"])
+            finally:
+                self.open_request = None
+
+    def ask_directly(self, kind, title="", path=""):
+        if kind == "open":
+            return desktop.show_folder(path) or []
+        with self.change:
+            if self.open_request:
+                raise AppError("Another window is open already", "It may be behind this one.", "Close it first.")
+            if self.updates.state == "installing":
+                raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
+            self.open_request = kind
+        try:
+            return desktop.choose(kind, title)
+        except OSError as error:
+            raise AppError("The window for files could not be shown", str(error), "Paste the path of the file into the field instead.")
+        finally:
+            self.open_request = None
+
+    def act(self, name, body):
+        if name == "update" and NATIVE:
+            if "automatic" in body:
+                self.set("updates", bool(body["automatic"]))
+            else:
+                {"check": self.updates.check, "install": self.updates.start, "close": self.updates.close}[body["do"]]()
+            self.changed()
+            return {}
+        if NATIVE and self.updates.state == "installing" and name in ("start", "again", "setup"):
+            raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
+        if name == "choose":
+            chosen = self.ask_windows("files" if body.get("kind") != "folder" else "folder", title="Choose the games")
+            return self.add(chosen) if chosen else {}
+        if name == "add":
+            return self.add([line for line in body["paths"].splitlines() if line.strip()])
+        if name == "start":
+            with self.change:
+                for entry in self.queue:
+                    if entry["state"] == "new" and (body.get("id") in (None, entry["id"])):
+                        entry["state"] = "waiting"
+            self.save()
+        elif name == "again":
+            with self.change:
+                entry = self.entry(body["id"])
+                if entry["state"] in ("failed", "cancelled", "stopped", "done"):
+                    entry["state"] = "waiting"
+            self.save()
+        elif name == "cancel":
+            with self.change:
+                if self.now and self.job and self.now["id"] == body.get("id"):
+                    self.job.cancel()
+                elif body.get("id"):
+                    entry = self.entry(body["id"])
+                    if entry["state"] == "waiting":
+                        entry["state"] = "cancelled"
+                else:
+                    self.wants_setup = False
+            self.save()
+        elif name == "edit":
+            with self.change:
+                p, entry = self.project(body["id"]), self.entry(body["id"])
+                if entry["state"] in ("running", "waiting"):
+                    raise AppError("The game is being made", suggestion="Cancel it first, then change it.")
+                if "name" in body:
+                    title = " ".join(str(body["name"]).split())
+                    if not title or len(title) > 100:
+                        raise AppError("The name must have 1 to 100 letters")
+                    p.data["name"] = title
+                    p.save()
+                if "buttons" in body:
+                    p.set("gpu.xenos.ps5_button_icons", "true" if body["buttons"] else "false")
+                if "hold" in body:
+                    p.set("hold_at_30", "1" if body["hold"] else "0")
+            self.changed()
+        elif name == "remove":
+            with self.change:
+                entry = self.entry(body["id"])
+                if entry["state"] == "running":
+                    raise AppError("The game is being made", suggestion="Cancel it first.")
+                self.queue.remove(entry)
+                p = self.project(body["id"])
+            self.save()
+            remove(p.folder)
+            self.changed()
+        elif name == "setup":
+            with self.change:
+                self.wants_setup = not (self.now and self.now["id"] is None)
+                self.setup_error = None
+            self.changed()
+        elif name == "output":
+            chosen = [body["path"]] if body.get("path") else self.ask_windows("folder", title="Choose the folder for finished .pkg files")
+            if chosen:
+                folder = from_windows(chosen[0])
+                if not os.path.isdir(folder):
+                    raise AppError("This is not a folder", chosen[0])
+                self.set("output", folder)
+        elif name == "show":
+            self.ask_windows("open", path=to_windows(self.output))
+        elif name == "log":
+            return {"text": self.read_log(body["name"])}
+        elif name == "logs":
+            return {"logs": self.logs()}
+        elif name == "learn":
+            chosen = [body["path"]] if body.get("path") else self.ask_windows("log", title="Choose the game.log of this game")
+            if not chosen:
+                return {}
+            entry = self.entry(body["id"])
+            if entry["state"] in ("running", "waiting"):
+                raise AppError("The game is being made", suggestion="Wait until it is ready, then choose the log again.")
+            notes = packager.learn(self.project(body["id"]), from_windows(chosen[0]))
+            entry.update(state="new", error=None, result=None, notes=[{"kind": "fixed", "text": note} for note in notes])
+            self.save()
+            return {"notes": notes}
+        elif name == "report":
+            return {"path": to_windows(self.report())}
+        else:
+            raise AppError("Unknown action", name, UNEXPECTED)
+        return {}
+
+    def set(self, key, value):
+        self.config[key] = value
+        write_json(f"{STATE}/settings.json", self.config)
+        self.changed()
+
+    # Logs
+
+    def logs(self):
+        found = [{"name": "setup", "title": "Setup", "time": os.path.getmtime(f"{STATE}/logs/setup.log")}] if os.path.exists(f"{STATE}/logs/setup.log") else []
+        for p in library.projects():
+            for path in glob.glob(f"{glob.escape(p.logs)}/*.log"):
+                found.append({"name": f"{p.id}/{os.path.basename(path)}", "title": p.name, "time": os.path.getmtime(path)})
+        return sorted(found, key=lambda item: -item["time"])
+
+    def read_log(self, name):
+        if name == "setup":
+            path = f"{STATE}/logs/setup.log"
+        elif re.fullmatch(r"[0-9a-f-]{36}/\w+\.log", name):
+            path = os.path.join(self.project(name[:36]).logs, name[37:])
+        else:
+            raise AppError("There is no such log")
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 300_000))
+            return f.read().decode("utf-8", "replace")
+
+    def report(self):
+        """The logs without names of people and folders. It holds no file of a game."""
+        projects = library.projects()
+        folders = sorted({part for p in projects for d in p.discs for part in (os.path.dirname(d["path"]), to_windows(os.path.dirname(d["path"])))}, key=len, reverse=True)
+
+        def clean(text):
+            for folder in folders:
+                if len(folder) > 3:
+                    text = text.replace(folder, "<folder>")
+            text = re.sub(r"(?i)((?:[a-z]:|/mnt/[a-z])[\\/]+Users[\\/]+)[^\\/\r\n\"']+", r"\1<user>", text)
+            return text.replace(socket.gethostname(), "<pc>") if len(socket.gethostname()) > 2 else text
+        os.makedirs(self.output, exist_ok=True)
+        target = os.path.join(self.output, f"XRecomp360-report-{stamp()}.zip")
+        kernel = platform.platform() + " " + platform.machine() if NATIVE else " ".join(os.uname()[i] for i in (0, 2, 3, 4))
+        about = [f"XRecomp360 for Windows {version()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(memory())} of memory",
+                 f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("about.txt", clean("\n".join(about)))
+            for name, path in (("setup.log", f"{STATE}/logs/setup.log"), ("server.log", f"{STATE}/logs/server.log"), ("launcher.log", "" if NATIVE else self.config.get("launcher_log") or "")):
+                if os.path.isfile(path):
+                    with open(path, encoding="utf-8-sig", errors="replace") as f:
+                        z.writestr(name, clean(f.read()))
+            for p in projects:
+                for path in sorted(glob.glob(f"{glob.escape(p.logs)}/*.log"))[-3:]:
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        z.writestr(f"{p.rex_name}-{p.app_id}/{os.path.basename(path)}", clean(f.read()))
+                z.writestr(f"{p.rex_name}-{p.app_id}/project.json", clean(json.dumps(p.data, indent=1, ensure_ascii=False)))
+        return target
+
+    # launcher.ps1
+
+    def next_request(self, query):
+        with self.change:
+            self.windows.update(seen=time.monotonic(), free=int(query["free"]) if query.get("free", "").isdigit() else None, disk=int(query["disk"]) if query.get("disk", "").isdigit() else None)
+            if not self.requests:
+                self.change.wait_for(lambda: self.requests, 5)
+            return {"request": self.requests.pop(0) if self.requests else None, "busy": self.now is not None}
+
+    def answer(self, body):
+        with self.change:
+            if self.open_request and body.get("id") == self.open_request["id"]:
+                self.answers[body["id"]] = [str(path) for path in body.get("paths") or []]
+            self.windows["seen"] = time.monotonic()
+            self.change.notify_all()
+        return {}
+
+    def hello(self, body):
+        """Where things are on Windows. A folder that the person chose stays."""
+        if body.get("output") and not self.config.get("output"):
+            folder = from_windows(body["output"])
+            os.makedirs(folder, exist_ok=True)
+            self.set("output", folder)
+        if body.get("log"):
+            self.set("launcher_log", from_windows(body["log"]))
+        return {}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    app, key, hosts = None, "", ()
+
+    def log_message(self, *_):
+        pass
+
+    def send(self, code, data, kind="application/json; charset=utf-8"):
+        body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(code)
+        for name, value in {**PROTECTION, "Content-Type": kind, "Content-Length": str(len(body))}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self):
+        # The name in Host keeps out pages of the internet that point a name of their own at this PC, the key keeps out everything else.
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        if host not in self.hosts or self.headers.get("X-Key") != self.key:
+            self.send(403, {"error": {"title": "This page belongs to an earlier start of XRecomp360", "explanation": "", "suggestion": "Close it and use the newest window.", "details": ""}})
+            return False
+        return True
+
+    def reply(self, action):
+        try:
+            self.send(200, action())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as error:
+            if not isinstance(error, AppError):
+                traceback.print_exc()
+            self.send(200, {"error": as_error(error).json()})
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        if not url.path.startswith("/api/"):
+            name = "index.html" if url.path == "/" else url.path[1:]
+            path = os.path.join(WEB, name)
+            if not re.fullmatch(r"[\w-]+\.(html|js|css|png)", name) or not os.path.isfile(path):
+                return self.send(404, b"Not found", "text/plain")
+            with open(path, "rb") as f:
+                return self.send(200, f.read(), TYPES[os.path.splitext(name)[1]])
+        if not self.allowed():
+            return
+        if url.path == "/api/state":
+            def state():
+                with self.app.change:
+                    known = int(query.get("since") or 0)
+                    self.app.change.wait_for(lambda: self.app.revision != known, 20)
+                return self.app.state()
+            self.reply(state)
+        elif url.path == "/api/windows/next":
+            self.reply(lambda: self.app.next_request(query))
+        else:
+            self.send(404, {})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 1 << 20:
+            self.close_connection = True
+            return self.send(413, {})
+        data = self.rfile.read(length)
+        if not self.allowed():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+
+        def action():
+            body = json.loads(data or b"{}")
+            if path == "/api/windows/answer":
+                return self.app.answer(body)
+            if path == "/api/windows/hello":
+                return self.app.hello(body)
+            return self.app.act(path.removeprefix("/api/"), body)
+        self.reply(action)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client)
+
+
+def main():
+    port, address = int(sys.argv[1]), sys.argv[2]
+    os.makedirs(f"{STATE}/logs", exist_ok=True)
+    if NATIVE:
+        log = f"{STATE}/logs/server.log"
+        sys.stdout = sys.stderr = open(log, "a" if os.path.isfile(log) and os.path.getsize(log) < 500_000 else "w", encoding="utf-8", buffering=1)
+    end_earlier(f"{STATE}/server.pid")
+    if NATIVE:
+        hold_children()
+    app = App()
+    Handler.app, Handler.key = app, os.environ["XR_KEY"]
+    Handler.hosts = {"localhost", "127.0.0.1", *(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split() if address == "0.0.0.0" else [])}
+    server = Server((address, port), Handler)
+    port = server.server_address[1]
+
+    def stop(*_):
+        def finish():
+            job = app.job
+            if job:
+                job.cancel()
+                for _ in range(100):
+                    if app.job is not job:
+                        break
+                    time.sleep(0.1)
+            os._exit(0)
+        threading.Thread(target=finish).start()
+    for number in (signal.SIGTERM, signal.SIGINT, *([] if NATIVE else [signal.SIGHUP])):
+        signal.signal(number, stop)
+
+    if NATIVE and "XR_WINDOW" in os.environ:
+        if not app.config.get("output"):
+            app.hello({"output": desktop.default_output()})
+        desktop.listen(stop)
+        desktop.say(f"ready {port}")
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} XRecomp360 {version()} is ready", flush=True)
+        return server.serve_forever()
+
+    def watch():
+        """Ends the work when the window on Windows is gone or never came, so that nothing keeps running unseen. XR_ALONE is for tests."""
+        # It counts its own looks and not the time: when the PC wakes up, hours can have passed in which nobody could answer.
+        last, looks = None, 0
+        while True:
+            time.sleep(10)
+            seen = app.windows["seen"]
+            looks = 0 if app.open_request or seen != last else looks + 1
+            last = seen
+            if looks >= 18 and not os.environ.get("XR_ALONE"):
+                print("The window of the launcher does not ask anymore, so the app ends.", flush=True)
+                return stop()
+    threading.Thread(target=watch, daemon=True).start()
+    print(f"XRecomp360 {version()} is ready on {address}:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
