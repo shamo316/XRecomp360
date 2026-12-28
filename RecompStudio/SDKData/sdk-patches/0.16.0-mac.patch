@@ -546,6 +546,21 @@
  REX_TEST_CASE("files: StfsCreateDevice refuses a length, a handle and a volume it does not serve",
                "[kernel][files]") {
    KernelFixture fixture([](const std::filesystem::path& root) {
+--- a/src/codegen/builder.h
++++ b/src/codegen/builder.h
+@@ -612,6 +612,12 @@
+ template <>
+ bool Build<PPC_INST_MTFSF>(BuilderContext& ctx);
+ template <>
++bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx);
++template <>
+ bool Build<PPC_INST_MTXER>(BuilderContext& ctx);
+ 
+ template <>
 --- a/src/codegen/builder/system.cpp
 +++ b/src/codegen/builder/system.cpp
 @@ -89,8 +89,8 @@
@@ -559,6 +574,64 @@
    return true;
  }
  
+@@ -355,8 +355,9 @@
+   u32 fm = ctx.insn.operands[0];
+   u32 mask = 0;
+   for (int j = 0; j < 8; j++) {
+-    if (fm & (1 << (7 - j)))
+-      mask |= 0xF << (4 * j);
++    // The lowest bit of the mask is field 7, the lowest four bits of the register.
++    if (fm & (1 << j))
++      mask |= 0xFu << (4 * j);
+   }
+   if (mask == 0xFFFFFFFF) {
+     ctx.Println("\tctx.fpscr.StoreToHost({}.u32);", ctx.F(ctx.insn.operands[1]));
+@@ -368,6 +369,33 @@
+   return true;
+ }
+ 
++// Of the FPSCR only the rounding mode exists here, the lowest two bits. Writes to its other bits have no effect.
++template <>
++bool Build<PPC_INST_MTFSFI>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] == 7) {
++    ctx.Println("\tctx.fpscr.StoreToHost({});", ctx.insn.operands[1] & 3);
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MTFSB0>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] >= 30) {
++    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~{}u);",
++                1u << (31 - ctx.insn.operands[0]));
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MTFSB1>(BuilderContext& ctx) {
++  if (ctx.insn.operands[0] >= 30) {
++    ctx.Println("\tctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | {}u);",
++                1u << (31 - ctx.insn.operands[0]));
++  }
++  return true;
++}
++
+ template <>
+ bool Build<PPC_INST_MTXER>(BuilderContext& ctx) {
+   ctx.Println("\t{}.so = ({}.u64 & 0x80000000) != 0;", ctx.XER(), ctx.R(ctx.insn.operands[0]));
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -361,6 +361,9 @@
+       {PPC_INST_MTLR, Build<PPC_INST_MTLR>},
+       {PPC_INST_MTMSRD, Build<PPC_INST_MTMSRD>},
+       {PPC_INST_MTFSF, Build<PPC_INST_MTFSF>},
++      {PPC_INST_MTFSFI, Build<PPC_INST_MTFSFI>},
++      {PPC_INST_MTFSB0, Build<PPC_INST_MTFSB0>},
++      {PPC_INST_MTFSB1, Build<PPC_INST_MTFSB1>},
+       {PPC_INST_MTXER, Build<PPC_INST_MTXER>},
+       {PPC_INST_CLRLDI, Build<PPC_INST_CLRLDI>},
+ 
 --- a/src/codegen/output_stamp.cpp
 +++ b/src/codegen/output_stamp.cpp
 @@ -60,6 +60,8 @@
@@ -566,7 +639,717 @@
    accumulator += sdk_version;
    accumulator += '\n';
 +  // The version stays the same when only this package changes the translation. A higher number makes every title's code again.
-+  accumulator += "translation=2\n";
++  accumulator += "translation=3\n";
  
    for (const auto& flag : flag_values) {
      accumulator += "flag=";
+--- a/src/codegen/project_recompiler.cpp
++++ b/src/codegen/project_recompiler.cpp
+@@ -8,6 +8,7 @@
+ #include <optional>
+ #include <span>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ #include <nlohmann/json.hpp>
+ 
+@@ -64,6 +65,45 @@
+   std::replace(name.begin(), name.end(), '.', '_');
+   std::replace(name.begin(), name.end(), ' ', '_');
+   return name;
++}
++
++/** Letters in one case and _ for anything but letters and digits, as file and symbol names can end up. */
++std::string PlainName(std::string_view text) {
++  std::string plain;
++  for (const char c : text) {
++    const bool is_letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
++    plain += is_letter ? static_cast<char>(c | 0x20) : c >= '0' && c <= '9' ? c : '_';
++  }
++  return plain;
++}
++
++/**
++ * The target name of each DLL. Files of one name in different folders, such as hl2/bin/client.dll and
++ * tf/bin/client.dll, are named after their whole path. All others keep the name of their file.
++ */
++std::vector<std::string> DeriveTargetNames(std::span<const std::string> file_paths) {
++  std::unordered_map<std::string, size_t> uses;
++  for (const auto& path : file_paths) {
++    ++uses[PlainName(DeriveTargetNameFromFilePath(path))];
++  }
++  std::unordered_set<std::string> taken;
++  for (const auto& [name, count] : uses) {
++    taken.insert(name);
++  }
++  std::vector<std::string> names;
++  for (const auto& path : file_paths) {
++    std::string name = DeriveTargetNameFromFilePath(path);
++    if (uses[PlainName(name)] > 1) {
++      const std::string whole =
++          PlainName(std::filesystem::path(path).replace_extension().generic_string());
++      name = whole;
++      for (size_t number = 2; !taken.insert(name).second; ++number) {
++        name = std::format("{}_{}", whole, number);
++      }
++    }
++    names.push_back(std::move(name));
++  }
++  return names;
+ }
+ 
+ std::vector<std::filesystem::path> CollectModuleInputs(const RecompilerConfig& cfg,
+@@ -255,10 +295,27 @@
+       variant.empty() ? DeriveTargetNameFromFilePath(manifest_.entrypoint.recompiler.file_path)
+                       : std::string(variant),
+       "", std::move(manifest_.entrypoint.recompiler));
+-  for (auto& mod : manifest_.modules) {
+-    all_modules.emplace_back(DeriveTargetNameFromFilePath(mod.recompiler.file_path), mod.guest_path,
+-                             std::move(mod.recompiler));
++  std::vector<std::string> dll_paths;
++  for (const auto& mod : manifest_.modules) {
++    dll_paths.push_back(mod.recompiler.file_path);
++    std::ranges::replace(dll_paths.back(), '\\', '/');
+   }
++  const std::vector<std::string> dll_names = DeriveTargetNames(dll_paths);
++  for (size_t i = 0; i < manifest_.modules.size(); ++i) {
++    auto& mod = manifest_.modules[i];
++    all_modules.emplace_back(dll_names[i], mod.guest_path, std::move(mod.recompiler));
++  }
++  // Messages name a DLL by its file, and by its path when another folder has a file of that name.
++  std::unordered_map<std::string, size_t> file_uses;
++  for (const auto& path : dll_paths) {
++    ++file_uses[PlainName(fs::path(path).filename().string())];
++  }
++  auto make_display_name = [&file_uses](std::string file_path) {
++    std::ranges::replace(file_path, '\\', '/');
++    const std::string file = fs::path(file_path).filename().string();
++    const auto uses = file_uses.find(PlainName(file));
++    return uses != file_uses.end() && uses->second > 1 ? file_path : file;
++  };
+ 
+   if (!opts.targets.empty()) {
+     std::vector<std::string> unknown;
+@@ -492,8 +549,7 @@
+       }
+       REXCG_TRACE("Loaded DLL module '{}' at base 0x{:08X}", targeted[i].target_name,
+                   user_mod->GetXEX()->GetBaseAddress());
+-      auto dll_display_name =
+-          std::filesystem::path(targeted[i].config.file_path).filename().string();
++      auto dll_display_name = make_display_name(targeted[i].config.file_path);
+       ReportBinaryInfo(opts.reporter, dll_display_name, *user_mod->GetXEX());
+       dll_views.push_back(BinaryView::FromModule(*user_mod->GetXEX()));
+     }
+@@ -554,10 +610,6 @@
+     return Ok();
+   };
+ 
+-  auto make_display_name = [](const std::string& file_path) {
+-    return std::filesystem::path(file_path).filename().string();
+-  };
+-
+   {
+     auto bv = std::move(entry_view);
+ 
+--- a/tests/unit/codegen/project_recompiler_test.cpp
++++ b/tests/unit/codegen/project_recompiler_test.cpp
+@@ -192,6 +192,65 @@
+   CHECK(second.find("r3.s64 = 273;") == std::string::npos);
+ }
+ 
++REX_TEST_CASE("DLL files of one name in different folders get libraries of their own",
++              "[codegen][project]") {
++  rex::test::TempFolder folder;
++  WriteImage(folder.path / "entry.xex", kEntryBase, kLoadFirst);
++  std::string text = R"([project]
++name = "demo"
++[entrypoint]
++file_path = "entry.xex"
++out_directory_path = "generated/entry"
++)";
++  // The last two would get the same names if only the paths were joined.
++  const std::vector<std::string> paths{"one/bin/Client.dll", "two/bin/client.dll", "other.dll",
++                                       "one_bin/client.dll"};
++  for (size_t i = 0; i < paths.size(); ++i) {
++    fs::create_directories((folder.path / paths[i]).parent_path());
++    WriteImage(folder.path / paths[i], kDLLBase, i == 0 ? kLoadFirst : kLoadSecond);
++    text += std::format(
++        "[[modules]]\nfile_path = \"{0}\"\nguest_path = \"{0}\"\n"
++        "out_directory_path = \"generated/m{1}\"\n",
++        paths[i], i);
++  }
++  const auto manifest_path = folder.path / "demo_manifest.toml";
++  std::ofstream(manifest_path) << text;
++  const auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
++  if (!manifest) {
++    FAIL("the manifest did not load");
++    return;
++  }
++
++  rex::test::ReleaseTestMemory();
++  rex::Logger& logger = REX_LOGGER();
++  REQUIRE(logger.debugger.Set(false));
++  REQUIRE(logger.AddCategories(rexglue::kLogCategories));
++  rex::codegen::ProjectRecompiler recompiler(*manifest);
++  rex::test::TempFolder tool_root("rex_recompiler_tool_");
++  rex::test::ObjectApp<rex::codegen::ToolApp> tools("recompiler_test", tool_root.path);
++  rex::codegen::ProjectRecompilerOptions options;
++  options.tools = &tools;
++  options.force = true;
++  const auto result = recompiler.Run(options);
++  logger.RemoveCategories(rexglue::kLogCategories);
++  INFO((result ? std::string() : result.error().message));
++  REQUIRE(result);
++
++  std::ifstream targets_in(folder.path / "generated" / "entry" / "dll_targets.cmake");
++  const std::string targets((std::istreambuf_iterator<char>(targets_in)),
++                            std::istreambuf_iterator<char>());
++  for (const char* name : {"demo_one_bin_client", "demo_two_bin_client", "demo_other",
++                           "demo_one_bin_client_2"}) {
++    CHECK(targets.find(std::format("add_library({} SHARED", name)) != std::string::npos);
++  }
++  const std::string registry = ReadTree(folder.path / "generated" / "entry");
++  const auto path = registry.find("\"two/bin/client.dll\"");
++  REQUIRE(path != std::string::npos);
++  CHECK(registry.find("\"demo_two_bin_client\"", path) < registry.find(".dll\"", path + 22));
++  CHECK(ReadTree(folder.path / "generated" / "m0").find("r3.s64 = 273;") != std::string::npos);
++  CHECK(ReadTree(folder.path / "generated" / "m1").find("r3.s64 = 546;") != std::string::npos);
++}
++
+ REX_TEST_CASE("Code generation reads every binary from a disc image game root",
+               "[codegen][project]") {
+   rex::test::TempFolder folder;
+--- /dev/null
++++ b/tests/unit/codegen/rounding_mode_test.cpp
+@@ -0,0 +1,95 @@
++/**
++ * @file        tests/unit/codegen/rounding_mode_test.cpp
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "rex_test.h"
++#include "temp_folder.h"
++#include "ppc_words.h"
++
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "codegen/codegen_context.h"
++#include "codegen/codegen_writer.h"
++#include "codegen/module_stub.h"
++
++namespace fs = std::filesystem;
++using namespace rex::codegen;
++
++namespace {
++
++using rex::test::Encode;
++
++constexpr u32 kBase = 0x82000000;
++constexpr u32 kBlr = 0x4E800020;
++
++std::string EmitFunction(std::string_view name, u32 instruction) {
++  const rex::test::TempFolder folder(std::string("rexglue_rounding_") + std::string(name) + "_");
++  const fs::path& root = folder.path;
++  const std::vector<u8> data = Encode({instruction, kBlr});
++  StubModule module;
++  module.Load(kBase, data.data(), data.size());
++
++  RecompilerConfig config;
++  config.project_name = "testproj";
++  config.out_directory_path = "generated";
++  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
++  ctx.SetConfigDir(root);
++  ctx.GetAnalysisState().format = "xex";
++  ctx.GetAnalysisState().load_address = kBase;
++  ctx.GetAnalysisState().entry_point = kBase;
++  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
++  auto* node = ctx.graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
++  REQUIRE(node != nullptr);
++  node->Discover({{kBase, 8}}, {}, {});
++  node->Seal();
++
++  CodegenWriter writer(ctx);
++  REQUIRE(writer.Write(false));
++  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
++  std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++  rex::test::RemoveTree(root);
++  return code;
++}
++
++bool Contains(const std::string& text, std::string_view needle) {
++  return text.find(needle) != std::string::npos;
++}
++
++}  // namespace
++
++REX_TEST_CASE("mtfsfi sets the rounding mode with field 7 only", "[codegen][fpscr]") {
++  // mtfsfi 7,0, mtfsfi 7,1 and mtfsfi 6,1
++  CHECK(Contains(EmitFunction("nearest", 0xFF80010C), "ctx.fpscr.StoreToHost(0);"));
++  CHECK(Contains(EmitFunction("zero", 0xFF80110C), "ctx.fpscr.StoreToHost(1);"));
++  const std::string other = EmitFunction("other", 0xFF00110C);
++  CHECK_FALSE(Contains(other, "StoreToHost"));
++  CHECK_FALSE(Contains(other, "REX_UNIMPLEMENTED("));
++}
++
++REX_TEST_CASE("mtfsb0 and mtfsb1 change one bit of the rounding mode", "[codegen][fpscr]") {
++  // mtfsb1 31, mtfsb0 30 and mtfsb0 29
++  CHECK(Contains(EmitFunction("set", 0xFFE0004C),
++                 "ctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() | 1u);"));
++  CHECK(Contains(EmitFunction("clear", 0xFFC0008C),
++                 "ctx.fpscr.StoreToHost(ctx.fpscr.LoadFromHost() & ~2u);"));
++  const std::string other = EmitFunction("other_bit", 0xFFA0008C);
++  CHECK_FALSE(Contains(other, "StoreToHost"));
++  CHECK_FALSE(Contains(other, "REX_UNIMPLEMENTED("));
++}
++
++REX_TEST_CASE("mtfsf takes the rounding mode from field 7", "[codegen][fpscr]") {
++  // mtfsf 1,f1 and mtfsf 128,f1
++  CHECK(Contains(EmitFunction("low_field", 0xFC020D8E), "(ctx.f1.u32 & 0x0000000F)"));
++  CHECK(Contains(EmitFunction("high_field", 0xFD000D8E), "(ctx.f1.u32 & 0xF0000000)"));
++}
+--- a/include/rex/app/title_app.h
++++ b/include/rex/app/title_app.h
+@@ -107,7 +107,8 @@
+   [[nodiscard]] virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
+ 
+   /**
+-   * The title exited on its own. The default asks the player to restart or exit. With no window or
++   * The title exited on its own. The default starts it again for kNewLaunch, and asks the player to
++   * restart or exit for every other reason. With no window or
+    * a shutdown requested it requests shutdown with 0 for kNormalExit and kHardExit, and 1 for
+    * kTitleDataError and kBugCheck.
+    */
+--- a/include/rex/kernel/title_exit.h
++++ b/include/rex/kernel/title_exit.h
+@@ -22,13 +22,14 @@
+   kHardExit,       /**< The title called HalReturnToFirmware. */
+   kTitleDataError, /**< XAM reported that title data could not be read from the disc. */
+   kBugCheck,       /**< The title called KeBugCheck or KeBugCheckEx. */
++  kNewLaunch,      /**< The title asked for its own executable to be started again. */
+ };
+ 
+ /**
+  * Returns the lowercase name of a title exit reason, for logs.
+  *
+  * @param reason The reason.
+- * @return normal_exit, hard_exit, title_data_error or bug_check, or unknown for a value outside
++ * @return normal_exit, hard_exit, title_data_error, bug_check or new_launch, or unknown for a value outside
+  * the enum.
+  */
+ [[nodiscard]] constexpr std::string_view GetTitleExitReasonName(TitleExitReason reason) {
+@@ -41,6 +42,8 @@
+       return "title_data_error";
+     case TitleExitReason::kBugCheck:
+       return "bug_check";
++    case TitleExitReason::kNewLaunch:
++      return "new_launch";
+   }
+   return "unknown";
+ }
+--- a/src/app/title_app.cpp
++++ b/src/app/title_app.cpp
+@@ -64,6 +64,7 @@
+   switch (reason) {
+     case rex::kernel::TitleExitReason::kNormalExit:
+     case rex::kernel::TitleExitReason::kHardExit:
++    case rex::kernel::TitleExitReason::kNewLaunch:
+       return ExitCode::kSuccess;
+     case rex::kernel::TitleExitReason::kTitleDataError:
+     case rex::kernel::TitleExitReason::kBugCheck:
+@@ -82,6 +83,8 @@
+       return "The title could not read its data from the disc.";
+     case rex::kernel::TitleExitReason::kBugCheck:
+       return "The title stopped with a system error.";
++    case rex::kernel::TitleExitReason::kNewLaunch:
++      return "The title starts again.";
+   }
+   return "The title has exited.";
+ }
+@@ -327,6 +330,10 @@
+   if (state_->unloading || state_->stopped) {
+     return;
+   }
++  if (reason == rex::kernel::TitleExitReason::kNewLaunch && !IsShutdownRequested()) {
++    RestartTitle();
++    return;
++  }
+   if (IsShutdownRequested() || !GetUI().HasWindow()) {
+     ::rex::app::RequestShutdown(static_cast<i32>(ExitCodeOf(reason)));
+     return;
+--- a/src/xam/xam_info.cpp
++++ b/src/xam/xam_info.cpp
+@@ -20,6 +20,7 @@
+ #include <rex/ppc/hook.h>
+ #include <rex/memory/endian.h>
+ #include <rex/memory/mapped_ptr.h>
++#include <rex/filesystem/file_system.h>
+ #include <rex/kernel/module.h>
+ #include <rex/types.h>
+ #include <rex/string/text.h>
+@@ -257,6 +258,7 @@
+ u32 XamLoaderSetLaunchData_entry(MappedVoid data, u32 size) {
+   auto& loader_data = CurrentXAM().GetLoaderState();
+   loader_data.launch_data_present = size ? true : false;
++  loader_data.launch_data_is_new = true;
+   loader_data.launch_data.resize(size);
+   std::memcpy(loader_data.launch_data.data(), data, size);
+   return 0;
+@@ -287,8 +289,27 @@
+   std::memcpy(buffer_ptr, loader_data.launch_data.data(), copy_size);
+   return kernel::X_ERROR_SUCCESS;
+ }
++
++namespace {
+ 
++/** True when the path leads to the executable that runs, the only one there is code for. */
++bool IsRunningExecutable(const std::string& path) {
++  auto executable = CurrentTitle().objects.Get<kernel::ILoadedModule>(
++      CurrentTitle().modules.GetExecutable().value_or(0));
++  if (!executable) {
++    return false;
++  }
++  rex::filesystem::IFileSystem& files = CurrentTitle().file_system;
++  const auto wanted = files.Stat(path);
++  const auto running = files.Stat(executable->GetPath());
++  return wanted && running &&
++         rex::string::utf8_equal_case(wanted->absolute_path, running->absolute_path);
++}
++
++}  // namespace
++
+ void XamLoaderLaunchTitle_entry(MappedString raw_name_ptr, u32 flags) {
++  bool starts_again = false;
+   {
+     auto& loader_data = CurrentXAM().GetLoaderState();
+     loader_data.launch_flags = flags;
+@@ -305,6 +326,15 @@
+               rex::string::utf8_find_base_guest_path(executable->GetPath()), path);
+         }
+         loader_data.launch_path = path;
++      }
++      starts_again = IsRunningExecutable(loader_data.launch_path);
++      if (starts_again) {
++        REXXAM_INFO("The title starts itself again, with {} bytes of launch data",
++                    loader_data.launch_data_is_new ? loader_data.launch_data.size() : 0);
++        KeepLaunchData(loader_data);
++      } else {
++        REXXAM_ERROR("The title starts another program, '{}', which cannot run here",
++                     loader_data.launch_path);
+       }
+     } else {
+       REXXAM_INFO("The title exits to the dashboard");
+@@ -312,6 +342,9 @@
+   }
+ 
+   // This function does not return.
++  if (starts_again) {
++    CurrentTitle().exit.ExitTitle(rex::kernel::TitleExitReason::kNewLaunch);
++  }
+   CurrentTitle().exit.TerminateTitle();
+ }
+ 
+--- a/src/xam/xam_state.cpp
++++ b/src/xam/xam_state.cpp
+@@ -18,6 +18,10 @@
+ 
+ std::atomic<XAMState*> g_current{nullptr};
+ 
++// Outlives the titles, unlike an XAMState.
++std::mutex g_next_launch_mutex;
++XAMLoaderState g_next_launch;
++
+ template <typename T>
+ T& Require() {
+   T* found = REX_INTERFACE(T);
+@@ -49,7 +53,21 @@
+       notifier(Require<kernel::INotificationBroadcaster>()),
+       overlapped_dispatcher(Require<kernel::IOverlappedDispatcher>()) {}
+ 
++void KeepLaunchData(const XAMLoaderState& loader) {
++  XAMLoaderState next;
++  if (loader.launch_data_present && loader.launch_data_is_new) {
++    next.launch_data_present = true;
++    next.launch_data = loader.launch_data;
++  }
++  std::lock_guard lock(g_next_launch_mutex);
++  g_next_launch = std::move(next);
++}
++
+ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
++  {
++    std::lock_guard lock(g_next_launch_mutex);
++    GetLoaderState() = std::exchange(g_next_launch, {});
++  }
+   app_manager_ = std::make_unique<rex::xam::AppManager>();
+   user_profile_ = std::make_unique<rex::xam::UserProfile>();
+   content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_);
+--- a/src/xam/xam_state.h
++++ b/src/xam/xam_state.h
+@@ -45,6 +45,7 @@
+ /** The launch request state that the XAM loader exports keep. */
+ struct XAMLoaderState {
+   bool launch_data_present = false; /**< True once the title stored launch data. */
++  bool launch_data_is_new = false;  /**< False for data that an earlier launch left. */
+   std::vector<u8> launch_data;
+   u32 launch_flags = 0;
+   std::string launch_path; /**< `game:\default.xex` when the title passed no path. */
+@@ -52,6 +53,12 @@
+ 
+ class XAMState;
+ 
++/**
++ * Keeps the launch data of the running title for the next title that attaches in this process, as the
++ * console does when a title starts itself or another one.
++ */
++void KeepLaunchData(const XAMLoaderState& loader);
++
+ /** Returns the state of the attached title, null while no title is attached. */
+ XAMState* FindCurrentXAM();
+ 
+--- a/tests/unit/kernel/exit_title_test.cpp
++++ b/tests/unit/kernel/exit_title_test.cpp
+@@ -134,6 +134,7 @@
+   CHECK(GetTitleExitReasonName(TitleExitReason::kHardExit) == "hard_exit");
+   CHECK(GetTitleExitReasonName(TitleExitReason::kTitleDataError) == "title_data_error");
+   CHECK(GetTitleExitReasonName(TitleExitReason::kBugCheck) == "bug_check");
++  CHECK(GetTitleExitReasonName(TitleExitReason::kNewLaunch) == "new_launch");
+   CHECK(GetTitleExitReasonName(static_cast<TitleExitReason>(200)) == "unknown");
+ }
+ 
+--- a/tests/unit/ui/title_app_test.cpp
++++ b/tests/unit/ui/title_app_test.cpp
+@@ -202,6 +202,14 @@
+     app.Exit(reason);
+     CHECK(app.Shutdown() == code);
+   }
++}
++
++REX_TEST_CASE("A title that starts itself again is launched again", "[ui][title_app]") {
++  ExitFooApp app;
++  REQUIRE(Open(app));
++  // There is no game directory, so the launch fails, which an exit without one would not.
++  app.Exit(rex::kernel::TitleExitReason::kNewLaunch);
++  CHECK(app.Shutdown() == 1);
+ }
+ 
+ REX_TEST_CASE("LaunchTitle finds an entrypoint whose file name differs in case",
+--- a/include/rex/kernel/object/semaphore_object.h
++++ b/include/rex/kernel/object/semaphore_object.h
+@@ -17,6 +17,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ 
+ #include <rex/assert.h>
+@@ -53,6 +54,10 @@
+   /** Host semaphore that carries the count and wakes waiters. */
+   PublishedPtr<rex::platform::Semaphore> semaphore;
+   u32 maximum_count = 0;
++  /** Threads that wait on this semaphore alone at the moment. */
++  std::atomic<i32> waiting_threads{0};
++  /** Sound frames in a row for which the helper threads did not come back in time. */
++  std::atomic<u32> late_sound_frames{0};
+ 
+   /**
+    * Releases a semaphore.
+@@ -61,6 +66,25 @@
+    * @return True when the release stayed within the maximum count.
+    */
+   REX_KERNEL_API bool Release(i32 release_count, i32* out_previous_count);
++
++  /**
++   * The calling thread starts to mix a sound frame, so the next semaphore it releases wakes the
++   * helper threads of the mix.
++   */
++  static void NoteSoundFrame();
++  /** Returns whether the calling thread noted a sound frame since the last call. */
++  static bool TakeSoundFrame();
++  /**
++   * Waits a short time until the helper threads of the last sound frame are back at the semaphore.
++   *
++   * The sound library of the console ends each frame with a barrier in which every thread sets a
++   * byte and spins until all bytes are set or are cleared again. Its threads have a processor of
++   * their own on the console. Here the host can pause one while it spins, and when the next frame
++   * starts within the pause, the thread never sees the cleared bytes and all of them spin forever.
++   *
++   * @param count The helper threads about to be released.
++   */
++  void AwaitHelpers(i32 count);
+ };
+ 
+ }  // namespace rex::kernel
+--- a/src/kernel/object/object.cpp
++++ b/src/kernel/object/object.cpp
+@@ -241,6 +241,30 @@
+   }
+ }
+ 
++namespace {
++
++/** Counts the calling thread as a waiter of a semaphore, also when a stop unwinds the wait. */
++class WaitingCount {
++ public:
++  explicit WaitingCount(SemaphoreObject* semaphore) : semaphore_(semaphore) {
++    if (semaphore_) {
++      semaphore_->waiting_threads.fetch_add(1, std::memory_order_acq_rel);
++    }
++  }
++  ~WaitingCount() {
++    if (semaphore_) {
++      semaphore_->waiting_threads.fetch_sub(1, std::memory_order_acq_rel);
++    }
++  }
++  WaitingCount(const WaitingCount&) = delete;
++  WaitingCount& operator=(const WaitingCount&) = delete;
++
++ private:
++  SemaphoreObject* semaphore_;
++};
++
++}  // namespace
++
+ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u32 wait_reason,
+               [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+   WaitTarget target = TargetOf(runtime, object);
+@@ -250,6 +274,7 @@
+   const auto timeout = TimeoutOf(opt_timeout);
+   KernelThread::CheckStop();
+   KernelThread::WriteKernelTime();
++  const WaitingCount waiting(std::get_if<SemaphoreObject>(&object.GetData()));
+   auto result = WaitGuest(
+       alertable, timeout,
+       [&](std::chrono::milliseconds left) {
+--- a/src/kernel/object/semaphore_object.cpp
++++ b/src/kernel/object/semaphore_object.cpp
+@@ -10,9 +10,12 @@
+  */
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <limits>
++#include <utility>
+ 
+ #include <rex/logging/log_category.h>
++#include <rex/kernel/object/kernel_thread.h>
+ #include <rex/kernel/object/semaphore_object.h>
+ #include <rex/platform/sync.h>
+ 
+@@ -31,6 +34,32 @@
+   semaphore = rex::platform::Semaphore::Create(static_cast<i32>(count), static_cast<i32>(limit));
+ }
+ 
++namespace {
++thread_local bool starts_sound_frame = false;
++}  // namespace
++
++void SemaphoreObject::NoteSoundFrame() { starts_sound_frame = true; }
++
++bool SemaphoreObject::TakeSoundFrame() { return std::exchange(starts_sound_frame, false); }
++
++void SemaphoreObject::AwaitHelpers(i32 count) {
++  constexpr std::chrono::milliseconds kLongest{30};
++  constexpr u32 kLateFrames = 3;
++  if (waiting_threads.load(std::memory_order_acquire) >= count ||
++      late_sound_frames.load(std::memory_order_relaxed) >= kLateFrames) {
++    return;
++  }
++  const auto deadline = std::chrono::steady_clock::now() + kLongest;
++  while (std::chrono::steady_clock::now() < deadline) {
++    KernelThread::SleepFor(std::chrono::microseconds(20));
++    if (waiting_threads.load(std::memory_order_acquire) >= count) {
++      late_sound_frames.store(0, std::memory_order_relaxed);
++      return;
++    }
++  }
++  late_sound_frames.fetch_add(1, std::memory_order_relaxed);
++}
++
+ bool SemaphoreObject::Release(i32 release_count, i32* out_previous_count) {
+   i32 previous_count = 0;
+   const bool success = semaphore->Release(release_count, &previous_count);
+--- a/src/kernel/xboxkrnl/xboxkrnl_audio.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_audio.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <rex/memory/mapped_ptr.h>
+ #include <rex/kernel/object/kernel_thread.h>
++#include <rex/kernel/object/semaphore_object.h>
+ #include <rex/logging/log_category.h>
+ #include "kernel/categories.h"
+ #include <rex/ppc/hook.h>
+@@ -44,6 +45,7 @@
+   REX_ASSERT((driver_ptr.GetGuestAddress() & 0xFFFF0000) == 0x41550000);
+ 
+   rex::kernel::KernelThread::SleepFor(std::chrono::microseconds(1));
++  SemaphoreObject::NoteSoundFrame();
+ 
+   *out_ptr = 0;
+   return X_ERROR_SUCCESS;
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -602,6 +602,9 @@
+     return 0;
+   }
+ 
++  if (SemaphoreObject::TakeSoundFrame()) {
++    sem->AwaitHelpers(static_cast<i32>(adjustment));
++  }
+   i32 previous_count = 0;
+   [[maybe_unused]] bool success = sem->Release(static_cast<i32>(adjustment), &previous_count);
+   return static_cast<u32>(previous_count);
+--- a/tests/unit/kernel/sync_test.cpp
++++ b/tests/unit/kernel/sync_test.cpp
+@@ -106,6 +106,41 @@
+   });
+ }
+ 
++REX_TEST_CASE("semaphores: a sound frame starts when the helper of the last one is back",
++              "[kernel][semaphores][audio]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 sem = c.Alloc(0x14);
++    const u32 mask = c.Alloc(4);
++    c.Kernel("KeInitializeSemaphore", {sem, 0, 9});
++    auto frames = std::make_shared<std::atomic<int>>(0);
++    const u32 helper = c.Spawn([sem, frames](Caller& o) {
++      for (int i = 0; i < 2; i++) {
++        o.Kernel("KeWaitForSingleObject", {sem, 0, 0, 0, 0});
++        rex::platform::SleepFor(std::chrono::milliseconds(8));
++        frames->fetch_add(1);
++      }
++      o.Kernel("KeWaitForSingleObject", {sem, 0, 0, 0, 0});
++    });
++    for (int i = 0; i < 3; i++) {
++      c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++      c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++      CHECK(frames->load() == i);
++    }
++    CHECK(c.Kernel("NtWaitForSingleObjectEx", {helper, 0, 0, 0}) == 0);
++
++    // Nobody waits any more, so the release goes on after a short time, and soon at once.
++    for (int i = 0; i < 4; i++) {
++      c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++      c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++    }
++    const auto start = std::chrono::steady_clock::now();
++    c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++    c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(20));
++  });
++}
++
+ REX_TEST_CASE("read/write locks: an exclusive release wakes a waiting writer",
+               "[kernel][read_write_locks]") {
+   KernelFixture fixture;

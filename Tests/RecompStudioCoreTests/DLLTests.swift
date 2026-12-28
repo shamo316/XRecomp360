@@ -42,7 +42,6 @@ import Testing
         let main = module(1, "default.xex", needs: ["DMSDK_xbox360.dll", "xboxkrnl.exe", "other.dll"])
         #expect(AutomaticPackager.missingLibraries(main, among: [main, module(2, "bin/dmsdk_xbox360.dll")]) == ["other.dll"])
         #expect(AutomaticPackager.missingLibraries(main, among: [main]) == ["DMSDK_xbox360.dll", "other.dll"])
-        #expect(AutomaticPackager.sameNames([main, module(2, "a/x y.dll"), module(3, "b/X_Y.dll"), module(4, "z.dll")]) == [["a/x y.dll", "b/X_Y.dll"]])
     }
 
     @Test func anErrorBelongsToTheFileItIsIn() {
@@ -56,6 +55,14 @@ import Testing
         #expect(AutomaticPackager.problems(parser.diagnostics, in: first).map(\.location) == ["first.dll, 0x88001000, called from 0x88002000"])
         #expect(AutomaticPackager.problems(parser.diagnostics, in: second).isEmpty)
     }
+
+    @Test func dllFilesOfOneNameAreToldApartByTheirFolders() {
+        let first = module(2, "hl2/bin/Client.dll"), second = module(3, "tf/bin/Client.dll")
+        var parser = ReXGlueOutputParser(sdkVersion: "0.16.0")
+        for line in ["  phase  default.xex: Validate", "  phase  tf/bin/Client.dll: Validate", "=== ANALYSIS ERRORS ===", "UnresolvedCall (1):", "  0x88001000 from 0x88002000: x"] { parser.read(OutputLine(.stderr, line)) }
+        #expect(AutomaticPackager.problems(parser.diagnostics, in: first).isEmpty)
+        #expect(AutomaticPackager.problems(parser.diagnostics, in: second).map(\.location) == ["tf/bin/Client.dll, 0x88001000, called from 0x88002000"])
+    }
 }
 
 /// The whole way with the real ReXGlue. The game is the one of `rexglue/tools/make_dll_test.py`, which `rexglue/tests/run-dlls.sh` also builds and runs.
@@ -68,7 +75,7 @@ import Testing
         let folder = way.sandbox.url("made")
         let script = LiveSDK.repository.appending(path: "recompstudio-ps5-runtime/rexglue/tools/make_dll_test.py")
         #expect(try await ProcessRunner.run(ToolCommand(URL(filePath: "/usr/bin/python3"), ["-I", script.path, folder.path], folder: way.sandbox.root, environment: ToolFinder().environment)) { _ in }.succeeded)
-        return try Dictionary(uniqueKeysWithValues: ["default.xex", "adder.dll", "first.dll", "second.dll"].map { ($0, try Data(contentsOf: folder.appending(path: $0))) })
+        return try Dictionary(uniqueKeysWithValues: ["default.xex", "adder.dll", "first.dll", "second.dll", "one/plug.dll", "two/plug.dll"].map { ($0, try Data(contentsOf: folder.appending(path: $0))) })
     }
 
     private func project(_ files: [String: Data]) async throws -> Project {
@@ -83,10 +90,12 @@ import Testing
         let project = try await project(try await game()), events = AutomaticPackagerTests.Events(), kit = try way.kit()
         let package = try await way.packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
         #expect(FileManager.default.fileExists(atPath: package.path))
-        #expect(events.notes.filter { $0.kind != .info } == [AutomaticNote(.fixed, "Added 3 DLL files of the game: adder.dll, first.dll, second.dll.")])
-        for name in ["default", "adder", "first", "second"] { #expect(FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/\(name)/sources.cmake").path)) }
+        #expect(events.notes.filter { $0.kind != .info } == [AutomaticNote(.fixed, "Added 5 DLL files of the game: adder.dll, first.dll, one/plug.dll, two/plug.dll and 1 more.")])
+        for name in ["default", "adder", "first", "second", "plug", "plug_2"] { #expect(FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/\(name)/sources.cmake").path)) }
         let manifest = try String(contentsOf: #require(try Recompiler.manifest(of: project)), encoding: .utf8)
-        #expect(manifest.components(separatedBy: "function_table_base").count == 2, "first.dll and second.dll have the same address")
+        #expect(manifest.components(separatedBy: "function_table_base").count == 3, "first.dll and second.dll have the same address, and so have the two plug.dll")
+        let targets = try String(contentsOf: project.rexFolder.appending(path: "generated/default/dll_targets.cmake"), encoding: .utf8)
+        for name in ["one_plug", "two_plug"] { #expect(targets.contains("_\(name) SHARED"), "Both plug.dll need a library of their own") }
         try await way.packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
         #expect(events.notes.count { $0.kind != .info } == 1, "They are added once")
     }

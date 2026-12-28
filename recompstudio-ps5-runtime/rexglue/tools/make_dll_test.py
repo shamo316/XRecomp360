@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Writes a small made-up Xbox 360 game with three DLL files for testing: no game data, all code written here.
+"""Writes a small made-up Xbox 360 game with five DLL files for testing: no game data, all code written here.
 
 default.xex imports a function from adder.dll by number, as games do. Then it loads first.dll and second.dll by name, one after the
 other, twice. Both have the same address, so each must be gone before the other comes. All DLL files have functions with the same names
 once they are recompiled. first.dll also imports from adder.dll. The start code of each DLL leaves a number in its memory that the
 results need. That of first.dll also reads the address of adder.dll's function from its import table, which is read-only as in real games.
+one/plug.dll and two/plug.dll have the same name in different folders, and each must bring its own code.
+At the end the program starts itself again and hands over a number, as the menu of a disc with several games does. The second start prints it.
 The program prints "dlls: ..." lines, which ../tests/run-dlls.sh compares.
 
 usage: make_dll_test.py <folder>
@@ -14,6 +16,7 @@ import struct
 import sys
 
 KERNEL = {"DbgPrint": 0x3, "HalReturnToFirmware": 0x28, "XexGetProcedureAddress": 0x197, "XexLoadImage": 0x199, "XexUnloadImage": 0x1A1}
+XAM = {"XamLoaderLaunchTitle": 0x1A4, "XamLoaderSetLaunchData": 0x1A6, "XamLoaderGetLaunchData": 0x1A8}
 BASE = 0x82000000
 CODE, PDATA, SLOTS, DATA, EXPORTS, VARIABLES, SIZE = 0x1000, 0x3000, 0x3800, 0x4000, 0x5000, 0x10000, 0x20000
 
@@ -28,6 +31,7 @@ def add(r, a, b): return [31 << 26 | r << 21 | a << 16 | b << 11 | 266 << 1]
 def sub(r, a, b): return [31 << 26 | r << 21 | b << 16 | a << 11 | 40 << 1]
 def mulli(r, a, v): return [d(7, r, a, v)]
 def bl(target): return [("bl", target)]
+def if_zero(r, code): return [0x2C000000 | r << 16, 0x40820000 | 4 * (len(code) + 1)] + code
 
 
 ENTER = [0x7C0802A6, d(36, 0, 1, -8), d(37, 1, 1, -0x100)]
@@ -128,10 +132,15 @@ def write_game(folder):
     dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}},
         imported=0x88000000 + CODE + 4 * 13)  # adder.dll's work comes after 12 words of start code and one more. x + 100 + 1000 + 20000
     dll(folder / "second.dll", 0x8A000000, 30000, mulli(3, 31, 3), {})                                            # 3 x + 30000
+    for name, number in (("one", 12000), ("two", 13000)):
+        (folder / name).mkdir(exist_ok=True)
+        dll(folder / name / "plug.dll", 0x8C000000, number, mulli(3, 31, 5), {})                                 # 5 x + 12000 or 13000
 
     strings, place = {}, BASE + DATA
     for key, text in {"imported": b"dlls: imported %d\n", "loaded": b"dlls: %s gave %d, load %08x, address %08x\n", "end": b"dlls: end\n",
-                      "first": b"game:\\first.dll", "second": b"game:\\second.dll"}.items():
+                      "again": b"dlls: started again with %d\n", "program": b"game:\\default.xex",
+                      "first": b"game:\\first.dll", "second": b"game:\\second.dll",
+                      "one": b"game:\\one\\plug.dll", "two": b"game:\\two\\plug.dll"}.items():
         strings[key] = (place, text)
         place += len(text) + 16 & ~15
 
@@ -145,10 +154,12 @@ def write_game(folder):
                 + mr(5, 3) + mr(6, 30) + mr(7, 29) + text("loaded") + text(name, 4) + bl("DbgPrint")
                 + lwz(3, 0x50, 1) + bl("XexUnloadImage"))
 
-    main = (ENTER + li(3, 40) + li(4, 2) + bl("add") + mr(4, 3) + text("imported") + bl("DbgPrint")
-            + use("first", 5) + use("second", 7) + use("first", 6) + use("second", 8)
-            + text("end") + bl("DbgPrint") + li(3, 1) + bl("HalReturnToFirmware") + LEAVE)
-    build(folder / "default.xex", BASE, {"main": main}, {"xboxkrnl.exe": KERNEL, "adder.dll": {"add": 1}}, strings=strings.values())
+    again = lwz(4, 0x58, 1) + text("again") + bl("DbgPrint") + li(3, 1) + bl("HalReturnToFirmware")
+    main = (ENTER + [d(14, 3, 1, 0x58)] + li(4, 4) + bl("XamLoaderGetLaunchData") + if_zero(3, again) + li(3, 40) + li(4, 2) + bl("add") + mr(4, 3) + text("imported") + bl("DbgPrint")
+            + use("first", 5) + use("second", 7) + use("first", 6) + use("second", 8) + use("one", 9) + use("two", 9)
+            + text("end") + bl("DbgPrint") + li(3, 77) + stw(3, 0x58, 1) + [d(14, 3, 1, 0x58)] + li(4, 4) + bl("XamLoaderSetLaunchData")
+            + text("program") + li(4, 0) + bl("XamLoaderLaunchTitle") + LEAVE)
+    build(folder / "default.xex", BASE, {"main": main}, {"xboxkrnl.exe": KERNEL, "xam.xex": XAM, "adder.dll": {"add": 1}}, strings=strings.values())
 
 
 if __name__ == "__main__":

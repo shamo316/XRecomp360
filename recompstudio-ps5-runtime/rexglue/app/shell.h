@@ -292,6 +292,7 @@ class RecompiledApp : public rex::app::TitleApp {
     return rex::Ok();
   }
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    if (reason == rex::kernel::TitleExitReason::kNewLaunch) return TitleApp::OnTitleExit(reason);  // a disc with several games: starts again
     exit_reason = static_cast<int>(reason);
     rex::app::RequestShutdown(0);
   }

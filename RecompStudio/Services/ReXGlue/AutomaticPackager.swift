@@ -192,9 +192,6 @@ public struct AutomaticPackager: Sendable {
         let others = try await analyzer.addAllModules(to: project, sdk: sdk)
         let modules = try await store.releases(for: project.id).first?.modules ?? []
         if modules.count > before { try await note(.fixed, "Added \(Self.count(modules.count - before, "DLL file")) of the game: \(Self.list(modules.dropFirst(before).compactMap(\.filePath))).") }
-        if let twins = Self.sameNames(modules).first {
-            throw AppError(title: "Two DLL files of the game have the same name", explanation: "They are \(Self.list(twins)). ReXGlue tells the DLL files of a game apart by their names alone.", suggestion: "Nothing is wrong with your copy, and there is nothing to download. This game does not work with XRecomp360 yet.")
-        }
         for (index, module) in modules.enumerated() {
             let missing = Self.missingLibraries(module, among: modules)
             guard !missing.isEmpty else { continue }
@@ -210,15 +207,6 @@ public struct AutomaticPackager: Sendable {
         let unknown = Set(modules.flatMap { $0.info?.imports.filter(\.isKernel) ?? [] }.flatMap { library in library.functions.filter { !$0.exportedBySDK }.map { "\(library.library) \($0.ordinal)" } }).count
         if unknown > 0 { try await note(.warning, "ReXGlue lacks \(unknown) of the console functions that this game names. See the Compatibility page.") }
         return modules
-    }
-
-    /// DLL files whose code would get the same name in the program.
-    static func sameNames(_ modules: [GameModule]) -> [[String]] {
-        let paths = modules.dropFirst().compactMap(\.filePath)
-        let groups = Dictionary(grouping: paths) { path in
-            String((((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
-        }
-        return groups.values.filter { $0.count > 1 }.map { $0.sorted() }.sorted { $0[0] < $1[0] }
     }
 
     /// The DLL files that an executable cannot be loaded without and that the game does not have. ReXGlue takes a file with either ending.
@@ -342,11 +330,12 @@ public struct AutomaticPackager: Sendable {
         throw AppError(title: "The code could not be repaired", explanation: "ReXGlue still reports new problems after \(Self.mostRounds * max(modules.count, 1)) rounds.", suggestion: "Check that the game file is complete.")
     }
 
-    /// The errors that belong to one executable. ReXGlue names the DLL that an error is in. Two DLL files can have the same address, so that alone would not tell.
+    /// The errors that belong to one executable. ReXGlue names the DLL that an error is in, with its folder when another folder holds a file of that name.
+    /// Two DLL files can have the same address, so that alone would not tell.
     static func problems(_ all: [Diagnostic], in module: GameModule) -> [Diagnostic] {
-        func name(_ path: String?) -> String? { path.map { ($0 as NSString).lastPathComponent.lowercased() } }
         guard module.isDLL else { return all.filter { $0.file == nil } }
-        return all.filter { $0.file != nil && name($0.file) == name(module.filePath) }
+        let path = module.filePath?.lowercased(), name = path.map { ($0 as NSString).lastPathComponent }
+        return all.filter { problem in problem.file.map { $0.lowercased() }.map { $0 == name || $0 == path } ?? false }
     }
 
     /// Hints for the places that code branches to although ReXGlue knows no function there.
