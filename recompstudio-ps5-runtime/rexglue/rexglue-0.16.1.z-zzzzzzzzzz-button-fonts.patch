@@ -1,0 +1,121 @@
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -291,9 +291,9 @@
+ bool ButtonIcons::IsCandidate(u32 width, u32 height, xenos::TextureFormat format) {
+   const Coding coding = CodingOf(format);
+   if (coding == Coding::kNone) return false;
+-  // A larger one is only of use when parts of it can be clear, which most surfaces of a world are not. Other sides than powers of two belong to
+-  // pictures that the title draws itself, and those would be looked at again and again.
+-  return IsSmall(width, height) || (coding != Coding::kColour && std::has_single_bit(width) && std::has_single_bit(height) && width >= 64 && height >= 32 && width <= 2048 && height <= 2048 && width * height <= 2048 * 2048);
++  // A larger one is only of use when parts of it can be clear, which most surfaces of a world are not. Without compression, other sides than
++  // powers of two belong to pictures that the title draws itself, and those would be looked at again and again. Compressed ones are never drawn.
++  return IsSmall(width, height) || (coding != Coding::kColour && (!IsPlain(coding) || (std::has_single_bit(width) && std::has_single_bit(height))) && width >= 64 && height >= 32 && width <= 2048 && height <= 2048 && width * height <= 2048 * 2048);
+ }
+ 
+ u32 ButtonIcons::Kind(const Texture& t) { return t.width | t.height << 8 | static_cast<u32>(CodingOf(t.format)) << 16; }
+--- a/src/gpu/xenos/pipeline/texture/button_letter.h
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -432,7 +432,8 @@
+ 
+ /// The buttons in a larger picture that holds many things. Each has to stand alone, with nothing between it and the next.
+ /// They count only as a set: round, of one size, and with the right letters. Buttons in the usual colours prove each other, so their letters
+-/// may be harder to see. Some titles put their letters and buttons into such a picture when they need them, so that it never holds all four.
++/// may be harder to see. Of those there can be up to four of each, as a font has them for each of its sizes and styles, and when three of the
++/// letters are certain, the fourth only has to fit best. Some titles put their letters and buttons into such a picture when they need them, so that it never holds all four.
+ /// There two are enough, in the usual colours and with clear letters, when no other sign of that size has such a colour. In a picture that is
+ /// "known" to hold buttons, upright or upside down, a single one is enough.
+ /// "colours" gets the letter that usually has the colour of each round thing, or -1.
+@@ -442,7 +443,7 @@
+     std::vector<Rgba> alone;  // with two empty pixels on each side
+     int colour;               // the letter that usually has it, or -1
+     struct Way {
+-      bool seen = false, outlined = false, fits = false, clear = false;  // whether it has the letter of its colour, and beyond doubt
++      bool seen = false, outlined = false, likely = false, fits = false, clear = false;  // whether it has the letter of its colour: rather, surely, and beyond doubt
+     };
+     std::array<Way, 2> ways{};
+   };
+@@ -491,7 +492,7 @@
+     box.left = box.top = 2, box.right = w - 2, box.bottom = h - 2;
+     if (!way.seen) {
+       const auto scores = Recognise(alone, w, h, true).scores;
+-      way.seen = true, way.clear = fits(scores, 0.7f, 0.2f), way.fits = fits(scores, 0.7f, 0.1f);
++      way.seen = true, way.clear = fits(scores, 0.7f, 0.2f), way.fits = fits(scores, 0.7f, 0.1f), way.likely = fits(scores, 0.6f, 0.1f);
+     }
+     if (outlines && !way.fits) way.outlined = true, way.fits = fits(Outlines(alone, w, h, box), 0.4f, 0.08f);
+     return way;
+@@ -518,12 +519,18 @@
+     bool good = false, flipped = false;
+     for (int way = 0; way < 2 && !good; ++way) {
+       flipped = way == 1;
+-      // By colour: exactly one of each that looks most like the letter which has this colour.
++      // By colour: each that looks most like the letter which has this colour.
+       chosen.clear(), count = {};
+-      if (all_colours)
+-        for (size_t i : alike)
+-          if (judge(buttons[i], flipped, true).fits) choose(i, static_cast<size_t>(buttons[i].colour));
+-      good = one_of_each();
++      if (all_colours) {
++        std::array<bool, 4> certain{};
++        for (size_t i : alike) {
++          const auto& judged = judge(buttons[i], flipped, true);
++          if (!judged.fits && !judged.likely) continue;
++          const size_t letter = static_cast<size_t>(buttons[i].colour);
++          choose(i, letter), certain[letter] = certain[letter] || judged.fits;
++        }
++        good = std::count(certain.begin(), certain.end(), true) >= 3 && std::all_of(count.begin(), count.end(), [](int n) { return n >= 1 && n <= 4; });
++      }
+       if (good) break;
+       // Buttons without colours: clear letters, and not one alphabet of round signs.
+       if (alike.size() >= 4 && alike.size() <= 16) {
+@@ -555,7 +562,7 @@
+     for (size_t i : chosen) {
+       used[i] = true;
+       Found f = buttons[i].at;
+-      if (buttons[i].colour >= 0 && buttons[i].ways[flipped].fits) f.letter = "ABXY"[buttons[i].colour];
++      if (buttons[i].colour >= 0 && (buttons[i].ways[flipped].fits || buttons[i].ways[flipped].likely)) f.letter = "ABXY"[buttons[i].colour];
+       f.flipped = flipped;
+       set.push_back(f);
+     }
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -391,8 +391,40 @@
+           CHECK(icons.Look(t).size() == 1);
+           CHECK(Bytes(title, kBase, length) == after);
+         }
++      }
++    }
++  }
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Buttons change that a font holds twice, in a picture of any height", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  constexpr u32 kWidth = 512, kHeight = 1356;
++  // Without compression such a picture is one that the title draws.
++  CHECK(ButtonIcons::IsCandidate(kWidth, kHeight, Format::k_DXT4_5));
++  CHECK(!ButtonIcons::IsCandidate(kWidth, kHeight, Format::k_8_8_8_8));
++  CHECK(!ButtonIcons::IsCandidate(kWidth, kHeight, Format::k_DXT1));
++  ButtonIcons::Texture t{kBase, 0, kWidth, kHeight, Format::k_DXT4_5, Endian::k8in16, {}, true};
++  t.layout = rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, kWidth / 32, kWidth, kHeight, 1, true, t.format, true, true, 0);
++  for (const bool all : {true, false}) {
++    std::vector<Rgba> sheet(kWidth * kHeight, Rgba{0, 0, 0, 0});
++    const char letters[] = {'A', 'A', 'B', 'B', 'X', 'X', all ? 'Y' : 'X', all ? 'Y' : 'X'};
++    for (const u32 size : {40u, 28u}) {
++      for (u32 i = 0; i < 8; ++i) {
++        const auto button = Button(letters[i], size);
++        for (u32 k = 0; k < button.size(); ++k) sheet[((size == 40 ? 352 : 1300) + k / size) * kWidth + 8 + i * 48 + k % size] = button[k];
+       }
+     }
++    ButtonIcons icons(title);
++    Put(title, t, sheet);
++    const u32 length = t.layout.base.level_data_extent_bytes;
++    const auto before = Bytes(title, kBase, length);
++    CHECK(icons.Look(t).size() == (all ? 1 : 0));
++    CHECK((Bytes(title, kBase, length) != before) == all);
++    CHECK(icons.Look(t).empty());
++    const auto sets = FindSets(sheet, kWidth, kHeight);
++    REQUIRE(sets.size() == (all ? 2 : 0));
++    for (const auto& set : sets) CHECK(set.size() == 8);
+   }
+ }
+ 
