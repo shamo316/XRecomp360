@@ -213,15 +213,22 @@ enum TestImages {
         func put(_ bytes: [UInt8], _ offset: Int) { image.replaceSubrange(offset..<offset + bytes.count, with: bytes) }
         put(Array("MICROSOFT*XBOX*MEDIA".utf8), volume * sector)
         put(little(root, 4) + little(sector, 4), volume * sector + 20)
-        var entry = 0
-        for (index, (name, content)) in files.sorted(by: { $0.key.lowercased() < $1.key.lowercased() }).enumerated() {
-            let next = (entry + 14 + name.utf8.count + 3) & ~3
-            let start = image.count / sector
-            put(little(0, 2) + little(index + 1 < files.count ? next / 4 : 0, 2) + little(start, 4) + little(content.count, 4) + [0x80, UInt8(name.utf8.count)] + Array(name.utf8), root * sector + entry)
-            image.append(content)
-            image.append(Data(count: (sector - content.count % sector) % sector))
-            entry = next
+        /// Fills the table of one folder. A name with / belongs into a folder of its own.
+        func fill(_ table: Int, _ files: [String: Data]) {
+            let folders = Dictionary(grouping: files.filter { $0.key.contains("/") }) { String($0.key.prefix { $0 != "/" }) }
+            let names = (files.keys.filter { !$0.contains("/") } + folders.keys).sorted { $0.lowercased() < $1.lowercased() }
+            var entry = 0
+            for (index, name) in names.enumerated() {
+                let next = (entry + 14 + name.utf8.count + 3) & ~3, start = image.count / sector, inside = folders[name]
+                let content = inside == nil ? files[name] ?? Data() : Data(count: sector)
+                put(little(0, 2) + little(index + 1 < names.count ? next / 4 : 0, 2) + little(start, 4) + little(content.count, 4) + [inside == nil ? 0x80 : 0x10, UInt8(name.utf8.count)] + Array(name.utf8), table * sector + entry)
+                image.append(content)
+                image.append(Data(count: (sector - content.count % sector) % sector))
+                if let inside { fill(start, Dictionary(uniqueKeysWithValues: inside.map { (String($0.key.dropFirst(name.count + 1)), $0.value) })) }
+                entry = next
+            }
         }
+        fill(root, Dictionary(uniqueKeysWithValues: files.map { ($0.key, $0.value) }))
         return image
     }
 

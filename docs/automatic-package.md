@@ -119,7 +119,12 @@ Some games keep part of their code in DLL files. They are on the game's disc, so
 - ReXGlue puts a table for calls behind each program in the game's memory. When another DLL lies there, the app chooses a free place and writes it to the manifest as `function_table_base`.
 - ReXGlue 0.15.0 does not load the DLL files that the main program names. `rexglue-0.16.0.patch` adds that, and the table of linked DLL files.
 - When ReXGlue writes an address into a DLL's import table, it gives the page its old protection back. The PS5's memory code could not tell the old one, so up to version 0.4.4 the page became unreadable and the game crashed when the DLL started. Halo 3 did so on Linux and, with the PS5's answer copied, on a Mac. With the repair it reaches its main menu on the Mac. On a PS5 it now gets past that place with version 0.4.5, and stopped about 27 seconds after its start with another crash. That one is repaired too, and it plays on a PS5 with version 0.5.3. Rainbow Six: Vegas works on a PS5 with version 0.5.0.
-- `rexglue/tests/run-dlls.sh` builds and runs a made-up game with three DLL files on Linux.
+- `rexglue/tests/run-dlls.sh` builds and runs a made-up game with five DLL files on Linux. At its end the game starts itself again, see the next section.
+- Two DLL files can have the same name in different folders, as in The Orange Box. ReXGlue then names their code after the whole path. The game loads each one by its path.
+
+## Several games on one disc
+
+The Orange Box starts with a menu for five games. To play one, the program starts itself again and hands over which game to run. ReXGlue ended the program there. With `rexglue/rexglue-0.16.0.z-zzzz-new-launch.patch` it starts again in the same process and gets what it handed over. A game that wants to start another program of its disc still ends, because only `default.xex` is translated, and the log then names that program. On the Mac the menu and all five games start with the right picture. It has not run on a PS5.
 
 ## Games on several discs
 
@@ -180,6 +185,8 @@ ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.16.0.patch` m
 **Late pictures.** A game for 30 pictures a second lets the graphics processor wait until a picture has lasted two refreshes of the screen, 33 ms. A picture that is only slightly late then waits for the third one, so a scene that needs 36 ms falls from 30 to 20 pictures a second at once. The logs of version 0.5.3 show such steps in the heavy scenes of Halo 3 and Splinter Cell: Blacklist. The screen of the PS5 shows finished pictures by itself, so a late picture does not need to wait. The game now gets its next refresh at once, and the real one is left out (`src/gpu/xenos/host/late_pictures.h` in the same patch). At most one refresh comes early and their number stays the same, so the game keeps its speed. In Halo 3 on a Mac, with pictures that were late, this wait fell from about 7 ms to less than 0.1 ms per picture. A game that waits on its own processor threads instead does not profit. `gpu.vulkan.late_pictures_at_once=false` in `settings.txt` turns it off.
 
 Two smaller waits changed too. Games wait for each other's threads in short loops with a special pause, which ReXGlue left out. Such a loop took computing time from the other thread on the same core. The pause is back in the translated code, so a game has to be made again for it. And a game that asks what is visible, and does nothing until the answer comes, now gets it within about 0.1 ms after it is ready instead of 1 ms. Every 10 seconds `game.log` has a line "Waits" with the time spent on these waits and the number of late pictures that went on at once. Games run noticeably smoother on a PS5 with version 0.5.4, but the share of each change was not measured there. Pictures that need more than 33 ms of real work still come more slowly than 30 a second.
+
+**Sound that hangs.** The console's sound library mixes with two or more threads, which meet at the end of every piece of sound. Each sets a mark and watches until all marks are cleared again. On an Xbox 360 each of these threads has a processor for itself. Here the system can pause one for a moment, and when the next piece begins within that moment, the thread misses the cleared marks and all of them wait forever. The sound stops, and a game that waits for a sound stops with it. The Orange Box did so in its menu on a busy Mac. With `rexglue/rexglue-0.16.0.z-zzzz-sound-threads.patch` a piece of sound begins only when the helper threads of the last one are back, for at most 30 ms. This holds for every game with this library.
 
 **Network.** A game can open a network connection even when it is played alone. An Xbox 360 always allows that, also without a network. Forza Motorsport 3 sets up its network part before the first race and crashed there on a PS5. When the same call is refused on a Mac, the game crashes at the same place. With `rexglue/rexglue-0.16.0.z-offline-sockets.patch` a refused connection acts like one of a console without a network: what the game sends is lost and nothing arrives. The log then has the line "The host refuses to open a socket" with the error of the system. A PS5 with version 0.5.2 wrote that line with error 13, and the game went on into the race.
 
@@ -258,7 +265,6 @@ On a Mac the game stopped at the same place as on the PS5, and its sound thread 
 
 - See how a game plays. Wrong graphics, wrong speed, stutter and most crashes need a person who looks, and a fix written for that game. Such a fix can then go into a profile, and is automatic from then on.
 - Games with more than one full program, such as a second one for multiplayer. The package holds `default.xex` and its DLL files, and the app warns.
-- Games with two DLL files of the same name in different folders. It stops before the build.
 - Instructions that ReXGlue cannot translate. It warns.
 
 ## A fix in a profile

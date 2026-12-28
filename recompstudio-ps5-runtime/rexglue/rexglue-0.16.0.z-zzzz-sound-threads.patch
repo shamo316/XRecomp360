@@ -1,0 +1,210 @@
+--- a/include/rex/kernel/object/semaphore_object.h
++++ b/include/rex/kernel/object/semaphore_object.h
+@@ -17,6 +17,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ 
+ #include <rex/assert.h>
+@@ -53,6 +54,10 @@
+   /** Host semaphore that carries the count and wakes waiters. */
+   PublishedPtr<rex::platform::Semaphore> semaphore;
+   u32 maximum_count = 0;
++  /** Threads that wait on this semaphore alone at the moment. */
++  std::atomic<i32> waiting_threads{0};
++  /** Sound frames in a row for which the helper threads did not come back in time. */
++  std::atomic<u32> late_sound_frames{0};
+ 
+   /**
+    * Releases a semaphore.
+@@ -61,6 +66,25 @@
+    * @return True when the release stayed within the maximum count.
+    */
+   REX_KERNEL_API bool Release(i32 release_count, i32* out_previous_count);
++
++  /**
++   * The calling thread starts to mix a sound frame, so the next semaphore it releases wakes the
++   * helper threads of the mix.
++   */
++  static void NoteSoundFrame();
++  /** Returns whether the calling thread noted a sound frame since the last call. */
++  static bool TakeSoundFrame();
++  /**
++   * Waits a short time until the helper threads of the last sound frame are back at the semaphore.
++   *
++   * The sound library of the console ends each frame with a barrier in which every thread sets a
++   * byte and spins until all bytes are set or are cleared again. Its threads have a processor of
++   * their own on the console. Here the host can pause one while it spins, and when the next frame
++   * starts within the pause, the thread never sees the cleared bytes and all of them spin forever.
++   *
++   * @param count The helper threads about to be released.
++   */
++  void AwaitHelpers(i32 count);
+ };
+ 
+ }  // namespace rex::kernel
+--- a/src/kernel/object/object.cpp
++++ b/src/kernel/object/object.cpp
+@@ -241,6 +241,30 @@
+   }
+ }
+ 
++namespace {
++
++/** Counts the calling thread as a waiter of a semaphore, also when a stop unwinds the wait. */
++class WaitingCount {
++ public:
++  explicit WaitingCount(SemaphoreObject* semaphore) : semaphore_(semaphore) {
++    if (semaphore_) {
++      semaphore_->waiting_threads.fetch_add(1, std::memory_order_acq_rel);
++    }
++  }
++  ~WaitingCount() {
++    if (semaphore_) {
++      semaphore_->waiting_threads.fetch_sub(1, std::memory_order_acq_rel);
++    }
++  }
++  WaitingCount(const WaitingCount&) = delete;
++  WaitingCount& operator=(const WaitingCount&) = delete;
++
++ private:
++  SemaphoreObject* semaphore_;
++};
++
++}  // namespace
++
+ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u32 wait_reason,
+               [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+   WaitTarget target = TargetOf(runtime, object);
+@@ -250,6 +274,7 @@
+   const auto timeout = TimeoutOf(opt_timeout);
+   KernelThread::CheckStop();
+   KernelThread::WriteKernelTime();
++  const WaitingCount waiting(std::get_if<SemaphoreObject>(&object.GetData()));
+   auto result = WaitGuest(
+       alertable, timeout,
+       [&](std::chrono::milliseconds left) {
+--- a/src/kernel/object/semaphore_object.cpp
++++ b/src/kernel/object/semaphore_object.cpp
+@@ -10,9 +10,12 @@
+  */
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <limits>
++#include <utility>
+ 
+ #include <rex/logging/log_category.h>
++#include <rex/kernel/object/kernel_thread.h>
+ #include <rex/kernel/object/semaphore_object.h>
+ #include <rex/platform/sync.h>
+ 
+@@ -31,6 +34,32 @@
+   semaphore = rex::platform::Semaphore::Create(static_cast<i32>(count), static_cast<i32>(limit));
+ }
+ 
++namespace {
++thread_local bool starts_sound_frame = false;
++}  // namespace
++
++void SemaphoreObject::NoteSoundFrame() { starts_sound_frame = true; }
++
++bool SemaphoreObject::TakeSoundFrame() { return std::exchange(starts_sound_frame, false); }
++
++void SemaphoreObject::AwaitHelpers(i32 count) {
++  constexpr std::chrono::milliseconds kLongest{30};
++  constexpr u32 kLateFrames = 3;
++  if (waiting_threads.load(std::memory_order_acquire) >= count ||
++      late_sound_frames.load(std::memory_order_relaxed) >= kLateFrames) {
++    return;
++  }
++  const auto deadline = std::chrono::steady_clock::now() + kLongest;
++  while (std::chrono::steady_clock::now() < deadline) {
++    KernelThread::SleepFor(std::chrono::microseconds(20));
++    if (waiting_threads.load(std::memory_order_acquire) >= count) {
++      late_sound_frames.store(0, std::memory_order_relaxed);
++      return;
++    }
++  }
++  late_sound_frames.fetch_add(1, std::memory_order_relaxed);
++}
++
+ bool SemaphoreObject::Release(i32 release_count, i32* out_previous_count) {
+   i32 previous_count = 0;
+   const bool success = semaphore->Release(release_count, &previous_count);
+--- a/src/kernel/xboxkrnl/xboxkrnl_audio.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_audio.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <rex/memory/mapped_ptr.h>
+ #include <rex/kernel/object/kernel_thread.h>
++#include <rex/kernel/object/semaphore_object.h>
+ #include <rex/logging/log_category.h>
+ #include "kernel/categories.h"
+ #include <rex/ppc/hook.h>
+@@ -44,6 +45,7 @@
+   REX_ASSERT((driver_ptr.GetGuestAddress() & 0xFFFF0000) == 0x41550000);
+ 
+   rex::kernel::KernelThread::SleepFor(std::chrono::microseconds(1));
++  SemaphoreObject::NoteSoundFrame();
+ 
+   *out_ptr = 0;
+   return X_ERROR_SUCCESS;
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -602,6 +602,9 @@
+     return 0;
+   }
+ 
++  if (SemaphoreObject::TakeSoundFrame()) {
++    sem->AwaitHelpers(static_cast<i32>(adjustment));
++  }
+   i32 previous_count = 0;
+   [[maybe_unused]] bool success = sem->Release(static_cast<i32>(adjustment), &previous_count);
+   return static_cast<u32>(previous_count);
+--- a/tests/unit/kernel/sync_test.cpp
++++ b/tests/unit/kernel/sync_test.cpp
+@@ -106,6 +106,41 @@
+   });
+ }
+ 
++REX_TEST_CASE("semaphores: a sound frame starts when the helper of the last one is back",
++              "[kernel][semaphores][audio]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 sem = c.Alloc(0x14);
++    const u32 mask = c.Alloc(4);
++    c.Kernel("KeInitializeSemaphore", {sem, 0, 9});
++    auto frames = std::make_shared<std::atomic<int>>(0);
++    const u32 helper = c.Spawn([sem, frames](Caller& o) {
++      for (int i = 0; i < 2; i++) {
++        o.Kernel("KeWaitForSingleObject", {sem, 0, 0, 0, 0});
++        rex::platform::SleepFor(std::chrono::milliseconds(8));
++        frames->fetch_add(1);
++      }
++      o.Kernel("KeWaitForSingleObject", {sem, 0, 0, 0, 0});
++    });
++    for (int i = 0; i < 3; i++) {
++      c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++      c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++      CHECK(frames->load() == i);
++    }
++    CHECK(c.Kernel("NtWaitForSingleObjectEx", {helper, 0, 0, 0}) == 0);
++
++    // Nobody waits any more, so the release goes on after a short time, and soon at once.
++    for (int i = 0; i < 4; i++) {
++      c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++      c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++    }
++    const auto start = std::chrono::steady_clock::now();
++    c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
++    c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
++    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(20));
++  });
++}
++
+ REX_TEST_CASE("read/write locks: an exclusive release wakes a waiting writer",
+               "[kernel][read_write_locks]") {
+   KernelFixture fixture;
