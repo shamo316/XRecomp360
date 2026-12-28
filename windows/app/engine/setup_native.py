@@ -1,9 +1,9 @@
 """The setup without Linux. What needs Linux to build is the same for every game, so it comes with the app as tools.zip (native/package.sh).
 Only the two package tools are downloaded: they belong to their own publishers, and UltraPack must not come with this app."""
-import os, platform, shutil, subprocess, time, zipfile
+import os, platform, shutil, time, zipfile
 
 import setup
-from base import APP, OWN_GROUP, SDK_VERSION, STATE, TOOLS, AppError, memory, read_json, remove, rename, size_text, write_json
+from base import APP, SDK_VERSION, STATE, TOOLS, AppError, memory, read_json, remove, rename, run_installer, size_text, write_json
 
 STEPS = [("check", "Check this PC"), ("unpack", "Unpack the PS5 tools"), ("ultrapack", "Get PS5 UltraPack"), ("packwright", "Get Packwright"), ("finish", "Check the result")]
 GITHUB = setup.GITHUB
@@ -100,12 +100,13 @@ class Setup(setup.Setup):
         self.extract(self.fetch(ULTRAPACK), os.path.join(PACKAGE_TOOLS, "ultrapack"))
 
     def packwright(self):
-        """Its installer is the only form for Windows. It installs for this person only and into the folder of this app, so Windows asks for no permission."""
+        """Its installer is the only form for Windows. It installs for this person only and into the folder of this app, so Windows asks for no permission.
+        It opens Packwright at its end, also with /VERYSILENT, and has no setting against that."""
         target = os.path.join(PACKAGE_TOOLS, "packwright")
         file = self.fetch(PACKWRIGHT)
         remove(target)
         self.event("activity", {"text": "Installing Packwright"})
-        code = subprocess.run([file, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/MERGETASKS=!desktopicon", f"/DIR={os.path.normpath(target)}"], stdin=subprocess.DEVNULL, **OWN_GROUP).returncode
+        code = run_installer([file, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/MERGETASKS=!desktopicon", f"/DIR={os.path.normpath(target)}"])
         if code:
             raise AppError("Packwright could not be installed", f"Its installer ended with code {code}.", "Choose Continue Setup to try again.")
 

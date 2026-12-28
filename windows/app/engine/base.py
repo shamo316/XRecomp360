@@ -257,6 +257,19 @@ def is_server(pid):
     return bool(known) and code.value == 259 and os.path.normcase(name.value) == os.path.normcase(sys.executable)
 
 
+def run_installer(command):
+    """Runs an installer for Windows. A program that it opens at its end is closed at once, together with everything else that it left running."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **OWN_GROUP)
+    kernel.AssignProcessToJobObject(job, ctypes.c_void_p(int(process._handle)))  # everything it starts from here on belongs to the job too
+    code = process.wait()
+    kernel.TerminateJobObject(job, 0)
+    kernel.CloseHandle(job)
+    return code
+
+
 def hold_children():
     """Puts this process into a job of Windows that ends all its programs when it ends in any way, so that no compiler keeps running unseen."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
