@@ -10,7 +10,7 @@ import Testing
     let sandbox: Sandbox
     let store: ProjectStore
     let recompiler: Recompiler
-    let sdk = SDKInstallation(folder: LiveSDK.folder, version: "0.16.0", commit: SDKCatalog.current.commit, kind: .chosenFolder)
+    let sdk = SDKInstallation(folder: LiveSDK.folder, version: "0.16.1", commit: SDKCatalog.current.commit, kind: .chosenFolder)
 
     init() throws {
         sandbox = try Sandbox()
@@ -48,6 +48,19 @@ import Testing
         }
         try await store.saveRun(ToolRun(kind: .codegen, command: "c", folder: project.rexFolder, endedAt: Timestamp.now(), exitCode: 0, outcome: .succeeded), diagnostics: [], for: project.id)
         return project
+    }
+
+    /// The build takes only the changes that carry the version of the app's ReXGlue. A repair that was made for the version before would be left out without a word.
+    @Test func everyPatchIsForTheReXGlueOfTheApp() throws {
+        let folder = LiveSDK.repository.appending(path: "recompstudio-ps5-runtime/rexglue"), version = SDKCatalog.current.version
+        let patches = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".patch") && !$0.hasPrefix("rexglue-0.15.0") }
+        #expect(patches.contains("rexglue-\(version).patch"))
+        #expect(patches.filter { !$0.hasPrefix("rexglue-\(version).") } == [])
+        let own = try FileManager.default.contentsOfDirectory(atPath: AppData.folder.appending(path: "sdk-patches").path)
+        #expect(own == ["\(version)-mac.patch"])
+        for script in ["build.sh", "build-game.sh", "build-on-mac.sh"] {
+            #expect(try String(contentsOf: folder.appending(path: script), encoding: .utf8).contains("REXGLUE_VERSION:-\(version)}"), "\(script)")
+        }
     }
 
     @Test func goesFromGameToPackage() async throws {

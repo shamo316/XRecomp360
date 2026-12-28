@@ -5843,22 +5843,6 @@
    [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
    [[nodiscard]] Result<ScopeGuard> StartHostThread(
        std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
---- a/src/shadergen/hlsl_translator.cpp
-+++ b/src/shadergen/hlsl_translator.cpp
-@@ -631,8 +631,13 @@ std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperan
-   folded = true;
-   std::string text = FormatFloat(value);
-   // The text has to read back as the same float whether the compiler rounds it once or twice.
-+#if REX_PLATFORM_MAC
-+  // std::from_chars reads floating point only from macOS 26 on.
-+  const double parsed = std::strtod(text.c_str(), nullptr);
-+#else
-   double parsed = 0.0;
-   std::from_chars(text.data(), text.data() + text.size(), parsed);
-+#endif
-   if (static_cast<f32>(parsed) != value || std::signbit(parsed) != std::signbit(value)) {
-     return std::format("asfloat(0x{:X}u)", std::bit_cast<u32>(value));
-   }
 --- a/src/ui/CMakeLists.txt
 +++ b/src/ui/CMakeLists.txt
 @@ -22,6 +22,15 @@ add_library(

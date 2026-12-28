@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Links ReXGlue 0.16.0 with the PS5 changes, one recompiled executable and its DLL files into one program. ../build.sh calls it.
+# Links ReXGlue 0.16.1 with the PS5 changes, one recompiled executable and its DLL files into one program. ../build.sh calls it.
 # The way the modules are linked was tried on Linux first: tools/static-prototype of PS5 RecompForge.
 cmake_minimum_required(VERSION 3.25)
 project(recompforge_rex LANGUAGES C CXX)
 
-set(REXSDK_DIR "" CACHE PATH "ReXGlue 0.16.0 source with the PS5 changes")
+set(REXSDK_DIR "" CACHE PATH "ReXGlue 0.16.1 source with the PS5 changes")
 set(GENERATED_DIR "" CACHE PATH "Folder written by rexglue codegen")
 set(GAME_NAME "" CACHE STRING "ReXGlue project name")
 set(APP_ID LINUX CACHE STRING "The saves of each app have their own folder")
@@ -127,7 +127,7 @@ if(EXISTS "${GENERATED_DIR}/dll_targets.cmake")
   list(LENGTH dll_names count)
   list(LENGTH dll_folders folder_count)
   if(NOT count EQUAL folder_count)
-    message(FATAL_ERROR "${GENERATED_DIR}/dll_targets.cmake is not in the form of ReXGlue 0.16.0")
+    message(FATAL_ERROR "${GENERATED_DIR}/dll_targets.cmake is not in the form of ReXGlue 0.16.1")
   endif()
 endif()
 if(dll_names)

@@ -14,7 +14,7 @@ final class AcceptanceUITests: XCTestCase {
         try write("ext/ext_manifest.toml", Data("""
             [project]
             name = "ext"
-            sdk_version = "0.16.0"
+            sdk_version = "0.16.1"
             game_root = "../game"
             [entrypoint]
             file_path = "../game/default.xex"
@@ -224,7 +224,7 @@ final class AcceptanceUITests: XCTestCase {
     // MARK: Recompiler
 
     private static let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
-    private static let sdk = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.16.0/mac-arm64")
+    private static let sdk = repository.appending(path: "ThirdParty/rexglue-prebuilt-0.16.1/mac-arm64")
     /// Made by tools/uitest.sh, because the test runner itself is sandboxed.
     private static let executables = repository.appending(path: "DerivedData/synthetic")
 
@@ -234,7 +234,7 @@ final class AcceptanceUITests: XCTestCase {
         create("Good game", game: Self.executables.appending(path: "good").path)
         section("recompiler")
         XCTAssertTrue(element("recompiler.sdk").waitForExistence(timeout: 180), app.debugDescription)
-        let tool = root.appending(path: "Support/SDKs/0.16.0-f46d2b82/bin/rexglue")
+        let tool = root.appending(path: "Support/SDKs/0.16.1-62ca06cc/bin/rexglue")
         XCTAssertTrue(FileManager.default.fileExists(atPath: tool.path))
         XCTAssertLessThan(getxattr(tool.path, "com.apple.quarantine", nil, 0, 0, 0), 0, "The SDK has a quarantine mark")
 

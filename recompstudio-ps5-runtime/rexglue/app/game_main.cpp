@@ -266,7 +266,7 @@ void RunGame(const char* argument) {
 
 int main(int argc, char** argv) {
   OpenLog("game.log");
-  Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.0");
+  Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.1");
   Say("Program made with version " APP_VERSION " of the Mac app");
   WatchForCrashes();
   say_threads = WhatRuns::SayNow;

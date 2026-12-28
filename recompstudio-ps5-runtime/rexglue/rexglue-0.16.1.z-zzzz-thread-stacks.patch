@@ -3,31 +3,27 @@
 @@ -159,6 +159,11 @@ union PageEntry {
    struct {
      /** Base page of the allocated region in pages of the heap's page size. */
-     u32 base_address : 20;
+     u64 base_address : 20;
 +    /**
 +     * How much of a committed page counts against the title memory budget, in 4 KB units. Only
 +     * heaps with pages of 4 KB and 64 KB count.
 +     */
-+    u32 title : 12;
++    u64 title : 12;
      /** Page count of the allocated region in pages of the heap's page size. */
-     u32 region_page_count : 20;
+     u64 region_page_count : 20;
      /** MemoryProtectFlag bits given at allocation. */
-@@ -167,11 +172,11 @@ union PageEntry {
-     u32 current_protect : 4;
+@@ -167,9 +172,7 @@ union PageEntry {
+     u64 current_protect : 4;
      /** MemoryAllocationFlag bit mask of the page state. */
-     u32 state : 2;
+     u64 state : 2;
 -    /** Set on a committed page that counts against the title memory budget. */
--    u32 title : 1;
--    u32 reserved : 13;
-+    u32 reserved : 2;
+-    u64 title : 1;
+-    u64 reserved : 13;
++    u64 reserved : 2;
    };
  };
-+// qword has to hold every field, because an entry is written through it.
-+static_assert(sizeof(PageEntry) == sizeof(u64));
- 
- class REX_KERNEL_API BaseHeap {
-  public:
-@@ -257,6 +262,17 @@ class REX_KERNEL_API BaseHeap {
+ static_assert(sizeof(PageEntry) == 8);
+@@ -258,6 +261,17 @@ class REX_KERNEL_API BaseHeap {
    virtual bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
                                 bool top_down, u32* out_address);
  

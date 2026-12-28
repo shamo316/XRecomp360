@@ -3,11 +3,11 @@
 # Runs the made-up game of ../tools/make_dll_test.py, which has five DLL files and starts itself again, on x86-64 Linux with a simulated console. It starts on the Mac.
 # usage: run-dlls.sh [<folder to keep the project in>]
 set -e
-cd "$(dirname "$0")/.."; REXGLUE=${REXGLUE:-../../ThirdParty/rexglue-prebuilt-0.16.0/mac-arm64/bin/rexglue}
+cd "$(dirname "$0")/.."; REXGLUE=${REXGLUE:-../../ThirdParty/rexglue-prebuilt-0.16.1/mac-arm64/bin/rexglue}
 if [ "$1" ]; then mkdir -p "$1"; P=$(cd "$1" && pwd); else P=$(mktemp -d); trap 'rm -rf "$P"' EXIT; fi
 mkdir -p "$P/project"; python3 tools/make_dll_test.py "$P/game"
 {
-  printf '[project]\nname = "dlls"\nsdk_version = "0.16.0"\ngame_root = "%s"\n[entrypoint]\nfile_path = "%s/default.xex"\nout_directory_path = "generated/default"\n' "$P/game" "$P/game"
+  printf '[project]\nname = "dlls"\nsdk_version = "0.16.1"\ngame_root = "%s"\n[entrypoint]\nfile_path = "%s/default.xex"\nout_directory_path = "generated/default"\n' "$P/game" "$P/game"
   for name in adder first second one/plug two/plug; do printf '[[modules]]\nfile_path = "%s/%s.dll"\nguest_path = "game:/%s.dll"\nout_directory_path = "generated/%s"\n' "$P/game" $name $name $(echo $name | tr / _); done
 } > "$P/project/dlls_manifest.toml"
 "$REXGLUE" codegen "$P/project/dlls_manifest.toml" > "$P/codegen.log" 2>&1 || { cat "$P/codegen.log"; exit 1; }

@@ -6,7 +6,7 @@ The first time, the page **Make .pkg**, on which the app opens, shows **Set Up**
 
 - Our own PS5 runtime as source, GPL-3.0, in `Contents/Resources/PS5Runtime` with its licence.
 - The helper `xexinfo`, linked to the BSD libraries of ReXGlue, in `Contents/Helpers`.
-- The Mac package of ReXGlue 0.16.0 in `Contents/Resources`, because ReXGlue published none for it. See [dependencies.md](dependencies.md).
+- The Mac package of ReXGlue 0.16.1 in `Contents/Resources`, with this project's repairs, which ReXGlue's own package does not have. See [dependencies.md](dependencies.md).
 - The setup scripts, in `SDKData/ps5-setup`.
 
 It contains none of the other tools. `Services/PS5/PS5SetupCatalog.swift` lists each one with its address, licence, and checksum or commit, and the page shows the list before anything is downloaded. Ubuntu packages are the exception to the fixed versions: `apt` gets the current ones and checks their signatures.

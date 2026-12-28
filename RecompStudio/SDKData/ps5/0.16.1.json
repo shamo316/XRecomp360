@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "sdk_version": "0.16.0",
-  "sdk_commit": "f46d2b821c3339c5c00bf5f486ef08365a8a5042",
+  "sdk_version": "0.16.1",
+  "sdk_commit": "62ca06cdb403dcd7c3b87407d8295d6ec90d5e60",
   "areas": [
     {
       "id": "entry",

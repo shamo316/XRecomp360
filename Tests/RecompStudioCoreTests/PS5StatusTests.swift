@@ -3,7 +3,7 @@ import Testing
 @testable import RecompStudioCore
 
 struct PS5StatusTests {
-    private func apply(_ areas: String, version: String = "0.16.0", format: Int = 1) throws -> PS5Overview {
+    private func apply(_ areas: String, version: String = "0.16.1", format: Int = 1) throws -> PS5Overview {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -21,7 +21,7 @@ struct PS5StatusTests {
         #expect(Set(overview.areas.map(\.id)).count == 18)
         #expect(overview.count(.missing) == 18)
         #expect(overview.areas.allSatisfy { !$0.interface.isEmpty && !$0.work.isEmpty && !$0.sdkChange.isEmpty })
-        #expect(overview.sdkCommit == "f46d2b821c3339c5c00bf5f486ef08365a8a5042")
+        #expect(overview.sdkCommit == "62ca06cdb403dcd7c3b87407d8295d6ec90d5e60")
     }
 
     /// The Linux prototype linked and started the modules, and that must not move any PS5 area.

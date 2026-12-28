@@ -9,7 +9,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd); SOURCE=$1; GENERATED=$2; GAME=$3; FILES=$4; WORK=$5; OUT=$6; DRIVER=$7; VULKAN=$8
 APP_ID=${APP_ID:-PPSA99872}; APP_TITLE=${APP_TITLE:-RecompForge picture test}
 TOOLS=${PS5_PAYLOAD_SDK:?Set PS5_PAYLOAD_SDK to the folder of ps5-payload-sdk}
-VERSION=${REXGLUE_VERSION:-0.16.0}; mkdir -p "$WORK"
+VERSION=${REXGLUE_VERSION:-0.16.1}; mkdir -p "$WORK"
 # The program is linked with every library in sdk/out, so none of another version of ReXGlue may be left there. Up to V0.4.5 no version was written down.
 # The same goes for a change of the compiler, because Clang cannot load a header that another one compiled.
 # The setup adds the same Clang for ARM. The toolkit's programs ask llvm-config where Clang is.

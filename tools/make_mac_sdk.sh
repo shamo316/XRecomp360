@@ -1,11 +1,11 @@
 #!/bin/sh
-# Builds the Mac package of ReXGlue that the app carries, because ReXGlue has published none for 0.16.0: its own build stops at a function that needs
-# macOS 26. The source is the unchanged tag with RecompStudio/SDKData/sdk-patches/0.16.0-mac.patch. The patch also holds repairs for games. It publishes nothing and changes nothing in the source folder.
-# Needs CMake, Ninja, Xcode and the Vulkan SDK in VULKAN_SDK. The package goes to ThirdParty/rexglue-prebuilt-0.16.0, and its SHA-256 belongs into SDKCatalog.swift.
-# usage: tools/make_mac_sdk.sh [folder with the source of the tag, by default ThirdParty/rexglue-sdk-0.16.0]
+# Builds the Mac package of ReXGlue that the app carries, because ReXGlue's own package lacks this project's repairs for games.
+# The source is the unchanged tag with RecompStudio/SDKData/sdk-patches/0.16.1-mac.patch. It publishes nothing and changes nothing in the source folder.
+# Needs CMake, Ninja, Xcode and the Vulkan SDK in VULKAN_SDK. The package goes to ThirdParty/rexglue-prebuilt-0.16.1, and its SHA-256 belongs into SDKCatalog.swift.
+# usage: tools/make_mac_sdk.sh [folder with the source of the tag, by default ThirdParty/rexglue-sdk-0.16.1]
 set -e
 export TZ=UTC LC_ALL=C
-VERSION=0.16.0; ROOT=$(cd "$(dirname "$0")/.." && pwd); SOURCE=$(cd "${1:-$ROOT/ThirdParty/rexglue-sdk-$VERSION}" && pwd)
+VERSION=0.16.1; ROOT=$(cd "$(dirname "$0")/.." && pwd); SOURCE=$(cd "${1:-$ROOT/ThirdParty/rexglue-sdk-$VERSION}" && pwd -P)
 : "${VULKAN_SDK:?Set VULKAN_SDK, for example by the setup-env.sh of the Vulkan SDK}"
 COMMIT=$(sed -n 's/^ *commit: "\([0-9a-f]*\)".*/\1/p' "$ROOT/RecompStudio/Services/ReXGlue/SDKCatalog.swift")
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git -C "$SOURCE" status --porcelain --ignore-submodules=none)" ] || { echo "$SOURCE is not the unchanged source at $COMMIT"; exit 1; }

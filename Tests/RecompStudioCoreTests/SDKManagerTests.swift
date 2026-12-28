@@ -13,7 +13,7 @@ import Testing
 
     /// Looks like an SDK, but its tool only prints a version.
     @discardableResult
-    private func fakeSDK(_ path: String, version: String = "0.16.0", script: String? = nil) throws -> URL {
+    private func fakeSDK(_ path: String, version: String = "0.16.1", script: String? = nil) throws -> URL {
         let tool = try sandbox.file("\(path)/bin/rexglue", "#!/bin/sh\n\(script ?? "echo \(version); echo A licence line")\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
         try sandbox.file("\(path)/lib/cmake/rexglue/rexglueConfig.cmake", "")
@@ -22,14 +22,14 @@ import Testing
 
     /// A release whose package is a local file.
     private func release(_ package: URL, sha256: String) -> SDKCatalog.Release {
-        SDKCatalog.Release(version: "0.16.0", commit: String(repeating: "a", count: 40), packageName: package.lastPathComponent, packageBytes: 0, packageSHA256: sha256,
-                           packageRoot: "mac-arm64", sourceURL: package, sourceTag: "v0.16.0")
+        SDKCatalog.Release(version: "0.16.1", commit: String(repeating: "a", count: 40), packageName: package.lastPathComponent, packageBytes: 0, packageSHA256: sha256,
+                           packageRoot: "mac-arm64", sourceURL: package, sourceTag: "v0.16.1")
     }
 
     @Test func addsAFolderAndKeepsIt() async throws {
         try fakeSDK("pack/\(SDKCatalog.preset)")
         let sdk = try await manager().add(folder: sandbox.url("pack"))
-        #expect(sdk.version == "0.16.0" && sdk.commit == nil && sdk.kind == .chosenFolder)
+        #expect(sdk.version == "0.16.1" && sdk.commit == nil && sdk.kind == .chosenFolder)
         let again = manager()
         #expect(try await again.installed() == [sdk])
         try await again.add(folder: sdk.folder)
@@ -83,7 +83,7 @@ import Testing
         let good = release(zip, sha256: try #require(try await FileFingerprinter.fingerprint(zip).sha256))
         let sdk = try await manager.installPackage(good) { _ in }
         #expect(sdk.kind == .prebuilt && sdk.commit == good.commit && sdk.packageSHA256 == good.packageSHA256)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("support/SDKs").path) == ["0.16.0-aaaaaaaa"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.url("support/SDKs").path) == ["0.16.1-aaaaaaaa"])
     }
 
     /// A new version of the app can carry another package of the same ReXGlue version.

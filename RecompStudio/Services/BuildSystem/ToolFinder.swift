@@ -15,7 +15,7 @@ public enum BuildTool: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// The oldest version ReXGlue 0.16.0 accepts, from its getting started page and CMake files.
+    /// The oldest version ReXGlue 0.16.1 accepts, from its getting started page and CMake files.
     public var minimum: ToolVersion? {
         switch self {
         case .cmake: ToolVersion("3.25")

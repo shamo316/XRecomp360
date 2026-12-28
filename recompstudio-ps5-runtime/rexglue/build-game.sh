@@ -7,7 +7,7 @@
 # ../graphics/build-on-mac.sh must have run first. usage: build-game.sh <project folder> <game name> <app id> <title> [<folder with the game's files> test]
 set -e
 # The project must be recompiled with the same version of ReXGlue. Its source is in /root/sdk-<version> of the virtual machine.
-VERSION=${REXGLUE_VERSION:-0.16.0}; SDK=/root/sdk-$VERSION
+VERSION=${REXGLUE_VERSION:-0.16.1}; SDK=/root/sdk-$VERSION
 PROJECT=$(cd "$1" && pwd); GAME=$2; APP_ID=$3; TITLE=$4; FILES=none; [ "$6" != test ] || FILES=$(cd "$5" && pwd); cd "$(dirname "$0")"
 case "$APP_ID" in PPSA[0-9][0-9][0-9][0-9][0-9]) ;; *) echo "The app id must be PPSA and five digits"; exit 1;; esac
 [ -f "$PROJECT/generated/default/sources.cmake" ] || { echo "There is no generated code in $PROJECT/generated/default"; exit 1; }

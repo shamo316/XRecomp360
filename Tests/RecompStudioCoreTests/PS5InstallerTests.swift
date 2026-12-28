@@ -107,7 +107,7 @@ import Testing
         let tools: @Sendable () -> ToolFinder = { ToolFinder(standardFolders: []) }
         let library = folder.appending(path: "library.sqlite"), logger = AppLogger(folder: folder.appending(path: "applogs"))
         let store = ProjectStore(libraryURL: library, logger: logger, projectsFolder: { folder }), recompiler = Recompiler(store: store, logger: logger, tools: tools)
-        let reader = ExecutableReader(cache: folder.appending(path: "Helpers"), ready: app.appending(path: "Contents/Helpers/xexinfo-0.16.0"), logger: logger, tools: tools)
+        let reader = ExecutableReader(cache: folder.appending(path: "Helpers"), ready: app.appending(path: "Contents/Helpers/xexinfo-0.16.1"), logger: logger, tools: tools)
         let analyzer = GameAnalyzer(store: store, reader: reader, logger: logger)
         let installer = PS5Installer(root: URL(filePath: try #require(environment["PS5_SETUP_ROOT"]), directoryHint: .isDirectory), backend: app.appending(path: "Contents/Resources/PS5Runtime"), logger: logger)
         let kit = try #require(installer.kit)

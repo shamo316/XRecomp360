@@ -132,7 +132,7 @@ import Testing
     }
 
     private func manifest(root: String, file: String) -> String {
-        "[project]\nname = \"ext\"\nsdk_version = \"0.16.0\"\ngame_root = \"\(root)\"\n[entrypoint]\nfile_path = \"\(file)\"\n"
+        "[project]\nname = \"ext\"\nsdk_version = \"0.16.1\"\ngame_root = \"\(root)\"\n[entrypoint]\nfile_path = \"\(file)\"\n"
     }
 
     @Test func importsWithoutTouchingOriginals() async throws {
@@ -144,7 +144,7 @@ import Testing
         let store = sandbox.store()
         var project = try await store.importReXGlueProject(at: imported)
         #expect(project.origin == .importedReXGlue)
-        #expect(project.sdkVersion == "0.16.0")
+        #expect(project.sdkVersion == "0.16.1")
         #expect(project.entrypointPath == "default.xex")
         #expect(project.rexProjectFolder?.path == imported.path)
         project.details = "edited"
@@ -177,7 +177,7 @@ import Testing
 
     @Test func usesTheEntrypointFolderWithoutGameRoot() async throws {
         let game = try sandbox.game()
-        let url = try sandbox.file("ext/ext_manifest.toml", "[project]\nname = \"ext\"\nsdk_version = \"0.16.0\"\n[entrypoint]\nfile_path = \"../game/default.xex\"\n")
+        let url = try sandbox.file("ext/ext_manifest.toml", "[project]\nname = \"ext\"\nsdk_version = \"0.16.1\"\n[entrypoint]\nfile_path = \"../game/default.xex\"\n")
         let proposal = try await sandbox.store().proposeImport(manifest: url)
         #expect(proposal.issues.isEmpty)
         #expect(proposal.draft.gameSource?.url.path == game.path)

@@ -316,7 +316,7 @@ import Testing
         let project = try await project("good")
         try await recompiler.createProject(project, sdk: LiveSDK.sdk) { _ in }
         try sandbox.file("fixes/a.cpp", "#include <rex/ppc/hook.h>\nREX_EXTERN(__imp__sub_82001014);\nREX_HOOK_RAW(sub_82001014) { __imp__sub_82001014(ctx, base); }\n")
-        let hook = GameProfile.Hook(title: "A", file: "a.cpp", functions: ["sub_82001014"], reason: "", testedWithSDK: ["0.16.0"], source: "s")
+        let hook = GameProfile.Hook(title: "A", file: "a.cpp", functions: ["sub_82001014"], reason: "", testedWithSDK: ["0.16.1"], source: "s")
         #expect(try await analyzer.addHook(hook, to: project, from: sandbox.url("fixes")))
         #expect(try await !analyzer.addHook(hook, to: project, from: sandbox.url("fixes")))
         var outside = hook
@@ -331,9 +331,9 @@ import Testing
         let project = try await project("good")
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit()) { _ in }
         let line = "  2.00 4 cpu: Call to invalid or unregistered function at guest address 0x82001030\n"
-        let other = try sandbox.file("other.log", "XRecomp360, other, build 1234, ReXGlue 0.16.0\n" + line)
+        let other = try sandbox.file("other.log", "XRecomp360, other, build 1234, ReXGlue 0.16.1\n" + line)
         await #expect { try await packager.learn(from: other, project: project) } throws: { ($0 as? AppError)?.title == "The log is from another game" }
-        let own = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.16.0\n" + line)
+        let own = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.16.1\n" + line)
         #expect(try await packager.learn(from: own, project: project).map(\.kind) == [.fixed])
         #expect(try await store.hints(module: #require(store.releases(for: project.id).first?.modules.first).id, for: project.id).map(\.address).contains(0x82001030))
         await #expect(throws: AppError.self, "Nothing new") { try await packager.learn(from: own, project: project) }

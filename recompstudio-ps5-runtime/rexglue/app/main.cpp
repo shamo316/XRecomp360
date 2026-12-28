@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PS5 RecompForge ReXGlue test: checks the parts of ReXGlue that were changed for the PS5, then runs a small made-up
-// Xbox 360 program that was recompiled with ReXGlue 0.16.0. It shows a moving picture through ReXGlue's graphics code and the
+// Xbox 360 program that was recompiled with ReXGlue 0.16.1. It shows a moving picture through ReXGlue's graphics code and the
 // console's Vulkan driver. It also plays tones, reads the pad and reads
 // a large file. There is no game data in it.
 #include "gpu/xenos/host/picture_counts.h"
@@ -405,7 +405,7 @@ void RunAll(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   OpenLog("test.log");
-  Say("PS5 RecompForge ReXGlue test, build " BUILD_ID ", ReXGlue 0.16.0");
+  Say("PS5 RecompForge ReXGlue test, build " BUILD_ID ", ReXGlue 0.16.1");
   WatchForCrashes();
   std::atomic<bool> finished = false;
   std::thread limit([&] {
