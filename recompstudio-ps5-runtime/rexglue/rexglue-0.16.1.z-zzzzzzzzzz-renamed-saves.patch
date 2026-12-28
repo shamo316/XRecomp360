@@ -1,0 +1,118 @@
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -26,8 +26,10 @@
+ #include <rex/kernel/object/file_object.h>
+ #include <rex/platform/sync.h>
+ 
++#include <atomic>
+ #include <chrono>
+ #include <span>
++#include "kernel/categories.h"
+ #include "kernel/title_state.h"
+ 
+ namespace rex::kernel {
+@@ -51,6 +53,20 @@
+   }
+ }
+ 
++/** Tells which file the drive was slow with, at most 60 times. */
++void SayWhenSlow(const char* what, filesystem::IFile& file, size_t count,
++                 std::chrono::steady_clock::time_point from) {
++  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                      std::chrono::steady_clock::now() - from)
++                      .count();
++  static std::atomic<u32> said = 0;
++  if (ms >= 100 && said < 60) {
++    ++said;
++    REXKRNL_WARN("The title waited {} ms to {} {} KB of {}", ms, what, (count + 1023) / 1024,
++                 file.GetInfo().absolute_path);
++  }
++}
++
+ }  // namespace
+ 
+ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
+@@ -98,6 +114,7 @@
+           if (read) {
+             bytes_read = *read;
+             filesystem::file_counts.Add(filesystem::file_counts.loaded_bytes, bytes_read, read_from);
++            SayWhenSlow("read", *file, bytes_read, read_from);
+           } else {
+             result = ToXStatus(read.error());
+           }
+@@ -282,6 +299,7 @@
+   if (written) {
+     bytes_written = *written;
+     filesystem::file_counts.Add(filesystem::file_counts.stored_bytes, bytes_written, write_from);
++    SayWhenSlow("write", *file, bytes_written, write_from);
+   } else {
+     result = ToXStatus(written.error());
+   }
+--- a/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
+@@ -239,8 +239,9 @@
+     }
+     case XFileRenameInformation: {
+       auto info = info_ptr.As<X_FILE_RENAME_INFORMATION*>();
+-      auto target_path = kernel::TranslateAnsiPath(kernel::GetCurrentState().GetAddressSpace(),
+-                                                   &info->ansi_string);
++      // The name can have the same prefix as in an open.
++      auto target_path = StripDosDevicePrefix(kernel::TranslateAnsiPath(
++          kernel::GetCurrentState().GetAddressSpace(), &info->ansi_string));
+       if (!IsValidPath(target_path, PathUse::kNewName)) {
+         return X_STATUS_OBJECT_NAME_INVALID;
+       }
+@@ -251,7 +252,8 @@
+       }
+ 
+       Pinned<FileObject> root;
+-      if (info->root_dir_handle) {
++      // 0xFFFFFFFD is ObDosDevices, which the MoveFile of a title gives.
++      if (info->root_dir_handle != 0 && info->root_dir_handle != 0xFFFFFFFD) {
+         root = kernel::GetCurrent().GetObjectTable().Get<FileObject>(info->root_dir_handle);
+         if (!root) {
+           return X_STATUS_INVALID_HANDLE;
+--- a/tests/unit/kernel/files_test.cpp
++++ b/tests/unit/kernel/files_test.cpp
+@@ -211,6 +211,41 @@
+   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "r2.bin") == 16);
+ }
+ 
++REX_TEST_CASE("files: a rename takes the drives as its folder", "[kernel][files]") {
++  KernelFixture fixture([](const std::filesystem::path& root) {
++    WriteScratch(root, "m1.bin", 16);
++    WriteScratch(root, "m2.bin", 4);
++  });
++  MountScratch(fixture);
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 handle_ptr = c.Alloc(4);
++    const u32 status_block = c.Alloc(8);
++    const auto rename = [&](const char* from, std::string_view to, u32 folder) {
++      CHECK(c.Kernel("NtCreateFile", {handle_ptr, kReadWriteAccess, c.AllocAttributes(from),
++                                      status_block, 0, 0, 3, 1, 0x20}) == 0);
++      const u32 handle = c.Load32(handle_ptr);
++      const u32 info = c.Alloc(16);
++      c.Store32(info, 0);
++      c.Store32(info + 4, folder);
++      c.Store32(info + 8, static_cast<u32>(to.size() << 16 | to.size()));
++      c.Store32(info + 12, c.AllocString(to));
++      const u32 result = c.Kernel("NtSetInformationFile", {handle, status_block, info, 16,
++                                                           rex::kernel::XFileRenameInformation});
++      CHECK(c.Kernel("NtClose", {handle}) == 0);
++      return result;
++    };
++    CHECK(rename("scratch:\\m1.bin", "scratch:\\save1.bin", 0xFFFFFFFD) == 0);
++    CHECK(rename("scratch:\\m2.bin", "\\??\\scratch:\\save2.bin", 0) == 0);
++    CHECK(rename("scratch:\\save2.bin", "scratch:\\save3.bin", 0x12345678) ==
++          rex::kernel::X_STATUS_INVALID_HANDLE);
++  });
++  const auto folder = fixture.GetRoot() / "scratch";
++  CHECK(std::filesystem::file_size(folder / "save1.bin") == 16);
++  CHECK(std::filesystem::file_size(folder / "save2.bin") == 4);
++  CHECK_FALSE(std::filesystem::exists(folder / "m1.bin"));
++  CHECK_FALSE(std::filesystem::exists(folder / "m2.bin"));
++}
++
+ REX_TEST_CASE("files: create accepts ; and = and rename rejects them", "[kernel][files]") {
+   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "n.bin", 4); });
+   MountScratch(fixture);
