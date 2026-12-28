@@ -25,7 +25,7 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("XRecomp360").font(.callout.weight(.semibold)).accessibilityIdentifier("sidebar.name")
-                Text("V\(Bundle.main.appVersion)")
+                Text("v\(Bundle.main.appVersion)")
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityLabel("Version \(Bundle.main.appVersion)").accessibilityIdentifier("sidebar.version")
             }

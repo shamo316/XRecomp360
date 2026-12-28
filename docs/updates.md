@@ -20,9 +20,10 @@ Sparkle is signed by other people than the app. macOS then refuses to load it, s
 ## Making a release
 
 1. Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. Sparkle compares the second one.
-2. Write what is new to `releases/V<version>-notes.md`. The banner shows it under What's New. Only what changed since the version before, because the earlier releases keep their own notes.
+2. Write what is new to `releases/v<version>-notes.md`. The banner shows it under What's New. Only what changed since the version before, because the earlier releases keep their own notes.
 3. Run `tools/release.sh`. With `PS5_TOOLS=<folder>` it also lets the new app make a checked `.pkg` of a made-up game, on a copy of PS5 tools that the app has set up in that folder. `tools/check-version.sh <XRecomp360.app> <folder>` does only that, in about a minute. The first time, macOS asks whether `generate_appcast` may use the key.
-4. Make the GitHub release with the tag `V<version>`, and add both the disk image and `appcast.xml`. A latest release without `appcast.xml` stops all updates until it is added.
+4. For Windows, make the installer with `windows/native/package.sh` from the same commit, and its signed list with `windows/native/release.sh`.
+5. Make the GitHub release with the tag `v<version>`, spelled as in `appcast.xml`. Add the disk image, `appcast.xml`, the installer, `XRecomp360-Windows.json` and `XRecomp360-Windows.json.sig`. A latest release without `appcast.xml` stops all updates of the Mac app until it is added. A release for only one system carries the lists of the other one along unchanged.
 
 ## Tested
 

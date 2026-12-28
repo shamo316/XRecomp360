@@ -18,7 +18,7 @@ To make the disk image for a release from the committed code:
 tools/release.sh
 ```
 
-It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-v<version>-MacOS.dmg` and `releases/appcast.xml`. It publishes nothing. A GitHub release with the tag `V<version>` needs both files, because the app finds updates through `appcast.xml` of the latest release. [How updates work](updates.md). The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
+It builds in a neutral folder, stops when the app holds a name or path of this Mac, and writes `releases/XRecomp360-v<version>-MacOS.dmg` and `releases/appcast.xml`. It publishes nothing. A GitHub release with the tag `v<version>` needs both files, because the app finds updates through `appcast.xml` of the latest release. [How updates work](updates.md). The version is `MARKETING_VERSION` in the Xcode project. Each release also raises `CURRENT_PROJECT_VERSION`.
 
 ## Tests
 
