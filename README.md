@@ -44,6 +44,9 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Elder Scrolls V, The - Skyrim   | not playable yet | pending |
+| Mass Effect   | not playable yet | pending |
+| Call of Duty - Modern Warfare 2  | not playable yet | pending |
 | Resident Evil 5  | not playable yet | pending |
 | Bayonetta  | not playable yet | pending |
 | Forza Horizon  | not playable yet | pending |
