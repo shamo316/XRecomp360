@@ -25,6 +25,7 @@ for folder in psbc native; do find "$VULKAN/tooling/$folder" -maxdepth 1 -name '
 cp "$A"/*.h "$A"/*.cpp "$OUT/app/"; rm -f "$OUT/app/main.cpp" "$OUT/app/saves_main.cpp"
 cp "$DRIVER/app/libc.prx" "$RUNTIME/selftest/icon0.png" "$A/param.json" "$OUT/console/"
 cp "$RUNTIME/rexglue/tools/place_names.py" "$OUT/tools/"
+(cd "$RUNTIME/rexglue" && sha256sum app/* rexglue-*.patch) > "$OUT/runtime.sha256"  # package.sh refuses parts of an older runtime
 # The compiler's options come from the real build, so they cannot become different ones. Folders are added by build_ps5.py.
 ninja -C "$WORK/build" -t commands eboot | grep -- '-c [^ ]*/game_main.cpp$' | python3 -I -c '
 import json, shlex, sys

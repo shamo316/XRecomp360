@@ -10,6 +10,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd); VERSION=$1; mkdir -p "$2"; OUT=$(cd "$2" && pwd); FROM=$(cd "$3" && pwd); REPO=$(cd "$HERE/../.." && pwd); [ -n "$VERSION" ]
 check() { [ "$(shasum -a 256 "$FROM/dl/$1" | cut -d' ' -f1)" = "$2" ] || { echo "$1 is not the expected file"; exit 1; }; }
 check python.zip 1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890; check pillow.whl 9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42
+(cd "$REPO/recompstudio-ps5-runtime/rexglue" && shasum -a 256 app/* rexglue-0.16.1*.patch) | sort > "$FROM/runtime.now"; sort "$FROM/parts/runtime.sha256" | grep -F -x -f "$FROM/runtime.now" | cmp -s - "$FROM/runtime.now" || { echo "The parts are not from this version of the runtime. Build a game with it, then run make_parts.sh again"; exit 1; }
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; A=$WORK/XRecomp360; mkdir -p "$A/app/native" "$A/app/python" "$A/app/data"
 zipped() { find . -type f -exec touch -t 202601010000 {} +; find . -type f | sed 's|^\./||' | sort | TZ=UTC zip -q -X "$@" -@; }
 # The tools, as one file: Windows unpacks thousands of small files slowly, and the setup does it faster.
