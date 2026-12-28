@@ -14,7 +14,7 @@ START
 3. The first time it may install WSL, the Linux of Windows from Microsoft. Windows asks for your permission and has to restart once. Then open XRecomp360.cmd again.
 4. In the window, open Setup and choose Set Up. This takes an hour or more, once. If it stops, choose Continue Setup.
 5. Open Make .pkg, choose a game and press Start.
-Finished .pkg files are in Documents\XRecomp360.
+Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Setup shows the folder.
 
 Keep the black window open while it works.
 

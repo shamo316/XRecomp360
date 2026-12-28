@@ -161,6 +161,8 @@ class Setup:
             self.event("line", text)
             if m := re.match(r"\[(\d+)/(\d+)\] ", text):
                 self.event("activity", {"text": "Building", "done": int(m[1]), "all": int(m[2])})
+            elif m := re.match(r"\[ *(\d+)%\] ", text):  # make counts in percent
+                self.event("activity", {"text": "Building, percent", "done": int(m[1]), "all": 100})
         clean = {"HOME": "/root", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", **COMMITS, **(env or {})}
         code, tail = run(command, self.job, line, cwd, clean, self.log)
         if code:

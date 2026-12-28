@@ -70,7 +70,7 @@ function progress(steps, now, wrong) {
   const parts = [el("ol", { className: "steps" }, ...steps.map((step, i) => el("li", { className: i < at ? "done" : i === at ? "now" : "", textContent: step[1] })))];
   if (now?.activity) {
     const { text, done, all } = now.activity;
-    parts.push(el("p", { className: "quiet", textContent: all ? `${text}: ${done} of ${all}` : text }), all ? el("progress", { max: all, value: done, ariaLabel: text }) : el("progress", { ariaLabel: text }));
+    parts.push(el("p", { className: "quiet", textContent: all ? text.endsWith("percent") ? `${text.split(",")[0]}: ${done} %` : `${text}: ${done} of ${all}` : text }), all ? el("progress", { max: all, value: done, ariaLabel: text }) : el("progress", { ariaLabel: text }));
   }
   if (now) parts.push(el("p", { className: "quiet", textContent: `Running for ${time(state.time - now.started)}` }), more("lines", "What the tools write", state.lines.join("\n")));
   return parts;

@@ -123,7 +123,7 @@ function Start-Server([string]$Key, [string]$Listen) {
     $words = "-d $Distro -u root --cd / -- sh -c `"exec python3 /opt/xrecomp360/app/engine/server.py $port $Listen >> /var/lib/xrecomp360/logs/server.log 2>&1`""
     $process = Start-Process -FilePath 'wsl.exe' -ArgumentList $words -NoNewWindow -PassThru
     $null = $process.Handle   # keeps the exit code readable
-    $hosts = @('localhost', '127.0.0.1')
+    $hosts = @('127.0.0.1', 'localhost')
     if ($Listen -eq '0.0.0.0') { $hosts = @((Get-Wsl @('-d', $Distro, '-u', 'root', '--', 'hostname', '-I')).Text -split '\s+' | Where-Object { $_ -match '^\d+(\.\d+){3}$' }) }
     $until = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $until -and -not $process.HasExited) {
@@ -218,6 +218,8 @@ try {
     if ($null -eq $server) { Say 'Windows does not reach Linux as localhost. Trying the address of Linux.'; $server = Start-Server $key '0.0.0.0' }
     if ($null -eq $server) { Stop-WithReason 'The app did not start in Linux, or Windows could not reach it. A firewall or VPN program can be the reason.' }
     $documents = [Environment]::GetFolderPath('MyDocuments')
+    # OneDrive often holds Documents, and would then send every package to the internet.
+    if (-not $documents -or $documents -match 'OneDrive') { $documents = $env:USERPROFILE }
     $null = Send-Request $server.Address $key 'windows/hello' @{ output = (Join-Path $documents 'XRecomp360'); log = $LogFile } 30
     $url = "$($server.Address)/#$key"
     [IO.File]::WriteAllText($Session, $url)
