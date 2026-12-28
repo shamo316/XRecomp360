@@ -11,7 +11,7 @@ WHAT YOU NEED
 START
 1. Unpack the whole zip file into a folder, for example on the desktop.
 2. Open XRecomp360.cmd. If Windows says that it protected your PC, choose "More info" and "Run anyway". The app is not signed.
-3. The first time it may install WSL, the Linux of Windows from Microsoft. Windows asks for your permission and has to restart once. Then open XRecomp360.cmd again.
+3. The first time it installs WSL, the Linux of Windows from Microsoft. Answer Y, then choose Yes when Windows asks for permission. Restart Windows (Restart, not Shut down) when the black window says so. Then open XRecomp360.cmd again.
 4. In the window, open Setup and choose Set Up. This takes an hour or more, once. If it stops, choose Continue Setup.
 5. Open Make .pkg, choose a game and press Start.
 Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Setup shows the folder.
