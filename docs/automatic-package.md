@@ -245,7 +245,7 @@ On a Mac, the title scene of Red Dead Redemption with about 3,960 draws needs ab
 
 On a Mac, a scene of the first level with 7,270 draws needs 7.4 and 8.1 ms of the graphics thread per picture instead of 9.8 to 12.3, with the same picture. Part of that belongs to the Mac's driver, so a PS5 gains less. On a PS5 with version 0.5.8 the busy level has 54 to 59 pictures a second.
 
-**More work for the second thread (trial, off).** In busy scenes the graphics thread computes nearly all the time on a PS5, while the thread that writes the commands for the driver computes about a sixth of it. `rexglue/rexglue-0.16.1.z-zzzzzzzzzz-recorder-writes.patch` can give it two more pieces of work. Both are off unless the setting is on, and both need `gpu.vulkan.recording_thread`:
+**More work for the second thread.** In busy scenes the graphics thread computes nearly all the time on a PS5, while the thread that writes the commands for the driver computes about a sixth of it. `rexglue/rexglue-0.16.1.z-zzzzzzzzzz-recorder-writes.patch` gives it two more pieces of work. The PS5 program switches both on, and both need `gpu.vulkan.recording_thread`. A line such as `gpu.vulkan.recorder_writes_descriptors=false` in the package's `settings.txt` switches one off without a new build:
 
 - `gpu.vulkan.recorder_writes_descriptors`: the descriptor sets of draws are written together with the commands that use them. When the graphics thread writes commands itself, it first waits for the second thread, as these commands may use sets that the thread still has to write.
 - `gpu.vulkan.recorder_begins_commands`: the second thread resets and begins the command buffers that it writes.

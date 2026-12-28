@@ -149,6 +149,8 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
                                     "--gpu.vulkan.graphics_threads_first=true",  // a game's thread that never waits took half of their core
                                     "--gpu.vulkan.recording_thread=true",  // the driver's part of a draw on another core
+                                    "--gpu.vulkan.recorder_writes_descriptors=true",  // the lists of textures and constants there too
+                                    "--gpu.vulkan.recorder_begins_commands=true",
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.vulkan.pipeline_halves=true",  // vertex and pixel shader at the same time, and each only once
                                     // Rectangles, points and quads without geometry shaders, for which the driver needs extra steps on the graphics processor.
