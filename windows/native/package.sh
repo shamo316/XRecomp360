@@ -5,6 +5,7 @@
 # usage: package.sh <output folder> <folder with>
 #   parts      made by make_parts.sh
 #   hosttools  made by build_tools.sh
+#   licences   made by make_licences.py
 #   llvm       bin/{clang++,ld.lld,llvm-nm,llvm-objcopy,llvm-objdump}.exe and lib/clang/20/include of LLVM 20.1.8 for Windows
 #   webview2   the unpacked microsoft.web.webview2.1.0.4443.33.nupkg
 #   mingw      llvm-mingw 20261215
@@ -38,15 +39,20 @@ for name in profiles known-problems.json licences; do cp -R "$REPO/RecompStudio/
 printf '%s' "$VERSION" > "$A/app/VERSION"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 FEED=$FEED KEY=$KEY BUILD=$BUILD python3 -I -c 'import json, os; print(json.dumps({"feed": os.environ["FEED"], "key": os.environ["KEY"], "build": int(os.environ["BUILD"])}, indent=1))' > "$A/app/data/update.json"
 sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$WORK/window"; cp "$WORK/window/XRecomp360.exe" "$WORK/window/WebView2Loader.dll" "$A/"; cp "$WORK/window/icon.png" "$A/app/web/"
-cp "$FROM/webview2/LICENSE.txt" "$A/app/data/licences/WebView2.txt"
+cp -R "$FROM/licences/" "$A/app/data/licences/"; cp "$FROM/webview2/LICENSE.txt" "$A/app/data/licences/WebView2.txt"
+"$FROM/run.sh" cmd /c type 'C:\inno\license.txt' > "$A/app/data/licences/Inno-Setup.txt" 2> /dev/null || true  # unins000.exe is a part of it
+# Nothing goes out without the licence texts of what is in it.
+for file in LICENSE.txt app/python/LICENSE.txt app/python/pillow-13.0.0.dist-info/licenses/LICENSE $(for name in ReXGlue-SDK WebView2 Inno-Setup LLVM mingw-w64 FreeBSD PS5_Mesa/license PS5_Mesa/MIT PS5_Mesa/notices ReXGlue/rexglue-NOTICE ReXGlue/disasm/COPYING ReXGlue/FFmpeg/COPYING.LGPLv2.1 ReXGlue/SDL3/LICENSE ReXGlue/glslang/LICENSE ReXGlue/libmspack/COPYING.LIB ReXGlue/zstd/LICENSE; do echo "app/data/licences/$name.txt"; done); do
+  [ -s "$A/$file" ] || { echo "The licence text $file is missing. Run make_licences.py"; exit 1; }
+done
 for file in README.txt SOURCES.txt; do sed 's/$/\r/' "$HERE/$file" > "$A/$(basename "$file")"; done
 find "$A" \( -name .DS_Store -o -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
 names_nobody "$A"
 # The C++ library names the home folder in which the makers of llvm-mingw built it, that of their user runner. No other home folder may be there.
 HOMES=$(dirname "$HOME")/; ! strings -a "$A/XRecomp360.exe" | grep -F "$HOMES" | grep -vF "${HOMES}runner/" || { echo "XRecomp360.exe names a folder of this computer"; exit 1; }
 CHECK=$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd)/privacy/check.py; [ ! -f "$CHECK" ] || python3 "$CHECK" folder "$A" > "$WORK/found" || true
-# Python and WebView2Loader.dll are unchanged from their publishers, tools.zip was looked at above, XRecomp360.exe is a program, and update.json has to know the address.
-FOUND=$(sed '$d' "$WORK/found" 2>/dev/null | grep -v -e '^app/python/' -e '^app/native/tools.zip:' -e '^XRecomp360.exe:' -e '^WebView2Loader.dll: ' -e '^app/data/update.json:' -e '^app/web/icon.png: picture' || true); [ -z "$FOUND" ] || { echo "$FOUND"; exit 1; }
+# Python and WebView2Loader.dll are unchanged from their publishers, tools.zip was looked at above, XRecomp360.exe is a program, and update.json has to know the address. The licence texts name their authors.
+FOUND=$(sed '$d' "$WORK/found" 2>/dev/null | grep -v -e '^app/python/' -e '^app/native/tools.zip:' -e '^XRecomp360.exe:' -e '^WebView2Loader.dll: ' -e '^app/data/update.json:' -e '^app/web/icon.png: picture' -e '^app/data/licences/.*: matches @g[m]ail$' || true); [ -z "$FOUND" ] || { echo "$FOUND"; exit 1; }
 FILE=XRecomp360-v$VERSION-Win; rm -f "$OUT/$FILE.exe"
 cp "$HERE/installer.iss" "$WORK/"; mkdir "$WORK/out"; sed -i.old 's/$/\r/' "$WORK/installer.iss"
 windows() { printf 'Z:%s' "$1" | tr / '\\'; }
