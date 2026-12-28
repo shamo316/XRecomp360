@@ -131,19 +131,19 @@
                                                    : spv::Capability::Shader);
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
-@@ -491,6 +491,12 @@
-      * fine derivatives. Configuration, off in both constructors.
+@@ -492,6 +492,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       */
      bool interlock_quad_swaps;
-+
+ 
 +    /**
 +     * Whether pixel shaders keep additions and multiplications apart. See
 +     * AreNoContractionDerivativesValid.
 +     */
 +    bool fragment_no_contraction;
- 
++
      /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
      u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+       const u32 count = static_cast<u32>(std::popcount(interpolator_mask));
 --- a/tests/unit/gpu/alu_precision_translation_test.cpp
 +++ b/tests/unit/gpu/alu_precision_translation_test.cpp
 @@ -139,4 +139,32 @@
@@ -423,9 +423,9 @@
      default:
        break;
    }
---- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 21:07:48
-+++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp	2026-12-25 22:31:28
-@@ -867,18 +867,61 @@
+--- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
+@@ -867,18 +867,61 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
   * @param out_struct Receives the guest address of the device structure.
   * @return X_STATUS_SUCCESS.
   */
@@ -457,9 +457,7 @@
 +  constexpr u32 kDeviceSize = 0x40;
 +  constexpr u32 kMinimumExtensionSize = 0x1000;
 +  auto* memory = kernel::GetCurrentState().GetAddressSpace();
- 
--  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
--  memory::store<be_u32>(out + 0x18, out_guest2);
++
 +  if (device_name && device_type == kSTFSDeviceType) {
 +    const std::string name = rex::string::utf8_canonicalize_guest_path(
 +        kernel::TranslateAnsiPath(memory, device_name));
@@ -480,7 +478,8 @@
 +    }
 +  }
  
--  *out_struct = out_guest;
+-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
+-  memory::store<be_u32>(out + 0x18, out_guest2);
 +  const u32 extension_bytes = std::max(extension_size, kMinimumExtensionSize);
 +  const u32 device = memory->SystemHeapAlloc(kDeviceSize);
 +  const u32 extension = memory->SystemHeapAlloc(extension_bytes);
@@ -491,14 +490,15 @@
 +  std::memset(out, 0, kDeviceSize);
 +  std::memset(memory->TranslateVirtual<u8*>(extension), 0, extension_bytes);
 +  memory::store<be_u32>(out + 0x18, extension);
-+
+ 
+-  *out_struct = out_guest;
 +  *out_struct = device;
    return X_STATUS_SUCCESS;
  }
  
---- a/tests/unit/kernel/files_test.cpp	2026-12-25 21:07:49
-+++ b/tests/unit/kernel/files_test.cpp	2026-12-25 22:31:56
-@@ -1396,6 +1396,31 @@
+--- a/tests/unit/kernel/files_test.cpp
++++ b/tests/unit/kernel/files_test.cpp
+@@ -1453,6 +1453,31 @@ REX_TEST_CASE("files: StfsCreateDevice keeps the files for its own descriptor an
    });
  }
  
@@ -606,12 +606,13 @@
  
 --- a/src/codegen/output_stamp.cpp
 +++ b/src/codegen/output_stamp.cpp
-@@ -60,6 +60,8 @@
+@@ -60,6 +60,9 @@ std::string ComputeInputFingerprint(std::span<const std::filesystem::path> input
    accumulator += "sdk=";
    accumulator += sdk_version;
    accumulator += '\n';
-+  // The version stays the same when only this package changes the translation. A higher number makes every title's code again.
-+  accumulator += "translation=3\n";
++  // The version stays the same when only this package changes the translation. A higher number
++  // makes every title's code again.
++  accumulator += "translation=4\n";
  
    for (const auto& flag : flag_values) {
      accumulator += "flag=";
@@ -625,12 +626,10 @@
  
  #include <nlohmann/json.hpp>
  
-@@ -64,6 +65,45 @@
-   std::replace(name.begin(), name.end(), '.', '_');
-   std::replace(name.begin(), name.end(), ' ', '_');
+@@ -66,6 +67,45 @@ std::string DeriveTargetNameFromFilePath(const std::string& file_path) {
    return name;
-+}
-+
+ }
+ 
 +/** Letters in one case and _ for anything but letters and digits, as file and symbol names can end up. */
 +std::string PlainName(std::string_view text) {
 +  std::string plain;
@@ -668,21 +667,24 @@
 +    names.push_back(std::move(name));
 +  }
 +  return names;
- }
- 
++}
++
  std::vector<std::filesystem::path> CollectModuleInputs(const RecompilerConfig& cfg,
-@@ -255,10 +295,27 @@
+                                                        const std::filesystem::path& config_dir,
+                                                        const std::filesystem::path& manifest_path,
+@@ -255,10 +295,27 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
        variant.empty() ? DeriveTargetNameFromFilePath(manifest_.entrypoint.recompiler.file_path)
                        : std::string(variant),
        "", std::move(manifest_.entrypoint.recompiler));
 -  for (auto& mod : manifest_.modules) {
 -    all_modules.emplace_back(DeriveTargetNameFromFilePath(mod.recompiler.file_path), mod.guest_path,
 -                             std::move(mod.recompiler));
+-  }
 +  std::vector<std::string> dll_paths;
 +  for (const auto& mod : manifest_.modules) {
 +    dll_paths.push_back(mod.recompiler.file_path);
 +    std::ranges::replace(dll_paths.back(), '\\', '/');
-   }
++  }
 +  const std::vector<std::string> dll_names = DeriveTargetNames(dll_paths);
 +  for (size_t i = 0; i < manifest_.modules.size(); ++i) {
 +    auto& mod = manifest_.modules[i];
@@ -702,7 +704,7 @@
  
    if (!opts.targets.empty()) {
      std::vector<std::string> unknown;
-@@ -492,8 +549,7 @@
+@@ -492,8 +549,7 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
        }
        REXCG_TRACE("Loaded DLL module '{}' at base 0x{:08X}", targeted[i].target_name,
                    user_mod->GetXEX()->GetBaseAddress());
@@ -712,7 +714,7 @@
        ReportBinaryInfo(opts.reporter, dll_display_name, *user_mod->GetXEX());
        dll_views.push_back(BinaryView::FromModule(*user_mod->GetXEX()));
      }
-@@ -554,10 +610,6 @@
+@@ -554,10 +610,6 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
      return Ok();
    };
  
@@ -968,7 +970,7 @@
  #include <rex/kernel/module.h>
  #include <rex/types.h>
  #include <rex/string/text.h>
-@@ -257,6 +258,7 @@
+@@ -248,6 +249,7 @@ u32 XamGetExecutionId_entry(MappedU32 info_ptr) {
  u32 XamLoaderSetLaunchData_entry(MappedVoid data, u32 size) {
    auto& loader_data = CurrentXAM().GetLoaderState();
    loader_data.launch_data_present = size ? true : false;
@@ -976,13 +978,12 @@
    loader_data.launch_data.resize(size);
    std::memcpy(loader_data.launch_data.data(), data, size);
    return 0;
-@@ -287,8 +289,27 @@
-   std::memcpy(buffer_ptr, loader_data.launch_data.data(), copy_size);
+@@ -279,7 +281,26 @@ u32 XamLoaderGetLaunchData_entry(MappedVoid buffer_ptr, u32 buffer_size) {
    return kernel::X_ERROR_SUCCESS;
  }
-+
-+namespace {
  
++namespace {
++
 +/** True when the path leads to the executable that runs, the only one there is code for. */
 +bool IsRunningExecutable(const std::string& path) {
 +  auto executable = CurrentTitle().objects.Get<kernel::ILoadedModule>(
@@ -1004,11 +1005,10 @@
    {
      auto& loader_data = CurrentXAM().GetLoaderState();
      loader_data.launch_flags = flags;
-@@ -305,6 +326,15 @@
-               rex::string::utf8_find_base_guest_path(executable->GetPath()), path);
+@@ -297,12 +318,24 @@ void XamLoaderLaunchTitle_entry(MappedString raw_name_ptr, u32 flags) {
          }
          loader_data.launch_path = path;
-+      }
+       }
 +      starts_again = IsRunningExecutable(loader_data.launch_path);
 +      if (starts_again) {
 +        REXXAM_INFO("The title starts itself again, with {} bytes of launch data",
@@ -1017,10 +1017,10 @@
 +      } else {
 +        REXXAM_ERROR("The title starts another program, '{}', which cannot run here",
 +                     loader_data.launch_path);
-       }
++      }
      } else {
        REXXAM_INFO("The title exits to the dashboard");
-@@ -312,6 +342,9 @@
+     }
    }
  
    // This function does not return.
@@ -1100,21 +1100,21 @@
  
 --- a/tests/unit/ui/title_app_test.cpp
 +++ b/tests/unit/ui/title_app_test.cpp
-@@ -202,6 +202,14 @@
-     app.Exit(reason);
-     CHECK(app.Shutdown() == code);
+@@ -204,6 +204,14 @@ REX_TEST_CASE("A headless title exit ends the run with a code for its reason", "
    }
-+}
-+
+ }
+ 
 +REX_TEST_CASE("A title that starts itself again is launched again", "[ui][title_app]") {
 +  ExitFooApp app;
 +  REQUIRE(Open(app));
 +  // There is no game directory, so the launch fails, which an exit without one would not.
 +  app.Exit(rex::kernel::TitleExitReason::kNewLaunch);
 +  CHECK(app.Shutdown() == 1);
- }
- 
++}
++
  REX_TEST_CASE("LaunchTitle finds an entrypoint whose file name differs in case",
+               "[ui][title_app]") {
+   const rex::test::TempFolder folder("rexglue_title_app_case_test_");
 --- a/include/rex/kernel/object/semaphore_object.h
 +++ b/include/rex/kernel/object/semaphore_object.h
 @@ -17,6 +17,7 @@
@@ -1380,11 +1380,10 @@
    return static_cast<u32>(previous_count);
 --- a/tests/unit/kernel/apu_test.cpp
 +++ b/tests/unit/kernel/apu_test.cpp
-@@ -310,4 +310,52 @@
-   const auto start = std::chrono::steady_clock::now();
+@@ -311,3 +311,51 @@ REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[ker
    apu.Shutdown();
    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
-+}
+ }
 +
 +namespace {
 +
@@ -1418,7 +1417,7 @@
 +  apu.UnregisterClient(*client);
 +  CHECK(g_callback_done.load());
 +  apu.Shutdown();
- }
++}
 +
 +REX_TEST_CASE("APU removes a client from inside its own callback without a wait", "[kernel]") {
 +  rex::test::KernelFixture fixture;
@@ -1483,3 +1482,401 @@
  REX_TEST_CASE("read/write locks: an exclusive release wakes a waiting writer",
                "[kernel][read_write_locks]") {
    KernelFixture fixture;
+--- a/docs/site/pages/reference/cli.md
++++ b/docs/site/pages/reference/cli.md
+@@ -93,7 +93,7 @@ The limits bound the analysis passes and the size of the output files.
+ | `--max_vtable_iterations` | 100 | 1 to 100000 | Maximum number of passes that find functions through vtables. |
+ | `--max_resolve_iterations` | 100 | 1 to 100000 | Maximum number of passes that resolve pending functions in the merge step. |
+ | `--backward_scan_limit` | 64 | 1 to 10000 | Instructions scanned backward to find a jump table base. |
+-| `--max_jump_table_entries` | 512 | 1 to 100000 | Largest number of entries read from a jump table with no range check on its index. |
++| `--max_jump_table_entries` | 4096 | 1 to 100000 | Largest number of entries read from a jump table with no range check on its index. A table with no end up to there keeps 512. |
+ | `--max_file_size_bytes` | 1048576 | 65536 to 67108864 | Largest generated source file in bytes. |
+ | `--max_eh_states` | 100 | 1 to 100000 | Largest number of C++ exception states of one function. |
+ | `--max_eh_try_blocks` | 50 | 1 to 100000 | Largest number of C++ try blocks of one function. |
+--- a/src/codegen/builder/context.cpp
++++ b/src/codegen/builder/context.cpp
+@@ -384,7 +384,7 @@ void BuilderContext::EmitFunctionCall(u32 address) {
+ void BuilderContext::EmitConditionalBranch(bool negate, std::string_view cond) {
+   u32 target = insn.operands[1];
+ 
+-  auto type = GetGraph().ClassifyTarget(target, base, false);
++  auto type = GetGraph().ClassifyTarget(target, fn, false);
+ 
+   switch (type) {
+     case TargetType::kInternalLabel:
+--- a/src/codegen/builder/control_flow.cpp
++++ b/src/codegen/builder/control_flow.cpp
+@@ -23,10 +23,18 @@ namespace rex::codegen {
+ 
+ namespace {
+ 
+-/** Emits a goto when the target is inside the function, otherwise a warning and a return. */
++/**
++ * Emits a goto when the target is inside the function and a tail call when it is another function,
++ * otherwise a warning and a return.
++ */
+ void EmitBranchWithBoundsCheck(BuilderContext& ctx, u32 target, std::string_view condition,
+                                std::string_view instr_name) {
+-  if (target < ctx.fn.GetBase() || target >= ctx.fn.GetEnd()) {
++  if (ctx.GetGraph().ClassifyTarget(target, ctx.fn, false) == TargetType::kFunction &&
++      ctx.FindCallTarget(ctx.base)) {
++    ctx.Println("\tif ({}) {{", condition);
++    ctx.EmitFunctionCall(target);
++    ctx.Println("\treturn; }}");
++  } else if (target < ctx.fn.GetBase() || target >= ctx.fn.GetEnd()) {
+     REXCG_WARN("{} at {:X} branches outside function to {:X}", instr_name, ctx.base, target);
+     ctx.Println("\tif ({}) {{ /* branch to 0x{:X} outside function */ return; }}", condition,
+                 target);
+@@ -41,7 +49,7 @@ template <>
+ bool Build<PPC_INST_B>(BuilderContext& ctx) {
+   u32 target = ctx.insn.operands[0];
+ 
+-  auto type = ctx.GetGraph().ClassifyTarget(target, ctx.base, false);
++  auto type = ctx.GetGraph().ClassifyTarget(target, ctx.fn, false);
+ 
+   switch (type) {
+     case TargetType::kInternalLabel:
+@@ -74,7 +82,7 @@ template <>
+ bool Build<PPC_INST_BL>(BuilderContext& ctx) {
+   u32 target = ctx.insn.operands[0];
+ 
+-  auto type = ctx.GetGraph().ClassifyTarget(target, ctx.base, true);
++  auto type = ctx.GetGraph().ClassifyTarget(target, ctx.fn, true);
+ 
+   if (!ctx.GetConfig().skip_lr || type == TargetType::kImport)
+     ctx.Println("\tctx.lr = 0x{:X};", ctx.base + 4);
+@@ -141,7 +149,7 @@ bool Build<PPC_INST_BCTR>(BuilderContext& ctx) {
+         continue;
+       }
+ 
+-      auto type = ctx.GetGraph().ClassifyTarget(label, ctx.base, false);
++      auto type = ctx.GetGraph().ClassifyTarget(label, ctx.fn, false);
+       switch (type) {
+         case TargetType::kInternalLabel:
+           ctx.Println("\t\tgoto loc_{:X};", label);
+@@ -176,7 +184,8 @@ bool Build<PPC_INST_BCTR>(BuilderContext& ctx) {
+     }
+ 
+     ctx.Println("\tdefault:");
+-    ctx.Println("\t\t__builtin_trap(); // Switch case out of range");
++    ctx.Println("\t\tREXCPU_FATAL(\"The switch at 0x{:08X} has no case {{}}\", {}.u32);", ctx.base,
++                ctx.R(jt->index_register));
+     ctx.Println("\t}}");
+ 
+     ctx.ResetJumpTable();
+--- a/src/codegen/codegen_context.h
++++ b/src/codegen/codegen_context.h
+@@ -54,7 +54,8 @@ struct Limits {
+   u32 max_seh_scope_entries = 100;
+   /** Instructions scanned backward for a jump table base. */
+   u32 backward_scan_limit = 64;
+-  u32 max_jump_table_entries = 512;
++  /** Entries read from a jump table. A game's own copy of LZO has one with 768. */
++  u32 max_jump_table_entries = 4096;
+ };
+ 
+ class DecodedBinary;
+--- a/src/codegen/function_graph.cpp
++++ b/src/codegen/function_graph.cpp
+@@ -1502,23 +1502,24 @@ bool FunctionGraph::IsMergeableEntryPoint(u32 addr) const {
+  * inside a thunk's range. A target inside the caller is an internal label, which for a bl is a
+  * rare PIC pattern.
+  */
+-TargetType FunctionGraph::ClassifyTarget(u32 target, u32 caller_addr,
++TargetType FunctionGraph::ClassifyTarget(u32 target, const FunctionNode& caller,
+                                          bool is_call_instruction) const {
+-  const FunctionNode* caller_fn = GetFunctionContaining(caller_addr);
+-
+   if (IsImport(target)) {
+     return TargetType::kImport;
+   }
+ 
+-  if (caller_fn && target == caller_fn->GetBase()) {
++  if (target == caller.GetBase()) {
+     return is_call_instruction ? TargetType::kFunction : TargetType::kInternalLabel;
+   }
+ 
+-  if (IsEntryPoint(target)) {
++  if (const FunctionNode* node = GetFunction(target)) {
++    if (node->IsSharedTail() && !is_call_instruction && caller.HasCodeAt(target)) {
++      return TargetType::kInternalLabel;
++    }
+     return TargetType::kFunction;
+   }
+ 
+-  if (caller_fn && caller_fn->ContainsAddress(target)) {
++  if (caller.ContainsAddress(target)) {
+     return TargetType::kInternalLabel;
+   }
+ 
+--- a/src/codegen/function_graph.h
++++ b/src/codegen/function_graph.h
+@@ -182,10 +182,12 @@ class FunctionGraph : public rex::MoveOnly {
+   /**
+    * Classifies a branch target for code generation.
+    *
++   * @param caller The function being emitted. Functions can overlap, so an address alone does not
++   *        tell which one it is.
+    * @param is_call_instruction True for bl (expects return), false for b (no return)
+    * @return How the target is treated during code generation
+    */
+-  TargetType ClassifyTarget(u32 target, u32 caller_addr, bool is_call_instruction) const;
++  TargetType ClassifyTarget(u32 target, const FunctionNode& caller, bool is_call_instruction) const;
+ 
+  private:
+   /** The containers, held behind a pointer so moving the graph moves one pointer. */
+--- a/src/codegen/function_node.h
++++ b/src/codegen/function_node.h
+@@ -10,6 +10,7 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
+ #include <set>
+ #include <utility>
+ 
+@@ -165,6 +166,18 @@ class FunctionNode {
+   bool IsRegisterSharing() const { return shares_registers_; }
+   void SetSharesRegisters(bool val) { shares_registers_ = val; }
+ 
++  /**
++   * Reports whether this is the end of another function that a jump from outside leads into. The
++   * other function keeps the same code as a part of itself.
++   */
++  bool IsSharedTail() const { return shared_tail_; }
++  void SetSharedTail(bool val) { shared_tail_ = val; }
++
++  /** Reports whether a block covers an address, whatever the declared size says. */
++  bool HasCodeAt(u32 addr) const {
++    return std::ranges::any_of(blocks_, [&](const Block& block) { return block.Contains(addr); });
++  }
++
+  private:
+   void SetCode(const u8* ptr) { code_ = ptr; }
+   void SetHasExceptionHandler(bool val) { has_exception_handler_ = val; }
+@@ -200,6 +213,7 @@ class FunctionNode {
+   FunctionState state_ = FunctionState::kRegistered;
+   bool has_exception_handler_ = false;
+   bool shares_registers_ = false;
++  bool shared_tail_ = false;
+ 
+   std::vector<Block> blocks_;
+   std::vector<rex::codegen::detail::Instruction*> instructions_;
+--- a/src/codegen/function_scanner.cpp
++++ b/src/codegen/function_scanner.cpp
+@@ -785,6 +785,13 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
+       lowest_target = std::min(lowest_target, target);
+   }
+ 
++  // A table that still goes on at the limit has no end to find, so most of it is other data.
++  constexpr size_t kEndlessTableEntries = 512;
++  if (!bounds.found && jt.targets.size() == entry_count &&
++      jt.targets.size() > kEndlessTableEntries) {
++    jt.targets.resize(kEndlessTableEntries);
++  }
++
+   if (jt.targets.empty()) {
+     REXCG_TRACE(
+         "detectJumpTable: bctr=0x{:08X} table=0x{:08X} NO VALID TARGETS (funcStart=0x{:08X} "
+--- a/src/codegen/phase_merge.cpp
++++ b/src/codegen/phase_merge.cpp
+@@ -9,8 +9,14 @@
+  *              See LICENSE file in the project root for full license text.
+  */
+ 
++#include "known_function.h"
+ #include "pipeline.h"
+ 
++#include <algorithm>
++#include <set>
++#include <utility>
++#include <vector>
++
+ #include <rex/logging/log_category.h>
+ #include "codegen_categories.h"
+ 
+@@ -20,24 +26,9 @@ namespace rex::codegen {
+ 
+ namespace {
+ 
+-void MergeAndSeal(CodegenContext& ctx) {
+-  REXCG_TRACE("Analyze: resolving jumps and sealing functions...");
+-
++/** Turns jumps into labels and tail calls until nothing changes. */
++std::pair<size_t, size_t> ResolveJumps(CodegenContext& ctx) {
+   auto& graph = ctx.graph;
+-  auto& binary = ctx.GetBinary();
+-
+-  graph.SetMemoryReader([&binary](u32 addr) -> std::optional<u32> {
+-    auto* section = binary.FindSection(addr);
+-    if (!section || !section->data) {
+-      return std::nullopt;
+-    }
+-    u32 offset = addr - section->base_address;
+-    if (offset + 4 > section->size) {
+-      return std::nullopt;
+-    }
+-    return memory::load<be_u32>(section->data + offset);
+-  });
+-
+   size_t iteration = 0;
+   size_t total_resolved = 0;
+   const size_t max_resolve_iterations = ctx.GetLimits().max_resolve_iterations;
+@@ -60,6 +51,66 @@ void MergeAndSeal(CodegenContext& ctx) {
+     if (changes_this_iteration == 0)
+       break;
+   }
++  return {iteration, total_resolved};
++}
++
++/**
++ * Gives every place inside another function that a jump leads to an entry of its own. Compilers let
++ * functions share their ends, and a place that something else points to can split a function in
++ * two.
++ *
++ * @return The number of new entries.
++ */
++size_t AddSharedTails(CodegenContext& ctx) {
++  auto& graph = ctx.graph;
++  std::set<u32> targets;
++  for (const auto* node : graph.GetPendingFunctions()) {
++    for (const auto& jump : node->GetUnresolvedJumps()) {
++      if (jump.is_call || !node->HasCodeAt(jump.site) || graph.IsEntryPoint(jump.target))
++        continue;
++      bool has_code = false, is_millicode = false;
++      for (const auto& [base, other] : graph.GetFunctions()) {
++        if (!other->HasCodeAt(jump.target))
++          continue;
++        has_code = true;
++        is_millicode |= other->GetMillicode().has_value();
++      }
++      // A jump into a save or restore helper off its entries is an error, which validation reports.
++      if (has_code && !is_millicode)
++        targets.insert(jump.target);
++    }
++  }
++  for (u32 target : targets) {
++    REXCG_DEBUG("Analyze: 0x{:08X} is an end that functions share", target);
++    graph.AddFunction(target, 4, FunctionAuthority::kDiscovered, true)->SetSharedTail(true);
++  }
++  if (!targets.empty())
++    DiscoverPendingFunctions(ctx, BuildKnownFunctions(graph));
++  return targets.size();
++}
++
++void MergeAndSeal(CodegenContext& ctx) {
++  REXCG_TRACE("Analyze: resolving jumps and sealing functions...");
++
++  auto& graph = ctx.graph;
++  auto& binary = ctx.GetBinary();
++
++  graph.SetMemoryReader([&binary](u32 addr) -> std::optional<u32> {
++    auto* section = binary.FindSection(addr);
++    if (!section || !section->data) {
++      return std::nullopt;
++    }
++    u32 offset = addr - section->base_address;
++    if (offset + 4 > section->size) {
++      return std::nullopt;
++    }
++    return memory::load<be_u32>(section->data + offset);
++  });
++
++  auto [iteration, total_resolved] = ResolveJumps(ctx);
++  while (AddSharedTails(ctx) > 0) {
++    total_resolved += ResolveJumps(ctx).second;
++  }
+ 
+   size_t shared_regs = graph.MarkFuncletRegisterSharing();
+   if (shared_regs > 0) {
+--- a/tests/unit/codegen/function_scanner_test.cpp
++++ b/tests/unit/codegen/function_scanner_test.cpp
+@@ -348,6 +348,26 @@ REX_TEST_CASE("A compare bound above the jump table entry limit is not cut to th
+   CHECK(CountTableTargets(words) == kEntries);
+ }
+ 
++REX_TEST_CASE("A jump table with no bounds check and 768 entries is read to its end", "[codegen]") {
++  constexpr u32 kEntries = 768;
++  std::vector<u32> words{LisR11(At(6)),  AddiR11(At(6)), kSlwiR10R3By2,
++                         kLwzxR10R11R10, kMtctrR10,      kBctr};
++  words.resize(6 + kEntries, At(6 + kEntries));
++  words.push_back(kLiR3One);
++  words.push_back(kBlr);
++  CHECK(CountTableTargets(words) == kEntries);
++}
++
++REX_TEST_CASE("A jump table that has no end keeps 512 entries", "[codegen]") {
++  constexpr u32 kEntries = 5000;
++  std::vector<u32> words{LisR11(At(6)),  AddiR11(At(6)), kSlwiR10R3By2,
++                         kLwzxR10R11R10, kMtctrR10,      kBctr};
++  words.resize(6 + kEntries, At(6 + kEntries));
++  words.push_back(kLiR3One);
++  words.push_back(kBlr);
++  CHECK(CountTableTargets(words) == 512);
++}
++
+ REX_TEST_CASE("A repeat of the index register write after the bounds branch keeps the bound",
+               "[codegen]") {
+   constexpr u32 kAddiR3R4MinusOne = 0x3864FFFF;
+--- a/tests/unit/codegen/tail_call_test.cpp
++++ b/tests/unit/codegen/tail_call_test.cpp
+@@ -90,3 +90,59 @@ REX_TEST_CASE("A hook after an indirect jump keeps the call and return form",
+   CHECK_FALSE(Has(tree, "REX_TAIL_INDIRECT_FUNC("));
+   CHECK(Has(tree, "REX_CALL_INDIRECT_FUNC("));
+ }
++
++namespace {
++
++constexpr u32 kLiR3 = 0x38600000;
++constexpr u32 kCmplwiCR6R3Zero = 0x2B030000;
++constexpr u32 kBeqCR6 = 0x419A0000;
++constexpr u32 kBgtCR6 = 0x41990000;
++constexpr u32 kBdz = 0x42400000;
++
++constexpr u32 Conditional(u32 branch, u32 from_index, u32 to_index) {
++  return branch | ((static_cast<i32>(to_index) - static_cast<i32>(from_index)) * 4 & 0xFFFC);
++}
++
++/** Generates code for functions that start at the given places and returns the bodies by place. */
++std::string GenerateFunctions(const std::vector<u32>& words,
++                              const std::vector<rex::test::PDataEntry>& pdata) {
++  rex::test::TempFolder folder;
++  const auto result = rex::test::GenerateFromImage(folder, rex::test::BuildCodeImage(words, pdata));
++  INFO((result ? std::string() : result.error().message));
++  REQUIRE(result);
++  return rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
++}
++
++std::string Body(const std::string& tree, std::string_view name) {
++  const auto begin = tree.find(std::format("DEFINE_REX_FUNC({})", name));
++  REQUIRE(begin != std::string::npos);
++  return tree.substr(begin, tree.find("\n}\n", begin) - begin);
++}
++
++}  // namespace
++
++REX_TEST_CASE("A jump into the end of another function gets an entry there",
++              "[codegen][tailcall]") {
++  // The first function ends at 4. The second goes back to 3, with and without a condition.
++  const std::string tree =
++      GenerateFunctions({kCmplwiCR6R3Zero, Conditional(kBeqCR6, 1, 3), kLiR3 | 1, kLiR3 | 2, kBlr,
++                         kCmplwiCR6R3Zero, Conditional(kBgtCR6, 6, 3), Branch(7, 3)},
++                        {{Address(0), 5}, {Address(5), 3}});
++  const std::string tail = std::format("sub_{:08X}", Address(3));
++  CHECK_FALSE(Has(tree, "Unresolved"));
++  CHECK(Has(Body(tree, tail), "return;"));
++
++  const std::string first = Body(tree, "xstart");
++  CHECK(Has(first, std::format("goto loc_{:X};", Address(3))));
++  CHECK_FALSE(Has(first, tail));
++
++  const std::string second = Body(tree, std::format("sub_{:08X}", Address(5)));
++  CHECK(Has(second, std::format("\t\t{}(ctx, base);\n\t\treturn;", tail)));
++  CHECK(Has(second, std::format("REX_MUSTTAIL return {}(ctx, base);", tail)));
++}
++
++REX_TEST_CASE("A branch on the counter to another function calls it", "[codegen][tailcall]") {
++  const std::string tree = GenerateFunctions({Conditional(kBdz, 0, 3), kLiR3 | 1, kBlr, kBlr},
++                                             {{Address(0), 3}, {Address(3), 1}});
++  CHECK(Has(Body(tree, "xstart"), std::format("sub_{:08X}(ctx, base);", Address(3))));
++}
