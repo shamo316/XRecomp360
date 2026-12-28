@@ -86,6 +86,11 @@ void SayPictures() {
   Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture, waited %u times and %.1f s for results, second thread %.1f s",
       counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6, all ? draws / all : 0, counts.waits_for_results.exchange(0),
       counts.waited_for_results_us.exchange(0) / 1e6, counts.recorded_us.exchange(0) / 1e6);
+  // Every write noticed costs a fault on a thread of the game, and every copy a protection of the memory on the graphics thread.
+  const unsigned pictures = std::max(all, 1u);
+  Say("Memory: per picture %u writes of the game noticed, %u copies of %u pages and %u textures loaded, the graphics thread copied for %.1f s",
+      counts.writes_noticed.exchange(0) / pictures, counts.copies.exchange(0) / pictures, counts.pages_copied.exchange(0) / pictures,
+      counts.textures_loaded.exchange(0) / pictures, counts.copied_us.exchange(0) / 1e6);
   const unsigned made = counts.shaders_made.exchange(0), made_us = counts.all_shaders_us.exchange(0);
   const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
   Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later, %u halves made, %u known", made, longest_us / 1e3, made_us / 1e3,

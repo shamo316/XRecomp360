@@ -1,0 +1,403 @@
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -59,6 +59,11 @@
+   std::atomic<u32> waited_for_queries_us = 0; /**< Part of had_no_work_us with a query unanswered. */
+   std::atomic<u32> blanks_early = 0; /**< Late pictures that did not wait for the next refresh. */
+   std::atomic<u32> results_read = 0; /**< Parts of pictures that the title reads. */
++  std::atomic<u32> writes_noticed = 0; /**< Writes of the title to memory that the graphics use. */
++  std::atomic<u32> copies = 0; /**< Copies of written memory for the graphics processor. */
++  std::atomic<u32> pages_copied = 0;
++  std::atomic<u32> copied_us = 0; /**< Time of the graphics thread for these copies. */
++  std::atomic<u32> textures_loaded = 0;
+ 
+   /** Call on a creation thread after each pipeline. */
+   void ShaderMade(u32 us) {
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -18,6 +18,7 @@
+ #include <rex/assert.h>
+ #include <rex/chrono.h>
+ #include <rex/platform/perf.h>
++#include "gpu/xenos/host/picture_counts.h"
+ #include "gpu/xenos/pipeline/texture/cache.h"
+ #include "gpu/xenos/texture_fixed_conversion.h"
+ #include "gpu/xenos/texture_lacking_components.h"
+@@ -1031,6 +1032,7 @@
+ }
+ 
+ bool TextureCache::LoadTextureData(Texture& texture) {
++  ++vulkan::picture_counts.textures_loaded;
+   PendingTextureLoad pending_load{};
+   PendingSharedMemoryRange pending_ranges[2] = {};
+   size_t pending_range_count = 0;
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -10,7 +10,9 @@
+  */
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
++#include <chrono>
+ #include <cstring>
+ #include <memory>
+ #include <utility>
+@@ -20,6 +22,7 @@
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+ #include "xenos/physical_memory.h"
++#include "gpu/xenos/host/picture_counts.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include <rex/math.h>
+ #include <rex/memory.h>
+@@ -51,6 +54,9 @@
+   num_system_page_flags_ = ((kBufferSize >> page_size_log2_) + 63) / 64;
+   system_page_flags_valid_.assign(num_system_page_flags_, 0);
+   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
++  pages_requested_.assign(num_system_page_flags_, 0);
++  pages_often_written_.assign(num_system_page_flags_, 0);
++  pages_invalidated_with_others_.assign(num_system_page_flags_, 0);
+ 
+   write_listener_ = write_watch_.AddWriteListener(*this);
+   write_listener_registered_ = true;
+@@ -222,6 +228,16 @@
+   invalidation_generation_.fetch_add(1, std::memory_order_release);
+ }
+ 
++void SharedMemory::RefreshSomePages() {
++  auto lock = AcquireLock();
++  for (u32 i = next_refresh_; i < num_system_page_flags_; i += kPicturesToRefreshAll) {
++    StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
++    pages_often_written_[i] = 0;
++  }
++  next_refresh_ = (next_refresh_ + 1) % kPicturesToRefreshAll;
++  invalidation_generation_.fetch_add(1, std::memory_order_release);
++}
++
+ void SharedMemory::SetExactWriteInvalidation(bool exact) {
+   auto lock = AcquireLock();
+   exact_write_invalidation_ = exact;
+@@ -518,6 +534,62 @@
+   return false;
+ }
+ 
++void SharedMemory::NoteRequested(u32 start, u32 length) {
++  const u32 page_first = start >> page_size_log2_;
++  const u32 page_last = (start + length - 1) >> page_size_log2_;
++  if (page_last - page_first >= kMostPagesNoted) {
++    return;
++  }
++  for (u32 i = page_first >> 6; i <= page_last >> 6; ++i) {
++    u64 bits = UINT64_MAX;
++    if (i == page_first >> 6) {
++      bits &= UINT64_MAX << (page_first & 63);
++    }
++    if (i == page_last >> 6) {
++      bits &= UINT64_MAX >> (63 - (page_last & 63));
++    }
++    pages_requested_[i] |= bits;
++  }
++}
++
++void SharedMemory::AddPagesNextToRanges() {
++  const u32 page_count = kBufferSize >> page_size_log2_;
++  // Counts as needed again only after another request.
++  const auto take = [this](u32 page) {
++    const u64 bit = u64{1} << (page & 63);
++    if ((system_page_flags_valid_[page >> 6] & bit) ||
++        !((pages_requested_[page >> 6] | pages_invalidated_with_others_[page >> 6]) & bit)) {
++      return false;
++    }
++    pages_requested_[page >> 6] &= ~bit;
++    return true;
++  };
++  size_t kept = 0;
++  u32 end_before = 0;
++  for (const auto [needed_first, needed_count] : upload_ranges_) {
++    const u32 needed_end = needed_first + needed_count;
++    // The pages added to the range before can reach into this one.
++    u32 first = std::max(needed_first, end_before), end = std::max(needed_end, end_before);
++    for (u32 i = 0; i < kMostPagesNextToRange && first > end_before && take(first - 1); ++i) {
++      --first;
++    }
++    for (u32 i = 0; i < kMostPagesNextToRange && end < page_count && take(end); ++i) {
++      ++end;
++    }
++    NoteRequested(needed_first << page_size_log2_, needed_count << page_size_log2_);
++    for (u32 page = first; page < end; ++page) {
++      pages_invalidated_with_others_[page >> 6] &= ~(u64{1} << (page & 63));
++    }
++    if (kept && end_before == first) {
++      upload_ranges_[kept - 1].second += end - first;
++    } else if (end > first) {
++      upload_ranges_[kept++] = {first, end - first};
++    }
++    end_before = end;
++  }
++  upload_ranges_.resize(kept);
++}
++
+ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
+   if (length == 0 || start >= kBufferSize) {
+     return;
+@@ -606,6 +678,7 @@
+     if (!AllocateHostGPUMemory(start, length)) {
+       return false;
+     }
++    NoteRequested(start, length);
+     if (all_valid) {
+       all_valid = AreAllPagesValidUnlocked(start, length);
+     }
+@@ -647,6 +720,7 @@
+ }
+ 
+ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count) {
++  const auto upload_start = std::chrono::steady_clock::now();
+   upload_ranges_.clear();
+   auto append_upload_range = [this](u32 page_start, u32 page_count) {
+     if (!page_count) {
+@@ -714,6 +788,7 @@
+         append_upload_range(range_start, page_last + 1 - range_start);
+       }
+     }
++    AddPagesNextToRanges();
+   }
+ 
+   if (upload_ranges_.empty()) {
+@@ -729,7 +804,14 @@
+   REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
+ #endif
+ 
+-  return UploadRanges(upload_ranges_);
++  const bool uploaded = UploadRanges(upload_ranges_);
++  auto& counts = vulkan::picture_counts;
++  for (const auto& range : upload_ranges_) {
++    counts.pages_copied += range.second;
++  }
++  counts.copies += static_cast<u32>(upload_ranges_.size());
++  counts.copied_us += vulkan::MicrosecondsSince(upload_start);
++  return uploaded;
+ }
+ 
+ bool SharedMemory::RequestRange(u32 start, u32 length) {
+@@ -743,6 +825,7 @@
+   if (!AllocateHostGPUMemory(start, length)) {
+     return false;
+   }
++  NoteRequested(start, length);
+   if (AreAllPagesValidUnlocked(start, length)) {
+     return true;
+   }
+@@ -765,39 +848,70 @@
+   u32 block_last = page_last >> 6;
+ 
+   if (!exact_range && !exact_write_invalidation_) {
+-    const u32 written_page_first = page_first;
+-    const u32 written_page_last = page_last;
+-    if (page_first & 63) {
+-      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
+-      gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
+-      page_first = (page_first & ~static_cast<u32>(63)) + (64 - rex::lzcnt(gpu_written_start));
++    // Only an access violation passes an inexact range.
++    const u32 written_page_first = page_first, written_page_last = page_last;
++    const u32 block_start = page_first & ~u32{63}, block_end = page_last | 63;
++    for (u32 page = page_first; page <= page_last; ++page) {
++      pages_often_written_[page >> 6] |= u64{1} << (page & 63);
+     }
+-    if ((page_last & 63) != 63) {
+-      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[block_last];
+-      gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
+-      page_last = (page_last & ~static_cast<u32>(63)) +
+-                  (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
++    const auto is_often_written = [this](u32 page) {
++      return (pages_often_written_[page >> 6] >> (page & 63) & 1) != 0;
++    };
++    for (u32 page = page_first, gap = 0; page > block_start && gap <= kMostPagesInGap;) {
++      gap = is_often_written(--page) ? 0 : gap + 1;
++      page_first = gap ? page_first : page;
+     }
+-    const u32 bucket_first = page_first << page_size_log2_ >> kWatchBucketSizeLog2;
+-    const u32 bucket_last = page_last << page_size_log2_ >> kWatchBucketSizeLog2;
+-    for (u32 i = bucket_first; i <= bucket_last; ++i) {
+-      for (const WatchNode* node = watch_buckets_[i]; node; node = node->bucket_node_next) {
+-        const WatchRange& watched = *node->range;
+-        if (watched.page_last - watched.page_first + 1 < kMinPagesLimitingWidening) {
+-          continue;
++    for (u32 page = page_last, gap = 0; page < block_end && gap <= kMostPagesInGap;) {
++      gap = is_often_written(++page) ? 0 : gap + 1;
++      page_last = gap ? page_last : page;
++    }
++    // A title that fills a buffer writes the page after the last one next.
++    auto run = std::ranges::find(write_runs_, written_page_first, &WriteRun::next_page);
++    if (run == write_runs_.end()) {
++      run = write_runs_.begin() + oldest_write_run_;
++      oldest_write_run_ = (oldest_write_run_ + 1) % write_runs_.size();
++      run->pages_ahead = 0;
++    } else {
++      run->pages_ahead = std::min(run->pages_ahead * 2 + 1, 63u);
++      page_last = std::max(page_last, std::min(written_page_last + run->pages_ahead, block_end));
++    }
++    for (u32 page = written_page_first; page > page_first; --page) {
++      if (system_page_flags_valid_and_gpu_written_[(page - 1) >> 6] >> ((page - 1) & 63) & 1) {
++        page_first = page;
++      }
++    }
++    for (u32 page = written_page_last; page < page_last; ++page) {
++      if (system_page_flags_valid_and_gpu_written_[(page + 1) >> 6] >> ((page + 1) & 63) & 1) {
++        page_last = page;
++      }
++    }
++    if (page_first != written_page_first || page_last != written_page_last) {
++      const u32 bucket_first = page_first << page_size_log2_ >> kWatchBucketSizeLog2;
++      const u32 bucket_last = page_last << page_size_log2_ >> kWatchBucketSizeLog2;
++      for (u32 i = bucket_first; i <= bucket_last; ++i) {
++        for (const WatchNode* node = watch_buckets_[i]; node; node = node->bucket_node_next) {
++          const WatchRange& watched = *node->range;
++          if (watched.page_last < written_page_first) {
++            page_first = std::max(page_first, watched.page_last + 1);
++          } else if (watched.page_first > written_page_last) {
++            page_last = std::min(page_last, watched.page_first - 1);
++          }
+         }
+-        if (watched.page_last < written_page_first) {
+-          page_first = std::max(page_first, watched.page_last + 1);
+-        } else if (watched.page_first > written_page_last) {
+-          page_last = std::min(page_last, watched.page_first - 1);
++      }
++      for (u32 page = page_first; page <= page_last; ++page) {
++        const u64 bit = u64{1} << (page & 63);
++        if ((page < written_page_first || page > written_page_last) &&
++            (system_page_flags_valid_[page >> 6] & bit)) {
++          pages_invalidated_with_others_[page >> 6] |= bit;
+         }
+       }
+     }
++    run->next_page = page_last + 1;
+   }
+ 
+   REX_PERF_INC("shared_memory_write_invalidations");
+-  // Only an access violation passes an inexact range.
+   if (!exact_range) {
++    ++vulkan::picture_counts.writes_noticed;
+     REX_PERF_INC("shared_memory_write_faults");
+   }
+   for (u32 i = block_first; i <= block_last; ++i) {
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -43,6 +43,11 @@
+   /** Implementations call it from their ClearCache. */
+   virtual void ClearCache();
+   void SetSystemPageFlagsValidWithGPUDataWritten();
++  /**
++   * Call once per picture. Uploads a small part of the memory again on its next use, another part
++   * each time, so that a write by the title that no fault told of cannot stay unseen.
++   */
++  void RefreshSomePages();
+   void InvalidateAllPages();
+ 
+   using GlobalWatchCallback = void (*)(void* context, u32 address_first, u32 address_last,
+@@ -104,8 +109,9 @@
+ 
+   /**
+    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
+-   * exact_range or exact write invalidation is set, the range widens within its 64-page block to
+-   * the nearest GPU written page or watched range of at least kMinPagesLimitingWidening pages.
++   * exact_range or exact write invalidation is set, the range widens to pages near it that the
++   * title often writes, and with writes to one page after another to the pages after them. It ends
++   * within its 64-page block, and before the nearest GPU written page or watched range.
+    * Called with the memory watch lock held.
+    *
+    * @param exact_range True to invalidate only the pages in the range.
+@@ -284,6 +290,15 @@
+    * @return Whether the upload succeeded.
+    */
+   bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count);
++
++  /** Remembers that the GPU needs the range. Runs on the GPU thread only. */
++  void NoteRequested(u32 start, u32 length);
++  /**
++   * Adds pages next to each range of upload_ranges_ that the title has written too, when the GPU
++   * needed what they held before, or when one write invalidated them with others. This saves a
++   * protection and a copy for each page. The caller holds the lock.
++   */
++  void AddPagesNextToRanges();
+   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
+   std::vector<u64> host_gpu_memory_sparse_allocated_;
+   u32 host_gpu_memory_sparse_allocations_ = 0;
+@@ -298,6 +313,13 @@
+ 
+   /** Ranges to upload, generated by RequestRanges. */
+   std::vector<std::pair<u32, u32>> upload_ranges_;
++  static constexpr u32 kMostPagesNextToRange = 32;
++  /** Larger requests, as before a shader writes anywhere, do not tell which pages are needed. */
++  static constexpr u32 kMostPagesNoted = 4096;
++  /** Pages needed since their last upload, or in the time before it. For the GPU thread. */
++  std::vector<u64> pages_requested_;
++  static constexpr u32 kPicturesToRefreshAll = 128;
++  u32 next_refresh_ = 0;
+   /** Ranges merged by RequestRanges, used only on the GPU thread. */
+   std::vector<std::pair<u32, u32>> merged_ranges_;
+ 
+@@ -314,6 +336,22 @@
+   std::vector<u64> system_page_flags_valid_;
+   std::vector<u64> system_page_flags_valid_and_gpu_written_;
+   u32 num_system_page_flags_ = 0;
++  /** Writes of the title that go through the memory in order. */
++  struct WriteRun {
++    u32 next_page = UINT32_MAX;
++    u32 pages_ahead = 0;
++  };
++  std::array<WriteRun, 16> write_runs_;
++  u32 oldest_write_run_ = 0;
++  /**
++   * Pages whose writes caused a fault lately, one bit each. Each is forgotten after a while, so
++   * that pages the title no longer writes are not invalidated with others for long.
++   */
++  std::vector<u64> pages_often_written_;
++  /** Pages that the write to another page invalidated, one bit each. */
++  std::vector<u64> pages_invalidated_with_others_;
++  /** A larger gap between two often written pages is not worth the copies of the pages in it. */
++  static constexpr u32 kMostPagesInGap = 3;
+ 
+   struct GlobalWatch {
+     GlobalWatchCallback callback;
+@@ -358,7 +396,6 @@
+   /** Pool sizes for WatchRanges and WatchNodes. */
+   static constexpr u32 kWatchRangePoolSize = 8192;
+   static constexpr u32 kWatchNodePoolSize = 8192;
+-  static constexpr u32 kMinPagesLimitingWidening = 16;
+   std::vector<std::unique_ptr<WatchRange[]>> watch_range_pools_;
+   std::vector<std::unique_ptr<WatchNode[]>> watch_node_pools_;
+   u32 watch_range_current_pool_allocated_ = 0;
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -5479,7 +5479,7 @@
+ 
+   if (is_closing_frame) {
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+-      shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
++      shared_memory_->RefreshSomePages();
+     }
+     frame_open_ = false;
+     // The frame's last submission is the one that ended.
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -76,14 +76,13 @@
+   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_with_scissor, false,
+               "Execute the unclipped draw vertex shader on the CPU with scissor");
+   REX_SETTING(bool, clear_memory_page_state, true,
+-              "Refresh the page valid state from GPU written memory at frame end. Turning it off "
+-              "lowers CPU cost but may break memory coherency");
++              "Upload a small part of the title's memory again after each frame, on Direct3D 12 all "
++              "of it. Turning it off lowers CPU cost but may break memory coherency");
+   REX_SETTING(
+       bool, exact_write_invalidation, false,
+       "Invalidate only the pages a CPU write touches, which gives fewer texture reloads and "
+-      "uploads but more write faults. When off, a write also invalidates "
+-      "pages around it, within a block of 64 pages, up to the nearest page the GPU wrote or "
+-      "the nearest loaded texture of 16 pages or more",
++      "uploads but more write faults. When off, a write also invalidates pages near it that the "
++      "title often writes, and pages after it when it writes them in order",
+       kRequiresRestart);
+   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
+   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,

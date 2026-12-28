@@ -222,12 +222,20 @@ Neither was measured on a PS5 yet.
 
 **Short sleeps.** A thread can offer its place to other threads with a delay of 0. On an Xbox 360 it goes on at once when no other thread needs the place. ReXGlue put a thread below the normal priority to sleep for 0.1 ms each time. Splinter Cell: Blacklist does this once per object, about 150 times per picture, and the picture waits for that thread: on a Mac this cost about 20 ms per picture. Now such a thread sleeps every 16th time only (`rexglue/rexglue-0.16.0.z-zzzz-short-sleeps.patch`), which costs about 2 ms. `game.log` says every 10 seconds how often a game does this and how long it slept: "Short sleeps: …". With version 0.5.6 on a PS5, the game showed a steady 30 pictures a second nearly all the time, and slept for 0.08 seconds in 10.
 
+**Memory that the game writes.** The graphics processor works with a copy of the game's memory. ReXGlue protects each part that it copied, so that the next write of the game causes a fault, and copies the part again before its next use. Need for Speed: Most Wanted writes to about 500 places per picture in a race. There the thread that draws had no pause left on a PS5, for 17 to 33 pictures a second. Three things made it worse, all repaired in `rexglue/rexglue-0.16.0.z-zzzz-written-memory.patch`:
+
+- A write also counted for everything around it, within 64 pages. A PS5 has pages of 16 KB in place of the 4 KB for which this was made, so that was up to 1 MB, and 70 % of the copies held nothing new. Now it counts for pages near it that the game often writes, and for the pages that follow when a game fills a buffer.
+- After every picture all of the memory was copied again when used, in case a write was not noticed. Now a 128th part of it is, another one each time. In the tests every write was noticed.
+- Every page was protected and copied on its own. Neighbours that the game has written too are now handled together.
+
+On a Mac this makes about 300 protections in place of 800 and about 370 copied pages in place of 1,400 per picture of the race. In one place of the race and without the drawing itself, 100 pictures took 1.9 seconds in place of 4.2. `game.log` says every 10 seconds what a game needs: "Memory: …". Not run on a PS5 yet.
+
 **The end of a sound.** Need for Speed: Most Wanted stopped when the first race started. The game decodes its sounds with the Xbox 360's sound decoder (XMA) and waits in a loop until it has all samples of the data that it passed. ReXGlue 0.15.0 and 0.16.0 kept two things from it, both repaired in `rexglue/rexglue-0.16.0.z-zzzz-sound-end.patch`:
 
 - ReXGlue holds the last 320 samples of a frame back until the next frame comes, so the end of each sound was missing. It is now completed with a silent frame, but only when the game asks for the output 1,000 times or after half a second. Other games, such as Splinter Cell: Blacklist and Halo 3, pass their sounds in small pieces and run out of data in between, and there the held samples have to wait for the next piece.
 - When the rest of a frame was in a buffer that the game had not passed yet, the decoder noted that and never removed the note. From then on it decoded one frame per request in place of all, and the game waited for the others.
 
-On a Mac the game stopped at the same place as on the PS5, and its sound thread already hung in the menu. With the repair the first race can be driven there. Not run on a PS5 yet.
+On a Mac the game stopped at the same place as on the PS5, and its sound thread already hung in the menu. With the repair the races can be driven, on a PS5 too.
 
 **Reading pictures back.** On the Xbox 360 the program and the graphics processor share one memory, so a game can read what was drawn, for example to set its brightness. ReXGlue leaves such reads without the picture unless `gpu.xenos.readback_resolve` is on, and then it copies every picture. The value `auto` is added in `rexglue-0.16.0.patch`, and the PS5 program uses it for every game:
 
