@@ -23,8 +23,8 @@ public enum SDKCatalog {
         version: "0.16.0",
         commit: "f46d2b821c3339c5c00bf5f486ef08365a8a5042",
         packageName: "rexglue-sdk-0.16.0-mac-arm64.zip",
-        packageBytes: 39_916_002,
-        packageSHA256: "b486844050b7ea951b11d7485eefdec72911cfb34767b38396723bd27a8fd547",
+        packageBytes: 39_919_483,
+        packageSHA256: "f093ef9bc41928d0e032e33e93c6d3de70f42f0db6d6e7bf28ee7a82876b44d9",
         packageRoot: "mac-arm64",
         sourceURL: URL(string: "https://github.com/rexglue/rexglue-sdk.git")!,
         sourceTag: "v0.16.0"
