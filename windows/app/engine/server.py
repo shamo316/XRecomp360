@@ -1,11 +1,15 @@
 """The app itself: a small web server inside Linux. The window on Windows is a page of it, and launcher.ps1 asks it what to do on Windows, like showing the
 window that chooses a file. It answers only this PC, and only with the key that the launcher made for this start.
 usage: python3 server.py <port> <address to listen on>, with the key in XR_KEY"""
-import glob, http.server, json, mmap, os, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
+import glob, http.server, json, mmap, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
 
 import disc, library, packager
-import setup as tools
-from base import APP, SDK_VERSION, STATE, AppError, Cancelled, Job, read_json, remove, size_text, stamp, version, write_json
+from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
+
+if NATIVE:
+    import setup_native as tools
+else:
+    import setup as tools
 
 WEB = os.path.join(APP, "web")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png"}
@@ -27,9 +31,11 @@ def as_error(error):
 def from_windows(path):
     """The path in Linux of a path that Windows gave. A drive that was connected later is not there yet, so it is added."""
     path = path.strip().strip('"')
-    if path.startswith("/"):
+    if NATIVE and re.match(r"[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+", path):
+        return os.path.normpath(path)
+    if path.startswith("/") and not NATIVE:
         return path
-    drive, share = re.match(r"([A-Za-z]):[\\/]", path), re.match(r"\\\\([^\\]+)\\([^\\]+)", path)
+    drive, share = (None, None) if NATIVE else re.match(r"([A-Za-z]):[\\/]", path), re.match(r"\\\\([^\\]+)\\([^\\]+)", path)
     if drive:
         letter = drive[1].lower()
         return mounted(f"{letter.upper()}:", f"/mnt/{letter}", path[3:])
@@ -58,6 +64,8 @@ def mounted(source, folder, rest):
 
 def to_windows(path):
     """For the texts on the page."""
+    if NATIVE:
+        return path.replace("/", "\\")
     m = re.match(r"/mnt/([a-z])(/.*)?$", path)
     return f"{m[1].upper()}:{(m[2] or '/')}".replace("/", "\\") if m else path
 
@@ -118,6 +126,8 @@ class App:
     def free(self):
         """The disk of the Linux system is a file on Windows that grows. What Linux deleted stays in the file and can be used again."""
         disk = shutil.disk_usage(STATE)
+        if NATIVE:
+            return disk.free
         if self.windows["free"] is None:
             return disk.free
         return min(disk.free, self.windows["free"] + max(0, (self.windows["disk"] or 0) - disk.used))
@@ -190,7 +200,7 @@ class App:
                 rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs), "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1", "file": p.package_name, "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
-                    "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
+                    "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
                     "output": to_windows(self.output), "free": self.free(), "windows": self.windows["seen"] is not None}
 
     def add(self, paths):
@@ -384,8 +394,8 @@ class App:
             return text.replace(socket.gethostname(), "<pc>") if len(socket.gethostname()) > 2 else text
         os.makedirs(self.output, exist_ok=True)
         target = os.path.join(self.output, f"XRecomp360-report-{stamp()}.zip")
-        kernel = " ".join(os.uname()[i] for i in (0, 2, 3, 4))
-        about = [f"XRecomp360 for Windows {version()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'))} of memory",
+        kernel = platform.platform() + " " + platform.machine() if NATIVE else " ".join(os.uname()[i] for i in (0, 2, 3, 4))
+        about = [f"XRecomp360 for Windows {version()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(memory())} of memory",
                  f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("about.txt", clean("\n".join(about)))
@@ -516,22 +526,11 @@ class Server(http.server.ThreadingHTTPServer):
 def main():
     port, address = int(sys.argv[1]), sys.argv[2]
     os.makedirs(f"{STATE}/logs", exist_ok=True)
-    pid = f"{STATE}/server.pid"
-    try:  # an earlier server whose window was closed
-        with open(pid) as f:
-            old = int(f.read())
-        with open(f"/proc/{old}/cmdline", "rb") as f:
-            is_ours = b"server.py" in f.read()
-        if is_ours and old != os.getpid():
-            os.kill(old, signal.SIGTERM)
-            for _ in range(150):
-                if not os.path.exists(f"/proc/{old}"):
-                    break
-                time.sleep(0.1)
-    except (OSError, ValueError):
-        pass
-    with open(pid, "w") as f:
-        f.write(str(os.getpid()))
+    if NATIVE:
+        sys.stdout = sys.stderr = open(f"{STATE}/logs/server.log", "w", encoding="utf-8", buffering=1)
+    end_earlier(f"{STATE}/server.pid")
+    if NATIVE:
+        hold_children()
     app = App()
     Handler.app, Handler.key = app, os.environ["XR_KEY"]
     Handler.hosts = {"localhost", "127.0.0.1", *(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split() if address == "0.0.0.0" else [])}
@@ -548,7 +547,7 @@ def main():
                     time.sleep(0.1)
             os._exit(0)
         threading.Thread(target=finish).start()
-    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for number in (signal.SIGTERM, signal.SIGINT, *([] if NATIVE else [signal.SIGHUP])):
         signal.signal(number, stop)
 
     def watch():

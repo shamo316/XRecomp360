@@ -2,7 +2,7 @@
 import io, os
 
 SIDE = 512
-FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+FONTS = (os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "Fonts", "arialbd.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf")
 
 
 def draw(title, picture, icon, target):

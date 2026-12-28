@@ -5,7 +5,7 @@ It does the work of recompstudio-ps5-runtime/rexglue/build.sh and graphics/pack-
 The output holds code made from the game: it is for the owner of that copy only.
 usage: build_ps5.py <parts> <folder of clang, ld.lld and llvm-*> <converter> <project> <game name> <app id> <title> <work folder> <output folder>
 APP_VERSION is shown in game.log, JOBS is the number of files compiled at once."""
-import concurrent.futures, glob, hashlib, json, os, re, shutil, subprocess, sys
+import bisect, concurrent.futures, glob, hashlib, json, os, re, shutil, struct, subprocess, sys
 
 EXE = ".exe" if os.name == "nt" else ""
 QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window for each program
@@ -188,13 +188,54 @@ class Build:
             "--as-needed", *(f"{lib}/{name}.so" for name in STUBS), "--hash-style=gnu"])])
         return program
 
+    def check_calls(self, program):
+        """Looks for system calls in the program's code. One is the bytes 0F 05, but these can also be a part of another instruction. So only the functions
+        that hold them are disassembled: for a large game that takes seconds instead of minutes."""
+        data = read(program)
+        table, size, count = int.from_bytes(data[40:48], "little"), int.from_bytes(data[58:60], "little"), int.from_bytes(data[60:62], "little")
+        found = []
+        for i in range(count):
+            kind, flags, address, offset, length = struct.unpack_from("<4xIQQQQ", data, table + i * size)
+            if kind == 1 and flags & 4:  # filled by the program, and code
+                at = data.find(b"\x0f\x05", offset, offset + length)
+                while at >= 0:
+                    found.append(address + at - offset)
+                    at = data.find(b"\x0f\x05", at + 1, offset + length)
+        del data
+        if not found:
+            return
+        names = {}
+        for line in run([self.program("llvm-nm"), "-n", "--defined-only", program], quiet=True).splitlines():
+            parts = line.split(" ", 2)
+            if len(parts) == 3 and parts[1] in "tTwW":
+                names[int(parts[0], 16)] = parts[2]
+        starts = sorted(names)
+        if not starts or found[0] < starts[0]:
+            raise BuildError("The program could not be checked")
+        wanted, groups = sorted({names[starts[bisect.bisect_right(starts, address) - 1]] for address in found}), [[]]
+        for name in wanted:
+            if sum(len(other) + 1 for other in groups[-1]) + len(name) > 20000:
+                groups.append([])
+            groups[-1].append(name)
+
+        def look(group):
+            done = subprocess.run([self.program("llvm-objdump"), "-d", "--no-show-raw-insn", "--disassemble-symbols=" + ",".join(group), program], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **QUIET)
+            if done.returncode or done.stdout.count(b">:\n") + done.stdout.count(b">:\r\n") < len(group):
+                raise BuildError("The program could not be checked: " + done.stderr.decode("utf-8", "replace")[-300:])
+            return re.search(rb"\tsyscall\b", done.stdout) is not None
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            if any(pool.map(look, groups)):
+                raise BuildError("The program makes a system call of its own")
+        print(f"No system calls ({len(wanted)} functions looked at)", flush=True)
+
     def pack(self, program):
         """Converts and fake-signs the program and adds what an installed app has. An app may only call the console's libraries."""
         lib, console = f"{self.toolkit}/target/lib", f"{self.parts}/console"
-        listing = subprocess.Popen([self.program("llvm-objdump"), "-d", "--no-show-raw-insn", program], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **QUIET)
-        bad = any(re.search(rb"\tsyscall\b", line) for line in listing.stdout if b"syscall" in line)
-        if listing.wait() or bad:
-            raise BuildError("The program makes a system call of its own" if bad else "The program could not be checked")
+        names = f"{self.work}/names.txt"
+        with open(names, "wb") as f:
+            if subprocess.run([self.program("llvm-nm"), "-n", "-C", "--defined-only", program], stdin=subprocess.DEVNULL, stdout=f, **QUIET).returncode:
+                raise BuildError("The names of the program could not be read")
+        self.check_calls(program)
         new = self.app + "/.program-unfinished"
         shutil.rmtree(new, ignore_errors=True)
         os.makedirs(new + "/sce_sys"), os.makedirs(new + "/sce_module")
@@ -212,11 +253,11 @@ class Build:
         param["localizedParameters"]["en-US"]["titleName"] = self.title
         write(new + "/sce_sys/param.json", json.dumps(param, indent=2))
         # With the names next to the program, game.log can name the places of a crash.
-        names = subprocess.Popen([self.program("llvm-nm"), "-n", "-C", "--defined-only", program], stdout=subprocess.PIPE, **QUIET)
-        named = subprocess.run([sys.executable, "-I", "-X", "utf8", f"{self.parts}/tools/place_names.py", new + "/names.bin"], stdin=names.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
-        names.stdout.close()
-        if names.wait() or named.returncode or not os.path.getsize(new + "/eboot.bin"):
+        with open(names, "rb") as f:
+            named = subprocess.run([sys.executable, "-I", "-X", "utf8", f"{self.parts}/tools/place_names.py", new + "/names.bin"], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
+        if named.returncode or not os.path.getsize(new + "/eboot.bin"):
             raise BuildError("The names of the program could not be written: " + named.stdout.decode("utf-8", "replace").strip())
+        os.remove(names)
         # Whole first, so that a stop in the middle never leaves half of a program under its name. The game's files stay.
         for name in ("eboot.bin", "names.bin", "sce_sys", "sce_module"):
             old = f"{self.app}/{name}"

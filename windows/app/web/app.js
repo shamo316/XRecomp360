@@ -126,16 +126,17 @@ function show() {
   draw("new", fresh, () => fresh.map(newGame));
   $("start-row").hidden = !fresh.length;
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";
-  $("start-text").textContent = active ? "They are made after the ones in the queue." : "The first game takes the longest, because ReXGlue is compiled once.";
+  $("start-text").textContent = active ? "They are made after the ones in the queue." : setup.native ? "" : "The first game takes the longest, because ReXGlue is compiled once.";
   draw("rows", [rest, state.now && !installing ? [state.now, state.lines] : null], () => rest.length ? rest.map(queued) : [el("p", { className: "quiet", textContent: "No game was started yet." })]);
   draw("setup-box", [setup, installing ? [state.now, state.lines] : null, active], () => {
     if (installing) return [el("p", { textContent: "You can use your PC meanwhile. Keep the black window open." }), ...progress(setup.steps, state.now), el("button", { textContent: "Cancel", "data-id": "setup-cancel", onclick: event => act("cancel", { id: null }, event.target) })];
     if (setup.ready) return [el("p", { className: "good", textContent: "Everything is ready." })];
-    return [el("p", { textContent: `XRecomp360 now gets the tools that make a PS5 program, and compiles them on your PC. It downloads about 2 GB, takes an hour or more, and needs ${size(setup.space)} of free space. If it stops, it goes on where it was.` }), problem(setup.error),
+    return [el("p", { textContent: setup.native ? `XRecomp360 now unpacks the tools that make a PS5 program and downloads the two that make the .pkg, about 115 MB. This takes a few minutes and needs ${size(setup.space)} of free space. It installs Packwright for you only, and Windows shows it in the list of apps.`
+      : `XRecomp360 now gets the tools that make a PS5 program, and compiles them on your PC. It downloads about 2 GB, takes an hour or more, and needs ${size(setup.space)} of free space. If it stops, it goes on where it was.` }), problem(setup.error),
       el("button", { className: "main", "data-id": "setup-start", disabled: setup.wanted, textContent: setup.wanted ? "Waiting for the queue" : setup.started ? "Continue Setup" : "Set Up", onclick: event => act("setup", {}, event.target) })];
   });
   $("output").textContent = state.output;
-  $("free").textContent = `${size(state.free)} can be used on the drive with the Linux system. A game of one disc needs about 30 GB while it is made.`;
+  $("free").textContent = `${size(state.free)} can be used on ${setup.native ? "drive C:" : "the drive with the Linux system"}. A game of one disc needs about 30 GB while it is made.`;
   draw("parts", setup.parts, () => setup.parts.map(part => el("tr", {}, ...part.map(text => el("td", { textContent: text })))));
 }
 

@@ -2,7 +2,7 @@
 where it was, and a newer app repeats only what changed. The steps in Linux are the same script as on the Mac, SDKData/ps5-setup/linux.sh."""
 import glob, hashlib, os, re, shutil, time, urllib.request
 
-from base import APP, DATA, SDK_COMMIT, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, read_json, remove, run, size_text, write_json
+from base import APP, DATA, NATIVE, SDK_COMMIT, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, read_json, remove, run, size_text, write_json
 from packager import jobs
 
 STEPS = [
@@ -163,7 +163,7 @@ class Setup:
                 self.event("activity", {"text": "Building", "done": int(m[1]), "all": int(m[2])})
             elif m := re.match(r"\[ *(\d+)%\] ", text):  # make counts in percent
                 self.event("activity", {"text": "Building, percent", "done": int(m[1]), "all": 100})
-        clean = {"HOME": "/root", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", **COMMITS, **(env or {})}
+        clean = {} if NATIVE else {"HOME": "/root", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", **COMMITS, **(env or {})}
         code, tail = run(command, self.job, line, cwd, clean, self.log)
         if code:
             raise AppError("A step of the setup failed", f"{tail[-1] if tail else 'The tool gave no reason.'}", "Check the internet connection and the free space, then choose Continue Setup. It goes on where it stopped.", "\n".join(tail))

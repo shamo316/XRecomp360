@@ -2,7 +2,7 @@
 import json, os, re, threading, uuid
 
 import disc
-from base import STATE, read_json, write_json
+from base import NATIVE, STATE, read_json, write_json
 
 lock = threading.RLock()
 
@@ -27,7 +27,7 @@ class Project:
 
     @property
     def folder(self):
-        return os.path.join(STATE, "projects", self.data["id"])
+        return os.path.join(STATE, "projects", self.data["id"][:8] if NATIVE else self.data["id"])  # Windows likes short paths
 
     @property
     def rex(self):
@@ -67,7 +67,7 @@ class Project:
     def set(self, key, value):
         values = {**self.settings, key: value}
         os.makedirs(self.ps5, exist_ok=True)
-        with open(os.path.join(self.ps5, "settings.txt"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.ps5, "settings.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.writelines(f"{k}={v}\n" for k, v in sorted(values.items()))
 
     # hints: what is known about functions of one executable

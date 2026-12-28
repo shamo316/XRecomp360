@@ -1,5 +1,5 @@
-# Starts XRecomp360 on Windows 11: makes the app's own Linux system the first time, starts the app in it, opens its window, and shows the Windows windows
-# that choose files. It works with the PowerShell 5.1 that is part of Windows, so this file has only ASCII letters.
+# Starts XRecomp360 on Windows 11: starts the app's own program, opens its window, and shows the Windows windows that choose files. The program runs
+# with the Python that comes with the app. In a version without it, it runs in a Linux system, which linux\wsl.ps1 makes. It works with the PowerShell 5.1 that is part of Windows, so this file has only ASCII letters.
 param([switch]$Uninstall)
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -9,11 +9,10 @@ $Linux = Join-Path $Home360 'linux'
 $LogFile = Join-Path $Home360 'launcher.log'
 $Session = Join-Path $Home360 'window.txt'
 $Installed = Join-Path $Home360 'wsl-installed.txt'
-# The same Ubuntu that the Mac app uses, from its publisher.
-$BaseUrl = 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'
-$BaseSha = 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'
-# wsl.exe writes its own messages in UTF-16 unless this is set.
-$env:WSL_UTF8 = '1'
+$App = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Python = Join-Path $App 'python\python.exe'
+$Native = Test-Path -LiteralPath $Python
+if (-not $Native -and (Test-Path -LiteralPath (Join-Path $App 'linux\wsl.ps1'))) { . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $App 'linux\wsl.ps1')))) }
 
 function Clean([string]$Text) {
     # The log can be sent to someone, so it does not name the person.
@@ -26,22 +25,6 @@ function Say([string]$Text) {
 }
 function Stop-WithReason([string]$Text) { throw [System.InvalidOperationException]$Text }
 
-# Runs wsl.exe and returns its text. Windows PowerShell turns messages of a program into errors, so it goes on during the call.
-function Get-Wsl([string[]]$Words) {
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $text = (& wsl.exe @Words 2>&1 | ForEach-Object { "$_" }) -join "`n"; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
-    return New-Object PSObject -Property @{ Code = $code; Text = ($text -replace "`0", '').Trim() }
-}
-# The same, with the output on the screen while it runs.
-function Invoke-Wsl([string[]]$Words) {
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $script:Heard = ''
-    try { & wsl.exe @Words 2>&1 | ForEach-Object { $script:Heard += "$_`n"; Say "  $_" }; return $LASTEXITCODE } finally { $ErrorActionPreference = $old }
-}
-function Test-Distro {
-    $list = Get-Wsl @('--list', '--quiet')
-    return ($list.Code -eq 0) -and (@($list.Text -split "`r?`n" | ForEach-Object { $_.Trim() }) -contains $Distro)
-}
 function Test-Answer([string]$Question) {
     $answer = Read-Host "$Question [Y/N]"
     return $answer -match '^\s*[yY]'
@@ -52,102 +35,6 @@ function Test-Pc {
     Say "Windows $version, PowerShell $($PSVersionTable.PSVersion)"
     if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { Stop-WithReason 'XRecomp360 needs a 64-bit PC with an Intel or AMD processor.' }
     if ($version.Build -lt 19041) { Stop-WithReason 'XRecomp360 needs Windows 11, or Windows 10 from version 2004.' }
-}
-
-function Get-BootTime { try { return (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } catch { return $null } }
-
-# The part of Windows that runs WSL 2. Returns $null when Windows does not say.
-function Test-Platform {
-    try { return [int](Get-CimInstance Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'").InstallState -eq 1 } catch { return $null }
-}
-# Whether the processor may run a virtual machine. When one runs already, Windows only says that.
-function Test-Virtualization {
-    try { return [bool]((Get-CimInstance Win32_ComputerSystem).HypervisorPresent -or @(Get-CimInstance Win32_Processor)[0].VirtualizationFirmwareEnabled) } catch { return $true }
-}
-function Get-VirtualizationHelp {
-    return 'Virtualization is turned off in this PC, and WSL needs it. Turn it on in the BIOS: Settings, System, Recovery, Advanced startup, Restart now. ' +
-        'Then Troubleshoot, Advanced options, UEFI Firmware Settings. The switch is often under Advanced, CPU configuration, and is called "Intel Virtualization Technology", "VT-x" or "SVM Mode".'
-}
-
-function Request-Restart {
-    Say ''
-    Say 'Please restart Windows now: Start menu, Power, Restart. "Shut down" is not enough. Then open XRecomp360 again. It goes on from here.'
-    Read-Host 'Press Enter to close this window' | Out-Null
-    exit 0
-}
-
-function Install-Wsl {
-    Say 'XRecomp360 builds the PS5 program in Linux. For that it uses WSL, a part of Windows from Microsoft, and it is not completely installed yet.'
-    if (-not (Test-Answer 'Install it now? Windows asks for your permission, and the PC has to restart once.')) { Stop-WithReason 'WSL was not installed. Start XRecomp360 again when you want to go on.' }
-    Say 'Installing WSL. This takes a few minutes, in a second window.'
-    # Both in one window, so that Windows asks once. The second line turns on the virtual machine part also when WSL itself is there already.
-    $system = Join-Path $env:SystemRoot 'System32'
-    $words = "/d /c `"$system\wsl.exe --install --no-distribution & $system\dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart`""
-    try { $process = Start-Process -FilePath (Join-Path $system 'cmd.exe') -ArgumentList $words -Verb RunAs -Wait -PassThru } catch { Stop-WithReason "Windows did not start the installation: $($_.Exception.Message) Start XRecomp360 again and choose Yes when Windows asks." }
-    Say "The installation ended with code $($process.ExitCode)."
-    # 3010 means that it is done after a restart.
-    if ($null -ne $process.ExitCode -and @(0, 3010) -notcontains $process.ExitCode) { Stop-WithReason 'Windows could not turn on "Virtual Machine Platform". Check for Windows updates, restart, and start XRecomp360 again.' }
-    $boot = Get-BootTime
-    if ($boot) { [IO.File]::WriteAllText($Installed, $boot.ToUniversalTime().Ticks.ToString()) }
-    if (-not (Test-Virtualization)) { Say (Get-VirtualizationHelp) }
-    Request-Restart
-}
-
-function Install-WslIfMissing {
-    $again = Test-Path -LiteralPath $Installed
-    if ($again) {
-        $boot = Get-BootTime
-        # The clock can be set a little between two looks at the same start.
-        if ($boot -and [Math]::Abs($boot.ToUniversalTime().Ticks - [long][IO.File]::ReadAllText($Installed)) -lt [TimeSpan]::FromMinutes(2).Ticks) { Say 'WSL is installed, but Windows was not restarted since.'; Request-Restart }
-        Remove-Item -LiteralPath $Installed
-    }
-    # The wsl.exe of Windows itself is there without WSL too. Asked for its version, it waits for a key without a word and answers with success.
-    $platform = Test-Platform
-    $has = (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'WSL\wsl.exe')) -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\MSI')
-    Say "WSL: $has, Virtual Machine Platform: $platform, virtualization: $(Test-Virtualization)"
-    # After an installation it is not asked again only because WSL is in another folder.
-    if ((-not $has -and -not $again) -or $platform -eq $false) { Install-Wsl }
-    if (-not (Test-Virtualization)) { Stop-WithReason (Get-VirtualizationHelp) }
-    $state = Get-Wsl @('--version')
-    $first = @($state.Text -split "`n")[0]; Say $first
-    if ($first -notmatch '\d+\.\d+\.\d+') { Install-Wsl }
-}
-
-function Get-Base {
-    $file = Join-Path $Home360 'ubuntu-base.tar.gz'
-    if ((Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $BaseSha)) { return $file }
-    Say 'Downloading Ubuntu (30 MB)'
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $ProgressPreference = 'SilentlyContinue'
-    for ($try = 1; ; $try++) {
-        try { Invoke-WebRequest -UseBasicParsing -Uri $BaseUrl -OutFile $file; break }
-        catch { if ($try -ge 3) { Stop-WithReason "Ubuntu could not be downloaded: $($_.Exception.Message) Check the internet connection and start XRecomp360 again." }; Start-Sleep -Seconds (5 * $try) }
-    }
-    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $BaseSha) { Remove-Item -LiteralPath $file; Stop-WithReason 'The downloaded Ubuntu is not the expected file, so it was deleted. Start XRecomp360 again.' }
-    return $file
-}
-
-function Install-Linux {
-    if (Test-Distro) { return }
-    $base = Get-Base
-    New-Item -ItemType Directory -Force -Path $Linux | Out-Null
-    $disk = Join-Path $Linux 'ext4.vhdx'
-    if (Test-Path -LiteralPath $disk) {
-        # An import that failed can leave an empty disk. With the tools in it, it has several GB.
-        if ((Get-Item -LiteralPath $disk).Length -gt 1GB) { Stop-WithReason "There is a disk file in $Linux that WSL does not know. Move it away or delete it, then start XRecomp360 again." }
-        Remove-Item -LiteralPath $disk
-    }
-    Say 'Making the Linux system of XRecomp360. Your other Linux systems stay as they are.'
-    $code = Invoke-Wsl @('--import', $Distro, $Linux, $base, '--version', '2')
-    if ($code -ne 0) {
-        Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue
-        $status = Get-Wsl @('--status'); Say $status.Text
-        if (-not (Test-Virtualization)) { Stop-WithReason (Get-VirtualizationHelp) }
-        # Windows names these codes in every language. The first check can miss a part that is off.
-        if ($script:Heard -match 'HCS_E_SERVICE_NOT_AVAILABLE|HCS_E_HYPERV_NOT_INSTALLED|WSL_E_VIRTUAL_MACHINE_PLATFORM_REQUIRED|WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED') { Install-Wsl }
-        Stop-WithReason "Windows could not make the Linux system (code $code). Restart Windows and start XRecomp360 again. If this comes again, send the log."
-    }
-    Remove-Item -LiteralPath $base -ErrorAction SilentlyContinue
 }
 
 function Get-FreePort {
@@ -169,21 +56,19 @@ function Send-Request([string]$Address, [string]$Key, [string]$Path, $Body, [int
     try { $reader = New-Object IO.StreamReader ($response.GetResponseStream(), [Text.Encoding]::UTF8); return ConvertFrom-Json $reader.ReadToEnd() } finally { $response.Close() }
 }
 
-function Start-Server([string]$Key, [string]$Listen) {
+function Start-NativeServer([string]$Key) {
     $port = Get-FreePort
     # The key goes through an environment variable, because every program on the PC can see the words of a command.
-    $env:XR_KEY = $Key; $env:WSLENV = 'XR_KEY'
-    $words = "-d $Distro -u root --cd / -- sh -c `"exec python3 /opt/xrecomp360/app/engine/server.py $port $Listen >> /var/lib/xrecomp360/logs/server.log 2>&1`""
-    $process = Start-Process -FilePath 'wsl.exe' -ArgumentList $words -NoNewWindow -PassThru
+    $env:XR_KEY = $Key
+    $program = Join-Path $App 'engine\server.py'
+    $process = Start-Process -FilePath $Python -ArgumentList "-X utf8 `"$program`" $port 127.0.0.1" -WorkingDirectory $Home360 -NoNewWindow -PassThru
     $null = $process.Handle   # keeps the exit code readable
-    $hosts = @('127.0.0.1', 'localhost')
-    if ($Listen -eq '0.0.0.0') { $hosts = @((Get-Wsl @('-d', $Distro, '-u', 'root', '--', 'hostname', '-I')).Text -split '\s+' | Where-Object { $_ -match '^\d+(\.\d+){3}$' }) }
-    $until = (Get-Date).AddSeconds(25)
+    $address = "http://127.0.0.1:$port"
+    # A virus scanner can look at every file at the first start.
+    $until = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $until -and -not $process.HasExited) {
-        foreach ($name in $hosts) {
-            try { $null = Send-Request "http://${name}:$port" $Key 'windows/hello' @{} 3; return New-Object PSObject -Property @{ Process = $process; Address = "http://${name}:$port" } } catch { }
-        }
-        Start-Sleep -Milliseconds 400
+        try { $null = Send-Request $address $Key 'windows/hello' @{} 5; return New-Object PSObject -Property @{ Process = $process; Address = $address } } catch { }
+        Start-Sleep -Milliseconds 300
     }
     if (-not $process.HasExited) { $process.Kill() }
     return $null
@@ -232,11 +117,15 @@ function Get-Space {
 }
 
 function Remove-All {
-    Say 'This removes the Linux system of XRecomp360 with its tools, projects and logs. Finished .pkg files and your games stay.'
+    Say 'This removes the tools, projects and logs of XRecomp360 from this PC, with Packwright if the setup installed it. Finished .pkg files and your games stay.'
     if (-not (Test-Answer 'Remove it?')) { return }
-    if (Test-Distro) { $null = Invoke-Wsl @('--unregister', $Distro) }
-    Remove-Item -LiteralPath $Home360 -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host 'It is removed. You can delete the folder of the app now.'
+    if (-not $Native) { if (Test-Distro) { $null = Invoke-Wsl @('--unregister', $Distro) } }
+    $packwright = Join-Path $Home360 'tools\pkg-tools\packwright\unins000.exe'
+    if (Test-Path -LiteralPath $packwright) { Start-Process -FilePath $packwright -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait }
+    # cmd.exe also deletes folders whose path is too long for PowerShell 5.1.
+    & cmd.exe /d /c rd /s /q "\\?\$Home360"
+    if (Test-Path -LiteralPath $Home360) { Write-Host "Some files are still in use. Restart Windows, then delete the folder $Home360 yourself." }
+    else { Write-Host 'It is removed. You can delete the folder of the app now.' }
     Read-Host 'Press Enter to close this window' | Out-Null
 }
 
@@ -253,23 +142,20 @@ $server = $null
 try {
     if ($Uninstall) { Remove-All; exit 0 }
     if ((Test-Path -LiteralPath $LogFile) -and (Get-Item -LiteralPath $LogFile).Length -gt 1MB) { Remove-Item -LiteralPath $LogFile }
-    $app = Split-Path -Parent $MyInvocation.MyCommand.Path
-    $versionFile = Join-Path $app 'VERSION'
-    if (-not (Test-Path -LiteralPath $versionFile)) { Stop-WithReason 'Files of XRecomp360 are missing. Unpack the whole zip file into a folder first, then start XRecomp360 there.' }
+    $versionFile = Join-Path $App 'VERSION'
+    if (-not (Test-Path -LiteralPath $versionFile) -or -not ($Native -or (Get-Command Install-Linux -ErrorAction SilentlyContinue))) { Stop-WithReason 'Files of XRecomp360 are missing. Unpack the whole zip file into a folder first, then start XRecomp360 there.' }
     Say "XRecomp360 $([IO.File]::ReadAllText($versionFile).Trim()) for Windows"
     Test-Pc
-    Install-WslIfMissing
-    Install-Linux
-    Say 'Starting Linux'
-    # --cd gives Linux the folder, so that no letter in its name needs a special treatment.
-    $code = Invoke-Wsl @('-d', $Distro, '-u', 'root', '--cd', $app, '--', 'sh', './linux/bootstrap.sh')
-    if ($code -ne 0) { Stop-WithReason "The Linux system did not start (code $code). The lines above say more." }
+    if ($Native) {
+        # Windows marks what came from the internet. Without the mark it does not ask again for each program of the app.
+        Get-ChildItem -LiteralPath $App -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        Say 'Starting'
+    } else { Start-Linux }
     $random = New-Object byte[] 24
     $source = [Security.Cryptography.RandomNumberGenerator]::Create(); $source.GetBytes($random); $source.Dispose()
     $key = ([BitConverter]::ToString($random) -replace '-', '').ToLower()
-    $server = Start-Server $key '127.0.0.1'
-    if ($null -eq $server) { Say 'Windows does not reach Linux as localhost. Trying the address of Linux.'; $server = Start-Server $key '0.0.0.0' }
-    if ($null -eq $server) { Stop-WithReason 'The app did not start in Linux, or Windows could not reach it. A firewall or VPN program can be the reason.' }
+    $server = if ($Native) { Start-NativeServer $key } else { Start-LinuxServer $key }
+    if ($null -eq $server) { Stop-WithReason 'The program of XRecomp360 did not start, or this window could not reach it. A virus scanner, firewall or VPN program can be the reason.' }
     $documents = [Environment]::GetFolderPath('MyDocuments')
     # OneDrive often holds Documents, and would then send every package to the internet.
     if (-not $documents -or $documents -match 'OneDrive') { $documents = $env:USERPROFILE }
@@ -283,7 +169,7 @@ try {
     $busy = $false; $misses = 0
     while (-not $server.Process.HasExited) {
         try { $next = Send-Request $server.Address $key "windows/next?$(Get-Space)" $null 30; $null = $next.busy; $misses = 0 }
-        catch { $misses++; if ($misses -ge 20) { Stop-WithReason "The app in Linux does not answer anymore: $($_.Exception.Message)" }; Start-Sleep -Seconds 2; continue }
+        catch { $misses++; if ($misses -ge 20) { Stop-WithReason "The program of XRecomp360 does not answer anymore: $($_.Exception.Message)" }; Start-Sleep -Seconds 2; continue }
         if ($next.busy -ne $busy) {
             # Keeps the PC awake while it works: ES_CONTINUOUS, with ES_SYSTEM_REQUIRED. The screen may still turn off.
             $busy = $next.busy
@@ -300,7 +186,7 @@ try {
             try { $null = Send-Request $server.Address $key 'windows/answer' @{ id = $next.request.id; paths = @($paths) } 30; break } catch { Start-Sleep -Seconds 1 }
         }
     }
-    Stop-WithReason "The app in Linux ended (code $($server.Process.ExitCode))."
+    Stop-WithReason "The program of XRecomp360 ended (code $($server.Process.ExitCode))."
 } catch {
     Say ''
     Say "XRecomp360 stopped: $($_.Exception.Message)"

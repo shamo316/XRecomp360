@@ -1,9 +1,9 @@
 """Takes a project from its game to a .pkg (AutomaticPackager, Recompiler and PS5Builder of the Mac app). It repairs what it knows how to repair and checks
 that each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong."""
-import binascii, hashlib, json, os, re, shutil, time
+import binascii, hashlib, json, os, re, shutil, sys, time
 
 import disc, manifest, tile
-from base import APP, DATA, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, capture, hexa, read_json, remove, run, size_text, stamp, tree_size, version, write_json
+from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
 from codecheck import Check
 
 STEPS = [("read", "Look at the game"), ("generate", "Generate and repair the code"), ("unpack", "Unpack the game files"), ("build", "Build the PS5 program"), ("package", "Make and check the .pkg")]
@@ -12,8 +12,9 @@ OWN = "Found by XRecomp360"
 POINTER_REASON = f"{OWN}: a pointer leads to it"
 POINTER_NOTE = "that only a pointer leads to"
 GB = 1 << 30
-REXGLUE = os.environ.get("XR_REXGLUE", f"{TOOLS}/host/rexglue")
-XEXINFO = os.environ.get("XR_XEXINFO", f"{TOOLS}/host/xexinfo")
+COPYING = "Copying the .pkg to its folder" if NATIVE else "Copying the .pkg to Windows"
+REXGLUE = os.environ.get("XR_REXGLUE", f"{TOOLS}/host/rexglue" + (".exe" if NATIVE else ""))
+XEXINFO = os.environ.get("XR_XEXINFO", f"{TOOLS}/host/xexinfo" + (".exe" if NATIVE else ""))
 
 
 def count(n, word):
@@ -419,8 +420,12 @@ class Packager:
             write_json(record, done)
             partial = os.path.join(p.app, f".{os.path.basename(folder)}-unfinished")
             self.event("activity", {"text": f"Reading {os.path.basename(path)}"})
-            command = ["cp", "-r", path, partial] if os.path.isdir(path) else [REXGLUE, "vfs", "dump", path, partial]
-            code, tail = self.tool(command, cwd=p.app)
+            if NATIVE and os.path.isdir(path):
+                code, tail = 0, []
+                self.copy_folder(path, partial)
+            else:
+                command = ["cp", "-r", path, partial] if os.path.isdir(path) else [REXGLUE, "vfs", "dump", path, partial]
+                code, tail = self.tool(command, cwd=p.app)
             if code:
                 raise self.failed("The game files could not be unpacked", tail, "Check that the drive with the game is still connected. If it is, the file may be damaged, so copy it again.")
             if not executable(partial):
@@ -429,9 +434,15 @@ class Packager:
             if os.path.exists(update):
                 remove(update)  # an update for the Xbox 360 that the game does not use
             remove(folder)
-            os.rename(partial, folder)
+            rename(partial, folder)
             done[os.path.basename(folder)] = self.mark(path)
             write_json(record, done)
+
+    def copy_folder(self, source, target):
+        def one(a, b):
+            self.job.check()
+            shutil.copyfile(a, b)
+        shutil.copytree(source, target, copy_function=one)
 
     # The PS5 program
 
@@ -443,6 +454,9 @@ class Packager:
                 self.event("activity", {"text": "Compiling" if m[3].startswith("Building") else "Linking" if m[3].startswith("Linking") else "Building", "done": int(m[1]), "all": int(m[2])})
         command = ["sh", f"{APP}/runtime/rexglue/build-game.sh", p.rex, p.rex_name, p.app_id, p.name]
         env = {"PS5_CHECK": f"{TOOLS}/ps5-check", "APP_VERSION": f"{version()} for Windows", "NINJA_EXTRA": jobs()}
+        if NATIVE:
+            command = [sys.executable, "-X", "utf8", f"{APP}/native/build_ps5.py", f"{TOOLS}/parts", f"{TOOLS}/llvm/bin", f"{TOOLS}/host/ps5-native-tool.exe", p.rex, p.rex_name, p.app_id, p.name, os.path.join(p.ps5, "build"), p.ps5]
+            env["JOBS"] = jobs()[2:]
         for attempt in (1, 2):
             self.event("activity", {"text": "Preparing"})
             code, tail = self.tool(command, line, env=env)
@@ -453,7 +467,7 @@ class Packager:
                 raise self.failed("“Build the PS5 program” failed", errors or tail[-6:])
             # Too little memory is the likely reason here, so the second try compiles fewer files at once.
             self.note("warning", "The build stopped without an error in the code, so it was started once more with fewer files at the same time.")
-            env["NINJA_EXTRA"] = "-j2"
+            env.update(NINJA_EXTRA="-j2", JOBS="2")
 
     def package(self):
         p = self.project
@@ -468,7 +482,8 @@ class Packager:
             if text.startswith("=== "):
                 self.event("activity", {"text": text[4:]})
         self.event("activity", {"text": "Packing"})
-        code, tail = self.tool(["sh", f"{APP}/linux/make-pkg.sh", p.app, packages], line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
+        command = [sys.executable, "-X", "utf8", f"{APP}/engine/pack.py", p.app, packages] if NATIVE else ["sh", f"{APP}/linux/make-pkg.sh", p.app, packages]
+        code, tail = self.tool(command, line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
         made = [name for name in os.listdir(packages) if name.endswith(".pkg")] if os.path.isdir(packages) else []
         if code or len(made) != 1:
             raise self.failed("“Make and check the .pkg” failed", tail[-6:])
@@ -476,7 +491,7 @@ class Packager:
         for _, folder in self.parts():
             remove(folder)
         remove(os.path.join(p.ps5, "unpacked.json"))
-        self.event("activity", {"text": "Copying the .pkg to Windows"})
+        self.event("activity", {"text": COPYING})
         target = self.hand_over(os.path.join(packages, made[0]))
         remove(packages)
         return target
@@ -493,7 +508,7 @@ class Packager:
                     first.update(block)
                     copy.write(block)
                     done += len(block)
-                    self.event("activity", {"text": "Copying the .pkg to Windows", "done": done >> 20, "all": total >> 20})
+                    self.event("activity", {"text": COPYING, "done": done >> 20, "all": total >> 20})
                 copy.flush()
                 os.fsync(copy.fileno())
             second = hashlib.sha256()
@@ -509,7 +524,7 @@ class Packager:
                     os.remove(os.path.join(self.output, name))
             os.replace(target + ".part", target)
         except OSError as error:
-            raise AppError("The .pkg could not be copied to Windows", str(error), "Check that the folder in Settings can be written to and has room for the .pkg. If the package is open in another program, close it.")
+            raise AppError("The .pkg could not be copied to its folder", str(error), "Check that the folder in Settings can be written to and has room for the .pkg. If the package is open in another program, close it.")
         finally:
             if os.path.exists(target + ".part"):
                 os.remove(target + ".part")
@@ -538,10 +553,10 @@ class Packager:
 
     def failed(self, title, lines, suggestion="XRecomp360 knows no repair for this. Choose Save Problem Report on the Logs page and send the file."):
         text = "\n".join(line.strip() for line in lines if line.strip())
-        if re.search("No space left on device|disk is full|Disk quota exceeded", text, re.I):
+        if re.search("No space left on device|disk is full|Disk quota exceeded|not enough space on the disk", text, re.I):
             return AppError("The disk is full", f"{title.strip('“”')}: a file could not be written.", "Free some space on the drive with XRecomp360, then try again. What is done already is kept.", text)
         if "Killed" in text or "out of memory" in text.lower():
-            return AppError("There was not enough memory", f"{title}. Linux stopped a program because the memory was full.", "Close other large programs and try again. What was compiled is kept.", text)
+            return AppError("There was not enough memory", f"{title}. A program was stopped because the memory was full.", "Close other large programs and try again. What was compiled is kept.", text)
         if "Read-only file system" in text:
             return AppError("The Linux system cannot write", "Linux stopped writing after a problem with its disk, which happens when the Windows drive was full.", "Free some space, restart Windows and try again.", text)
         return AppError(title, text[-900:], suggestion, text)
@@ -549,8 +564,7 @@ class Packager:
 
 def jobs():
     """Large files of a game take up to about 1.5 GB each while they are compiled."""
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GB
-    return f"-j{max(2, min(os.cpu_count() or 2, int(memory / 1.5)))}"
+    return f"-j{max(2, min(os.cpu_count() or 2, int(memory() / GB / 1.5)))}"
 
 
 def write_if_new(path, text):
@@ -560,7 +574,7 @@ def write_if_new(path, text):
                 return
     except OSError:
         pass
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
 
 

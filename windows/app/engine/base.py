@@ -1,9 +1,15 @@
 """What all parts of the engine share: folders, errors in plain words, and running a tool."""
-import json, os, re, shutil, signal, subprocess, threading, time
+import ctypes, json, os, re, shutil, signal, subprocess, sys, threading, time
 
-APP = os.environ.get("XR_APP", "/opt/xrecomp360/app")            # this app, copied from Windows by bootstrap.sh
-TOOLS = os.environ.get("XR_TOOLS", "/opt/xrecomp360/tools")      # what the setup made
-STATE = os.environ.get("XR_STATE", "/var/lib/xrecomp360")        # projects, queue and logs
+NATIVE = os.name == "nt"  # directly on Windows. Otherwise the engine runs in the Linux system that launcher.ps1 made
+if NATIVE:
+    HOME = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "XRecomp360")
+    PLACES = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.join(HOME, "tools"), os.path.join(HOME, "work"))
+else:
+    PLACES = ("/opt/xrecomp360/app", "/opt/xrecomp360/tools", "/var/lib/xrecomp360")
+APP = os.environ.get("XR_APP", PLACES[0])        # this app. In Linux, bootstrap.sh copied it from Windows
+TOOLS = os.environ.get("XR_TOOLS", PLACES[1])    # what the setup made
+STATE = os.environ.get("XR_STATE", PLACES[2])    # projects, queue and logs
 DATA = os.path.join(APP, "data")                                 # SDKData of the Mac app
 SDK_VERSION = "0.16.1"
 SDK_COMMIT = "62ca06cdb403dcd7c3b87407d8295d6ec90d5e60"
@@ -38,11 +44,17 @@ def size_text(n):
 
 def write_json(path, value):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".new", "w", encoding="utf-8") as f:
+    with open(path + ".new", "w", encoding="utf-8", newline="\n") as f:
         json.dump(value, f, indent=1, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(path + ".new", path)
+    for pause in (0.05, 0.2, 1, 3, None):
+        try:
+            return os.replace(path + ".new", path)
+        except PermissionError:  # on Windows, while someone reads the old one
+            if pause is None or not NATIVE:
+                raise
+            time.sleep(pause)
 
 
 def read_json(path, default=None):
@@ -60,10 +72,45 @@ def tree_size(path):
 
 
 def remove(path):
+    """Windows refuses to delete a file that is read-only, and for a moment one that a virus scanner has open."""
+    def again(function, name, error):
+        if not NATIVE or isinstance(error, FileNotFoundError):
+            raise error
+        os.chmod(name, 0o700)
+        for pause in (0, 0.2, 1, 3, None):
+            try:
+                return function(name)
+            except PermissionError:
+                if pause is None:
+                    raise
+                time.sleep(pause)
     if os.path.islink(path) or os.path.isfile(path):
-        os.remove(path)
+        try:
+            os.remove(path)
+        except PermissionError as error:
+            again(os.remove, path, error)
     elif os.path.isdir(path):
-        shutil.rmtree(path)
+        shutil.rmtree(path, onexc=again) if sys.version_info >= (3, 12) else shutil.rmtree(path)
+
+
+def rename(old, new):
+    """The same for a folder that was just written."""
+    for pause in (0.2, 1, 3, 10, None):
+        try:
+            return os.rename(old, new)
+        except PermissionError:
+            if pause is None or not NATIVE:
+                raise
+            time.sleep(pause)
+
+
+def memory():
+    """The memory of this PC in bytes. In Linux, that of the Linux system."""
+    if not NATIVE:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    status = (ctypes.c_uint64 * 8)(64)  # MEMORYSTATUSEX: its size and the load, then the memory
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    return status[1]
 
 
 def hexa(address):
@@ -90,7 +137,14 @@ class Job:
             end(process)
 
 
+# A tool on Windows gets no window of its own, and the PC stays usable while it works.
+OWN_GROUP = {"creationflags": 0x08000000 | 0x4000} if NATIVE else {"start_new_session": True}
+
+
 def end(process):
+    if NATIVE:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], stdin=subprocess.DEVNULL, capture_output=True, **OWN_GROUP)
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
@@ -118,7 +172,7 @@ def run(command, job, line=None, cwd=None, env=None, log=None):
     with job.lock:
         if job.stopped:
             raise Cancelled()
-        process = subprocess.Popen(command, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        process = subprocess.Popen(command, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **OWN_GROUP)
         job.process = process
     try:
         for raw in process.stdout:
@@ -148,7 +202,7 @@ def run(command, job, line=None, cwd=None, env=None, log=None):
 def capture(command, job, env=None):
     """The output of a short tool, with the messages apart."""
     job.check()
-    process = subprocess.Popen(command, env={**os.environ, "LANG": "C.UTF-8", **(env or {})}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    process = subprocess.Popen(command, env={**os.environ, "LANG": "C.UTF-8", **(env or {})}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **OWN_GROUP)
     with job.lock:
         job.process = process
     try:
@@ -162,3 +216,53 @@ def capture(command, job, env=None):
 
 def stamp():
     return time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+
+
+def end_earlier(record):
+    """Ends an earlier server whose window was closed, and writes down this one."""
+    try:
+        with open(record) as f:
+            old = int(f.read())
+        if old != os.getpid() and is_server(old):
+            if NATIVE:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(old)], stdin=subprocess.DEVNULL, capture_output=True, **OWN_GROUP)
+            else:
+                os.kill(old, signal.SIGTERM)
+            for _ in range(150):
+                if not is_server(old):
+                    break
+                time.sleep(0.1)
+    except (OSError, ValueError):
+        pass
+    with open(record, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def is_server(pid):
+    if not NATIVE:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return b"server.py" in f.read()
+        except OSError:
+            return False
+    # The app has its own copy of Python, so a process of that file is ours.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    process = kernel.OpenProcess(0x1000, False, pid)
+    if not process:
+        return False
+    name, size, code = ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024), ctypes.c_uint32()
+    known = kernel.QueryFullProcessImageNameW(ctypes.c_void_p(process), 0, name, ctypes.byref(size)) and kernel.GetExitCodeProcess(ctypes.c_void_p(process), ctypes.byref(code))
+    kernel.CloseHandle(ctypes.c_void_p(process))
+    return bool(known) and code.value == 259 and os.path.normcase(name.value) == os.path.normcase(sys.executable)
+
+
+def hold_children():
+    """Puts this process into a job of Windows that ends all its programs when it ends in any way, so that no compiler keeps running unseen."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    limits = (ctypes.c_uint64 * 18)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, 144 bytes
+    limits[2] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        kernel.AssignProcessToJobObject(job, ctypes.c_void_p(kernel.GetCurrentProcess()))
