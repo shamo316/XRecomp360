@@ -1,0 +1,66 @@
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -272,7 +272,7 @@ bool ButtonIcons::IsCandidate(u32 width, u32 height, xenos::TextureFormat format
+   if (coding == Coding::kNone) return false;
+   // A larger one is only of use when parts of it can be clear, which most surfaces of a world are not. Other sides than powers of two belong to
+   // pictures that the title draws itself, and those would be looked at again and again.
+-  return IsSmall(width, height) || (coding != Coding::kColour && std::has_single_bit(width) && std::has_single_bit(height) && width >= 64 && height >= 32 && width <= 2048 && height <= 2048 && width * height <= 2048 * 1024);
++  return IsSmall(width, height) || (coding != Coding::kColour && std::has_single_bit(width) && std::has_single_bit(height) && width >= 64 && height >= 32 && width <= 2048 && height <= 2048 && width * height <= 2048 * 2048);
+ }
+ 
+ u32 ButtonIcons::Kind(const Texture& t) { return t.width | t.height << 8 | static_cast<u32>(CodingOf(t.format)) << 16; }
+@@ -301,7 +301,7 @@ void ButtonIcons::Keep(u64 kind) {
+ ButtonIcons::Ranges ButtonIcons::Look(const Texture& t) {
+   Ranges changed;
+   std::vector<Rgba> pixels;
+-  if (!IsCandidate(t.width, t.height, t.format)) return changed;
++  if (t.is_drawn || !IsCandidate(t.width, t.height, t.format)) return changed;
+   if (!IsSmall(t.width, t.height)) {
+     LookInSheet(t, changed);
+     return changed;
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -32,6 +32,7 @@ class ButtonIcons {
+     xenos::Endian endianness{};
+     xenos::GuestTextureLayout layout{};
+     bool tiled = false;
++    bool is_drawn = false;  // by the graphics processor, so it holds no button
+   };
+   /// Bytes of the title's memory that were changed. The caller has to have them loaded again.
+   using Ranges = std::vector<PhysicalRange>;
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -275,6 +275,33 @@ REX_TEST_CASE_METHOD(Fixture, "The small levels of a button change too, and noth
+   CHECK(std::count(between.begin(), between.end(), u8{0xEE}) == static_cast<std::ptrdiff_t>(between.size()));
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "Buttons in a picture of 2048x2048 change", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  constexpr u32 kSize = 2048, kButton = 64;
++  std::vector<Rgba> sheet(kSize * kSize, Rgba{0, 0, 0, 0});
++  const char letters[] = {'A', 'B', 'X', 'Y'};
++  for (u32 i = 0; i < 4; ++i) {
++    const auto button = Button(letters[i], kButton);
++    for (u32 k = 0; k < button.size(); ++k) sheet[(1880 + k / kButton) * kSize + 1100 + i * 200 + k % kButton] = button[k];
++  }
++  ButtonIcons icons(title);
++  const auto t = Describe(kBase, kSize, Format::k_DXT4_5, true);
++  REQUIRE(ButtonIcons::IsCandidate(kSize, kSize, t.format));
++  CHECK(!ButtonIcons::IsCandidate(kSize, kSize, Format::k_DXT1));
++  CHECK(!ButtonIcons::IsCandidate(kSize * 2, kSize, t.format));
++  Put(title, t, sheet);
++  const auto before = Bytes(title, kBase, t.layout.base.level_data_extent_bytes);
++  // Not looked at when the graphics processor draws it.
++  auto drawn = t;
++  drawn.is_drawn = true;
++  CHECK(icons.Look(drawn).empty());
++  CHECK(Bytes(title, kBase, t.layout.base.level_data_extent_bytes) == before);
++  CHECK(icons.Look(t).size() == 1);
++  CHECK(Bytes(title, kBase, t.layout.base.level_data_extent_bytes) != before);
++  CHECK(icons.Look(t).empty());
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Four buttons in a larger picture change, and nothing around them", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
