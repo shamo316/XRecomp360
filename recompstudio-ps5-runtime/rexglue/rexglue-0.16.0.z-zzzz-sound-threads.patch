@@ -45,6 +45,100 @@
  };
  
  }  // namespace rex::kernel
+--- a/src/kernel/apu.cpp
++++ b/src/kernel/apu.cpp
+@@ -27,8 +27,12 @@
+ namespace {
+ 
+ constexpr std::chrono::milliseconds kWorkerShutdownTimeout{500};
++constexpr std::chrono::milliseconds kCallbackTimeout{1000};
+ constexpr u32 kDefaultQueuedFrames = 8;
+ 
++/** True on the worker while it runs a client callback. */
++thread_local bool in_client_callback = false;
++
+ void FadeOut(std::array<f32, rex::apu::kAudioFrameSamples>& frame) {
+   constexpr u32 kSamples = rex::apu::kAudioChannelSamples;
+   for (u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+@@ -100,8 +104,15 @@
+       const auto index = result.second;
+       u32 client_callback;
+       u32 client_callback_arg;
++      // A stop can unwind the callback, so a guard clears the slot.
++      const rex::ScopeGuard finished([this] {
++        in_client_callback = false;
++        running_client_.store(kMaxClients, std::memory_order_release);
++      });
+       {
+         std::lock_guard lock(mutex_);
++        in_client_callback = true;
++        running_client_.store(static_cast<u32>(index), std::memory_order_release);
+         client_callback = clients_[index].callback;
+         client_callback_arg = clients_[index].wrapped_callback_arg;
+       }
+@@ -197,16 +208,31 @@
+ 
+ void APU::UnregisterClient(u32 index) {
+   REX_PROFILE_SCOPE("apu");
+-  std::lock_guard lock(mutex_);
+-  if (index >= kMaxClients || !clients_[index].in_use) {
+-    return;
++  u32 callback_arg = 0;
++  {
++    std::lock_guard lock(mutex_);
++    if (index >= kMaxClients || !clients_[index].in_use) {
++      return;
++    }
++    audio_->CloseStream(clients_[index].stream);
++    callback_arg = clients_[index].wrapped_callback_arg;
++    clients_[index] = {};
++    platform::Semaphore* semaphore = semaphores_[index].get();
++    while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
++           platform::WaitResult::kSuccess) {}
+   }
+-  audio_->CloseStream(clients_[index].stream);
+-  StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+-  clients_[index] = {};
+-  platform::Semaphore* semaphore = semaphores_[index].get();
+-  while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
+-         platform::WaitResult::kSuccess) {}
++  // The callback may submit a frame, so the wait holds no lock.
++  if (!in_client_callback) {
++    const auto deadline = std::chrono::steady_clock::now() + kCallbackTimeout;
++    while (running_client_.load(std::memory_order_acquire) == index) {
++      if (std::chrono::steady_clock::now() >= deadline) {
++        REXAPU_WARN("Client {} is removed while its callback still runs", index);
++        break;
++      }
++      KernelThread::SleepFor(std::chrono::microseconds(100));
++    }
++  }
++  StateOf(runtime_).GetAddressSpace()->SystemHeapFree(callback_arg);
+ }
+ 
+ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
+--- a/src/kernel/apu.h
++++ b/src/kernel/apu.h
+@@ -75,7 +75,9 @@
+   [[nodiscard]] Result<u32> RegisterClient(u32 callback, u32 callback_arg);
+ 
+   /**
+-   * Closes a client stream and drains its credits.
++   * Closes a client stream and drains its credits. When the worker is in the callback of the client,
++   * it waits until the callback returns, for at most 1 second. The sound library of the console ends
++   * its threads right after this and relies on no callback being left.
+    *
+    * @param index A slot index from RegisterClient.
+    */
+@@ -137,6 +139,8 @@
+   u32 queued_frames_;
+   std::unique_ptr<XMADecoder> xma_decoder_;
+   std::atomic<bool> worker_running_{false};
++  /** The slot whose callback the worker runs, kMaxClients for none. It is set under mutex_. */
++  std::atomic<u32> running_client_{kMaxClients};
+   X_HANDLE worker_thread_ = 0;
+   platform::RankedMutex mutex_{rex::platform::lock_rank::kObjectState};
+   std::array<Client, kMaxClients> clients_{};
 --- a/src/kernel/object/object.cpp
 +++ b/src/kernel/object/object.cpp
 @@ -241,6 +241,30 @@
@@ -101,7 +195,7 @@
  #include <rex/kernel/object/semaphore_object.h>
  #include <rex/platform/sync.h>
  
-@@ -31,6 +34,32 @@
+@@ -31,6 +34,35 @@
    semaphore = rex::platform::Semaphore::Create(static_cast<i32>(count), static_cast<i32>(limit));
  }
  
@@ -114,10 +208,13 @@
 +bool SemaphoreObject::TakeSoundFrame() { return std::exchange(starts_sound_frame, false); }
 +
 +void SemaphoreObject::AwaitHelpers(i32 count) {
-+  constexpr std::chrono::milliseconds kLongest{30};
++  constexpr std::chrono::milliseconds kLongest{250};
 +  constexpr u32 kLateFrames = 3;
-+  if (waiting_threads.load(std::memory_order_acquire) >= count ||
-+      late_sound_frames.load(std::memory_order_relaxed) >= kLateFrames) {
++  if (waiting_threads.load(std::memory_order_acquire) >= count) {
++    late_sound_frames.store(0, std::memory_order_relaxed);
++    return;
++  }
++  if (late_sound_frames.load(std::memory_order_relaxed) >= kLateFrames) {
 +    return;
 +  }
 +  const auto deadline = std::chrono::steady_clock::now() + kLongest;
@@ -164,9 +261,64 @@
    i32 previous_count = 0;
    [[maybe_unused]] bool success = sem->Release(static_cast<i32>(adjustment), &previous_count);
    return static_cast<u32>(previous_count);
+--- a/tests/unit/kernel/apu_test.cpp
++++ b/tests/unit/kernel/apu_test.cpp
+@@ -310,4 +310,52 @@
+   const auto start = std::chrono::steady_clock::now();
+   apu.Shutdown();
+   CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
++}
++
++namespace {
++
++std::atomic<bool> g_callback_done{false};
++std::atomic<rex::kernel::APU*> g_callback_apu{nullptr};
++
++void SlowClientCallback(PPCContext&, rex::u8*) {
++  g_in_callback.store(true);
++  std::this_thread::sleep_for(std::chrono::milliseconds(60));
++  g_callback_done.store(true);
++}
++
++void LeavingClientCallback(PPCContext&, rex::u8*) {
++  g_callback_apu.load()->UnregisterClient(0);
++  g_callback_done.store(true);
++}
++
++}  // namespace
++
++REX_TEST_CASE("APU removes a client only after its running callback returned", "[kernel]") {
++  rex::test::KernelFixture fixture;
++  g_in_callback.store(false);
++  g_callback_done.store(false);
++  const rex::u32 callback =
++      StateOf(fixture.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&SlowClientCallback, 0);
++  rex::kernel::APU apu(fixture.GetRuntime(), &fixture.GetAudio());
++  REQUIRE(apu.Setup());
++  auto client = apu.RegisterClient(callback, 0);
++  REQUIRE(client);
++  REQUIRE(WaitFor([] { return g_in_callback.load(); }));
++  apu.UnregisterClient(*client);
++  CHECK(g_callback_done.load());
++  apu.Shutdown();
+ }
++
++REX_TEST_CASE("APU removes a client from inside its own callback without a wait", "[kernel]") {
++  rex::test::KernelFixture fixture;
++  g_callback_done.store(false);
++  const rex::u32 callback = StateOf(fixture.GetRuntime())
++                                .GetFunctionDispatcher()
++                                ->AllocateThunk(&LeavingClientCallback, 0);
++  rex::kernel::APU apu(fixture.GetRuntime(), &fixture.GetAudio());
++  g_callback_apu.store(&apu);
++  REQUIRE(apu.Setup());
++  REQUIRE(apu.RegisterClient(callback, 0));
++  CHECK(WaitFor([] { return g_callback_done.load(); }, 900));
++  apu.Shutdown();
++}
 --- a/tests/unit/kernel/sync_test.cpp
 +++ b/tests/unit/kernel/sync_test.cpp
-@@ -106,6 +106,41 @@
+@@ -106,6 +106,47 @@
    });
  }
  
@@ -177,10 +329,12 @@
 +    const u32 sem = c.Alloc(0x14);
 +    const u32 mask = c.Alloc(4);
 +    c.Kernel("KeInitializeSemaphore", {sem, 0, 9});
++    auto begun = std::make_shared<std::atomic<int>>(0);
 +    auto frames = std::make_shared<std::atomic<int>>(0);
-+    const u32 helper = c.Spawn([sem, frames](Caller& o) {
++    const u32 helper = c.Spawn([sem, begun, frames](Caller& o) {
 +      for (int i = 0; i < 2; i++) {
 +        o.Kernel("KeWaitForSingleObject", {sem, 0, 0, 0, 0});
++        begun->fetch_add(1);
 +        rex::platform::SleepFor(std::chrono::milliseconds(8));
 +        frames->fetch_add(1);
 +      }
@@ -190,6 +344,10 @@
 +      c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
 +      c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
 +      CHECK(frames->load() == i);
++      // The barrier at the end of a frame passes only after the helper took part in it.
++      while (i < 2 && begun->load() <= i) {
++        rex::platform::SleepFor(std::chrono::microseconds(100));
++      }
 +    }
 +    CHECK(c.Kernel("NtWaitForSingleObjectEx", {helper, 0, 0, 0}) == 0);
 +
@@ -201,7 +359,7 @@
 +    const auto start = std::chrono::steady_clock::now();
 +    c.Kernel("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, mask});
 +    c.Kernel("KeReleaseSemaphore", {sem, 0, 1, 0});
-+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(20));
++    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(200));
 +  });
 +}
 +
