@@ -99,9 +99,9 @@ void SayPictures(WhatRuns& what_runs) {
       counts.writes_noticed.exchange(0) / pictures, counts.copies.exchange(0) / pictures, counts.pages_copied.exchange(0) / pictures,
       counts.textures_loaded.exchange(0) / pictures, counts.copied_us.exchange(0) / 1e6);
   // Memory that the game writes all the time is compared in place of protected. Copying itself is what is left of the time above.
-  Say("Open memory: per picture %u pages compared and %u changed, after new commands %u times, the graphics thread compared for %.2f s",
+  Say("Open memory: per picture %u pages compared and %u changed, after new commands %u times, the graphics thread compared for %.2f s, %u of 1536 places taken, %u given to other pages",
       counts.pages_compared.exchange(0) / pictures, counts.pages_changed.exchange(0) / pictures, counts.new_commands.exchange(0) / pictures,
-      counts.compared_us.exchange(0) / 1e6);
+      counts.compared_us.exchange(0) / 1e6, counts.places_taken.load(), counts.places_freed.exchange(0));
   auto& faults = rex::kernel::fault_counts;
   const unsigned noticed = faults.faults.exchange(0);
   Say("Protected memory: the graphics thread protected it %u times in %.2f s and waited %.2f s for threads of the game. These had %u faults in %.2f s, %.2f s of it waiting, longest %.1f ms",
