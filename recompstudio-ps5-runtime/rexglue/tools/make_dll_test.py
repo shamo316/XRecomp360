@@ -132,9 +132,9 @@ def write_game(folder):
     dll(folder / "first.dll", 0x8A000000, 20000, mr(3, 31) + li(4, 100) + bl("add"), {"adder.dll": {"add": 1}},
         imported=0x88000000 + CODE + 4 * 13)  # adder.dll's work comes after 12 words of start code and one more. x + 100 + 1000 + 20000
     dll(folder / "second.dll", 0x8A000000, 30000, mulli(3, 31, 3), {})                                            # 3 x + 30000
-    for name, number in (("one", 40000), ("two", 50000)):
+    for name, number in (("one", 12000), ("two", 13000)):
         (folder / name).mkdir(exist_ok=True)
-        dll(folder / name / "plug.dll", 0x8C000000, number, mulli(3, 31, 5), {})                                 # 5 x + 40000 or 50000
+        dll(folder / name / "plug.dll", 0x8C000000, number, mulli(3, 31, 5), {})                                 # 5 x + 12000 or 13000
 
     strings, place = {}, BASE + DATA
     for key, text in {"imported": b"dlls: imported %d\n", "loaded": b"dlls: %s gave %d, load %08x, address %08x\n", "end": b"dlls: end\n",

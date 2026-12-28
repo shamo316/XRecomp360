@@ -19,8 +19,8 @@ dlls: game:\first.dll gave 21105, load 00000000, address 00000000
 dlls: game:\second.dll gave 30021, load 00000000, address 00000000
 dlls: game:\first.dll gave 21106, load 00000000, address 00000000
 dlls: game:\second.dll gave 30024, load 00000000, address 00000000
-dlls: game:\one\plug.dll gave 40045, load 00000000, address 00000000
-dlls: game:\two\plug.dll gave 50045, load 00000000, address 00000000
+dlls: game:\one\plug.dll gave 12045, load 00000000, address 00000000
+dlls: game:\two\plug.dll gave 13045, load 00000000, address 00000000
 dlls: end
 dlls: started again with 77
 WANTED
