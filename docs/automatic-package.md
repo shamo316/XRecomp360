@@ -236,6 +236,15 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 On a Mac, the title scene of Red Dead Redemption with about 3,960 draws needs about 7 % less time of the graphics thread. The button icons are found as before in Gears of War, Bayonetta and Forza Horizon. Not run on a PS5 yet.
 
+**Draws with the same settings.** The last level played of Call of Duty: Modern Warfare 2 had 35 to 41 pictures a second on a PS5 (version 0.5.8, build 20), with 8,000 to 8,800 draws in each, and the graphics thread computed nearly all the time. Of these draws, 95 of 100 change no setting. `rexglue/rexglue-0.16.1.z-zzzzzzzzz-same-settings.patch` leaves out what comes out the same, in every game:
+
+- The program notices whether a setting, a shader constant or a texture's description really gets another value. If not, the values from the draw before stay: the render targets, the view, the dynamic states and the constants.
+- The address of a draw's index list stood among the constants, so all of them were copied for each draw. Ordinary vertex shaders do not read it, and it is now only written for those that do.
+- The second thread that writes the commands for the driver now also hands them over, except at the end of a picture and when the game waits for a result.
+- Short times are taken from the processor's counter. One look at the clock takes 908 ns on a PS5.
+
+On a Mac, a scene of the first level with 7,270 draws needs 7.4 and 8.1 ms of the graphics thread per picture instead of 9.8 to 12.3, with the same picture. Part of that belongs to the Mac's driver, so a PS5 gains less. Not run on a PS5 yet.
+
 **What the threads do.** The program looks at every thread about 100 times a second, at uneven intervals, and writes what it saw every 10 seconds (`rexglue-0.16.1.z-zzzzz-log.patch` and `rexglue/app/what_runs.h`). A thread only marks when it starts and ends a wait, so the game does not wait for the log. The shares are samples, so small ones are rough. The lines are:
 
 - "Graphics steps": what the graphics thread was busy with or waited for, such as textures, pipelines, memory, or the lock of the memory.
