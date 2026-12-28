@@ -40,8 +40,9 @@ printf '%s' "$VERSION" > "$A/app/VERSION"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 FEED=$FEED KEY=$KEY BUILD=$BUILD python3 -I -c 'import json, os; print(json.dumps({"feed": os.environ["FEED"], "key": os.environ["KEY"], "build": int(os.environ["BUILD"])}, indent=1))' > "$A/app/data/update.json"
 sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$WORK/window"; cp "$WORK/window/XRecomp360.exe" "$WORK/window/WebView2Loader.dll" "$A/"; cp "$WORK/window/icon.png" "$A/app/web/"
 cp -R "$FROM/licences/" "$A/app/data/licences/"; cp "$FROM/webview2/LICENSE.txt" "$A/app/data/licences/WebView2.txt"
+"$FROM/run.sh" cmd /c type 'C:\inno\license.txt' > "$A/app/data/licences/Inno-Setup.txt" 2> /dev/null || true  # unins000.exe is a part of it
 # Nothing goes out without the licence texts of what is in it.
-for file in LICENSE.txt app/python/LICENSE.txt app/python/pillow-13.0.0.dist-info/licenses/LICENSE $(for name in ReXGlue-SDK WebView2 LLVM mingw-w64 FreeBSD PS5_Mesa/license PS5_Mesa/MIT PS5_Mesa/notices ReXGlue/rexglue-NOTICE ReXGlue/disasm/COPYING ReXGlue/FFmpeg/COPYING.LGPLv2.1 ReXGlue/SDL3/LICENSE ReXGlue/glslang/LICENSE ReXGlue/libmspack/COPYING.LIB ReXGlue/zstd/LICENSE; do echo "app/data/licences/$name.txt"; done); do
+for file in LICENSE.txt app/python/LICENSE.txt app/python/pillow-13.0.0.dist-info/licenses/LICENSE $(for name in ReXGlue-SDK WebView2 Inno-Setup LLVM mingw-w64 FreeBSD PS5_Mesa/license PS5_Mesa/MIT PS5_Mesa/notices ReXGlue/rexglue-NOTICE ReXGlue/disasm/COPYING ReXGlue/FFmpeg/COPYING.LGPLv2.1 ReXGlue/SDL3/LICENSE ReXGlue/glslang/LICENSE ReXGlue/libmspack/COPYING.LIB ReXGlue/zstd/LICENSE; do echo "app/data/licences/$name.txt"; done); do
   [ -s "$A/$file" ] || { echo "The licence text $file is missing. Run make_licences.py"; exit 1; }
 done
 for file in README.txt SOURCES.txt; do sed 's/$/\r/' "$HERE/$file" > "$A/$(basename "$file")"; done
