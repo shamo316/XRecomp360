@@ -2,6 +2,10 @@
 # On the Mac they come with the app. Here the setup compiles them from the same source. linux/setup.sh calls it.
 cmake_minimum_required(VERSION 3.25)
 project(xrecomp360_host_tools LANGUAGES C CXX)
+if(MINGW)  # ReXGlue loads its modules by their names without "lib"
+  set(CMAKE_SHARED_LIBRARY_PREFIX "")
+  set(CMAKE_SHARED_MODULE_PREFIX "")
+endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(REXSDK_DIR "" CACHE PATH "ReXGlue's source with SDKData/sdk-patches")
