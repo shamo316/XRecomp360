@@ -38,13 +38,22 @@ def say(line):
 
 
 def listen(stop):
-    """Takes over the pipes from XRecomp360.exe. The first one is kept apart, so that nothing else that is printed gets into it."""
+    """Takes over the pipes from XRecomp360.exe and puts nothing in their places. Windows gives a program's input and output to the programs it starts, and
+    one that only looks at this input would wait until the read below ends, which is when the window closes."""
     global output
-    output = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    output, held = os.fdopen(os.dup(1), "w", encoding="utf-8"), os.dup(0)
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for number in (0, 1, 2):
+        os.dup2(nothing, number)
+    if os.name == "nt":
+        import msvcrt
+        kernel = ctypes.windll.kernel32
+        for name, number in ((-10, 0), (-11, 1), (-12, 2)):
+            kernel.SetStdHandle(wintypes.DWORD(name & 0xFFFFFFFF), wintypes.HANDLE(msvcrt.get_osfhandle(number)))
 
     def wait():
         try:
-            while os.read(0, 100):
+            while os.read(held, 100):
                 pass
         except OSError:
             pass

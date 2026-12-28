@@ -1,7 +1,7 @@
 """Looks for mistakes in generated code that ReXGlue does not report (FunctionImporter.check of the Mac app)."""
-import multiprocessing, os, re
+import concurrent.futures, json, os, re, subprocess, sys
 
-from base import AppError
+from base import OWN_GROUP, AppError
 
 DEFINE = re.compile(rb"^DEFINE_REX_FUNC\(([^)\n]*)\)", re.M)
 LABEL = re.compile(rb"^loc_(\w+)", re.M)
@@ -26,6 +26,26 @@ def scan(path):
     return found
 
 
+def files_of(folder):
+    """The files with functions, the largest first, so that each helper gets about as much."""
+    files = [entry for entry in os.scandir(folder) if "_recomp." in entry.name and entry.name.endswith(".cpp")]
+    return [entry.path for entry in sorted(files, key=lambda entry: (-entry.stat().st_size, entry.name))]
+
+
+def scan_all(folder):
+    """Reads the files with several processes of this program. Each one gets its own input and output: a process that Windows gives those of the app
+    can wait forever, because the app itself always waits for its input there."""
+    count = min(max(1, (os.cpu_count() or 2) - 1), 8, max(1, len(files_of(folder))))
+
+    def part(i):
+        done = subprocess.run([sys.executable, "-X", "utf8", os.path.abspath(__file__), folder, str(i), str(count)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **OWN_GROUP)
+        if done.returncode:
+            raise AppError("The generated code could not be checked", f"A helper program ended with code {done.returncode}.", "Try again. If it happens again, save a problem report.", done.stderr.decode("utf-8", "replace")[-3000:])
+        return json.loads(done.stdout)
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        return [body for bodies in pool.map(part, range(count)) for body in bodies]
+
+
 def read_map(text):
     start = text.find("kPPCFuncMappings[] = {")
     end = text.find("{ 0, nullptr }", start)
@@ -43,9 +63,7 @@ class Check:
         with open(os.path.join(folder, maps[0]), encoding="utf-8", errors="replace") as f:
             addresses = read_map(f.read())
         self.starts = sorted(address for name, address in addresses.items() if not name.startswith("__imp__"))
-        files = [os.path.join(folder, name) for name in names if "_recomp." in name and name.endswith(".cpp")]
-        with multiprocessing.get_context("spawn").Pool(min(max(1, (os.cpu_count() or 2) - 1), 8, max(1, len(files)))) as pool:
-            bodies = [body for part in pool.imap_unordered(scan, files) for body in part]
+        bodies = scan_all(folder)
         written = {body[0] for body in bodies}
         self.absent = {address for name, address in addresses.items() if not name.startswith("__imp__") and name not in written}
         self.empty, self.broken, self.untranslated = set(), [], 0
@@ -59,3 +77,7 @@ class Check:
             if missing:
                 self.broken.append((address, missing))
         self.broken.sort()
+
+
+if __name__ == "__main__":
+    json.dump([body for path in files_of(sys.argv[1])[int(sys.argv[2])::int(sys.argv[3])] for body in scan(path)], sys.stdout)
