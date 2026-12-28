@@ -80,6 +80,15 @@ static uint64_t Map(uint64_t size) {
   return (uint64_t)place;
 }
 
+/// All that Map has taken. None of it goes back.
+uint64_t ps5_mapped_memory(void);
+uint64_t ps5_mapped_memory(void) {
+  pthread_mutex_lock(&g_lock);
+  const uint64_t size = g_next - kBase;
+  pthread_mutex_unlock(&g_lock);
+  return size;
+}
+
 /// Memory in steps of 2 MB, also for threads_ps5.c.
 uint64_t ps5_map_memory(uint64_t size);
 uint64_t ps5_map_memory(uint64_t size) {

@@ -28,6 +28,7 @@
 
 #include <rex/app/title_app.h>
 #include <rex/chrono.h>
+#include <rex/filesystem/cache_file.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
 #include <rex/memory/virtual_memory.h>
@@ -62,6 +63,9 @@ extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, 
 extern "C" int sceSystemServiceHideSplashScreen();
 extern "C" int sceKernelAvailableFlexibleMemorySize(size_t* size);
 extern "C" void ps5_count_stacks(unsigned* ours, unsigned* refused);  // ../../graphics/src/threads_ps5.c
+extern "C" uint64_t ps5_mapped_memory();  // ../../graphics/src/app_ps5.c
+extern "C" uint64_t radv_ps5_memory_available_bytes();  // these two are in the graphics driver
+extern "C" uint64_t radv_ps5_allocated_bytes;
 extern "C" size_t sceKernelGetDirectMemorySize();
 extern "C" int sceKernelAvailableDirectMemorySize(int64_t first, int64_t end, size_t alignment, int64_t* physical, size_t* size);
 #else
@@ -440,7 +444,9 @@ void SayMemory() {
   int64_t place = 0;
   sceKernelAvailableFlexibleMemorySize(&own);
   sceKernelAvailableDirectMemorySize(0, int64_t(sceKernelGetDirectMemorySize()), 0x200000, &place, &shared);
-  Say("Memory free: %zu MB for the program's own use, %zu MB in one piece of the %zu MB to share with graphics", own >> 20, shared >> 20, sceKernelGetDirectMemorySize() >> 20);
+  Say("Memory free: %zu MB for the program's own use, %zu MB of the %zu MB to share with graphics, %zu MB of that in one piece", own >> 20,
+      size_t(radv_ps5_memory_available_bytes() >> 20), sceKernelGetDirectMemorySize() >> 20, shared >> 20);
+  Say("Memory taken: %zu MB by the program, %zu MB by the graphics driver", size_t(ps5_mapped_memory() >> 20), size_t(__atomic_load_n(&radv_ps5_allocated_bytes, __ATOMIC_RELAXED) >> 20));
   unsigned stacks = 0, refused = 0;
   ps5_count_stacks(&stacks, &refused);
   Say("Threads: %u on stacks in shared memory, %u refused there", stacks, refused);

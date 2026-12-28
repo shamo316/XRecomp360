@@ -125,6 +125,23 @@ void SayPictures(WhatRuns& what_runs) {
   for (const std::string& line : what_runs.Lines(all)) Say("%s", line.c_str());
 }
 
+/// A game can copy gigabytes from its disc to the hard disk of the Xbox 360. In memory they left Skyrim's graphics almost nothing.
+/// /download0 has room for 1 GB, so the file goes next to the copies of the saves. It has no name while the game runs and is gone afterwards.
+void KeepCacheInFile() {
+  const std::filesystem::path place = std::filesystem::path(COPIES_FOLDER).parent_path() / "cache.bin";
+  std::error_code error;
+  std::filesystem::create_directories(place.parent_path(), error);
+  rex::filesystem::cache_file_path = place.string();
+}
+
+void SayLargeUses() {
+  const auto& cache = rex::filesystem::cache_counts;
+  const auto& pictures = rex::gpu::vulkan::picture_counts;
+  const auto mb = [](uint64_t bytes) { return unsigned(bytes >> 20); };
+  Say("Memory of the game's pictures: %u MB to draw into, %u MB of textures. Its hard disk cache: %u MB in memory, %u MB in a file%s", mb(pictures.target_bytes), mb(pictures.texture_bytes),
+      mb(cache.memory_bytes), mb(cache.file_bytes), cache.file_error ? (", which stopped with error " + std::to_string(cache.file_error)).c_str() : "");
+}
+
 /// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
@@ -241,6 +258,7 @@ void RunGame(const char* argument) {
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
       SayMemory();
+      SayLargeUses();
       if (ps5_button_search) {
         if (const std::string line = what_runs.ButtonLine(); !line.empty()) Say("%s", line.c_str());
       }
@@ -249,6 +267,7 @@ void RunGame(const char* argument) {
   std::vector<std::string> settings = ReadSettings(folder);
   ChooseButtonIcons(settings);
   LetScreenSetPace();
+  KeepCacheInFile();
   int code = -1;
   {
     const SaveKeeper keeper(folder);
