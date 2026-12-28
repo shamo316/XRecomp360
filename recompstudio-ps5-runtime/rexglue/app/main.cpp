@@ -382,7 +382,9 @@ void RunAll(int argc, char** argv) {
     });
     {
       const auto guard = rex::GetLogger().AddSink(watcher);
-      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true"});
+      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true",
+                                             // The second thread writes the driver's part of the draws, as for a game.
+                                             "--gpu.vulkan.recording_thread=true", "--gpu.vulkan.recorder_writes_descriptors=true", "--gpu.vulkan.recorder_begins_commands=true"});
     }
     ended = true;
     picture_check.join();
