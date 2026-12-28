@@ -110,7 +110,6 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.vulkan.recording_thread=true",  // the driver's part of a draw on another core
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.vulkan.pipeline_halves=true",  // vertex and pixel shader at the same time, and each only once
-                                    "--gpu.vulkan.translate_with_pipelines=true",  // the picture does not wait for one translation after the other
                                     // Rectangles, points and quads without geometry shaders, for which the driver needs extra steps on the graphics processor.
                                     "--gpu.vulkan.force_expand_rectangle_lists_in_vs=true", "--gpu.vulkan.force_expand_point_sprites_in_vs=true",
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",

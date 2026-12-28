@@ -382,7 +382,7 @@ void RunAll(int argc, char** argv) {
     });
     {
       const auto guard = rex::GetLogger().AddSink(watcher);
-      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true", "--gpu.vulkan.translate_with_pipelines=true"});
+      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true"});
     }
     ended = true;
     picture_check.join();
