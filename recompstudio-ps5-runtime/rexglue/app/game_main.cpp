@@ -111,6 +111,10 @@ void SayPictures(WhatRuns& what_runs) {
   const unsigned longest_us = counts.longest_shader_us.exchange(0), waited_us = counts.waited_for_shaders_us.exchange(0);
   Say("Shaders: %u made (longest %.0f ms, all %.0f ms), pictures waited %.0f ms for them, %u improved later, %u halves made, %u known", made, longest_us / 1e3, made_us / 1e3,
       waited_us / 1e3, counts.shaders_improved.exchange(0), counts.halves_made.exchange(0), counts.halves_known.exchange(0));
+  // A shader that was looked for in the game's memory and translated before its first draw saves the picture the wait.
+  Say("Shaders ahead: %u found, %u translated in %.0f ms, looked for %.0f ms, %.0f MB wait. Draws needed %u that were ready, %u not found, %u too late, %u guessed wrong", counts.shaders_found.exchange(0),
+      counts.shaders_ahead.exchange(0), counts.shaders_ahead_us.exchange(0) / 1e3, counts.looked_us.exchange(0) / 1e3, counts.shaders_ahead_bytes / 1e6, counts.shaders_ready.exchange(0),
+      counts.shaders_not_found.exchange(0), counts.shaders_found_late.exchange(0), counts.shaders_guessed_wrong.exchange(0));
   Say("Waits: %.1f s for the pace or a value of the game, %u late pictures went on at once, %.1f s for what is visible", counts.waited_for_title_us.exchange(0) / 1e6,
       counts.blanks_early.exchange(0), counts.waited_for_queries_us.exchange(0) / 1e6);
   // On a console these sleeps would have cost nothing. All of the yields slept until V0.5.5.
@@ -153,6 +157,7 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.vulkan.recorder_begins_commands=true",
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.vulkan.pipeline_halves=true",  // vertex and pixel shader at the same time, and each only once
+                                    "--gpu.vulkan.find_shaders_early=true",  // translates the shaders in the game's memory while it loads, before a picture waits for them
                                     // Rectangles, points and quads without geometry shaders, for which the driver needs extra steps on the graphics processor.
                                     "--gpu.vulkan.force_expand_rectangle_lists_in_vs=true", "--gpu.vulkan.force_expand_point_sprites_in_vs=true",
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
@@ -243,17 +248,21 @@ void RunGame(const char* argument) {
     Notify("the game's files are missing, copy the whole folder again");
     return;
   }
-#ifdef __PROSPERO__
-  Say("Hiding the start picture: 0x%08x", unsigned(sceSystemServiceHideSplashScreen()));
-#endif
   std::atomic<bool> ended = false;
-  ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders", FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
+  const std::filesystem::path kept_shaders = std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders";
+  ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", kept_shaders, FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
   WhatRuns what_runs;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
-#ifndef __PROSPERO__
+#ifdef __PROSPERO__
+      // Until the shaders from before are made the screen would only be black. That can take most of a minute after an update of the driver.
+      if (static bool hidden = false; !hidden && (rex::gpu::vulkan::picture_counts.storage_is_ready || tenths >= 1200)) {
+        hidden = true;
+        Say("Hiding the start picture after %.1f s: 0x%08x", tenths / 10.0, unsigned(sceSystemServiceHideSplashScreen()));
+      }
+#else
       if (tenths % 100 == 0) WritePicture(tenths / 10);
 #endif
       if (tenths % 100 == 0) SayPictures(what_runs), shaders.Update();
@@ -267,6 +276,9 @@ void RunGame(const char* argument) {
     }
   });
   std::vector<std::string> settings = ReadSettings(folder);
+  // Without this each start makes all of them anew. Any line for it in settings.txt turns it off.
+  const std::string results = "--gpu.vulkan.driver_results_folder=";
+  if (!std::erase_if(settings, [&](const std::string& word) { return word.starts_with(results); })) settings.push_back(results + kept_shaders.string());
   ChooseButtonIcons(settings);
   LetScreenSetPace();
   KeepCacheInFile();

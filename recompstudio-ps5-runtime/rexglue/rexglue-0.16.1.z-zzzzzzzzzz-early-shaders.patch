@@ -1,0 +1,1235 @@
+--- a/src/gpu/xenos/CMakeLists.txt
++++ b/src/gpu/xenos/CMakeLists.txt
+@@ -41,6 +41,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
+     vulkan/primitive_processor.cpp
+     vulkan/render_target_cache.cpp
+     vulkan/shader.cpp
++    vulkan/shader_finder.cpp
+     vulkan/shared_memory.cpp
+     vulkan/tessellation_glsl.cpp
+     vulkan/texture_cache.cpp
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -87,6 +87,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+   const XenosSettings& GetXenosSettings() const;
+ 
+   XenosGraphicsDriverBase& GetGraphicsDriver() const { return *graphics_system_; }
++  IPhysicalMemory& GetPhysicalMemory() const { return physical_memory_; }
+ 
+   virtual ~CommandProcessor();
+ 
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -87,6 +87,17 @@ struct PictureCounts {
+   std::atomic<u32> draws = 0;
+   std::atomic<u32> waited_for_shaders_us = 0;
+   std::atomic<u32> translated_us = 0; /**< Time that the thread translated new shaders of the title. */
++  /** Shaders of the title that were looked for in its memory, see ShaderFinder. */
++  std::atomic<u32> shaders_found = 0;
++  std::atomic<u32> shaders_ahead = 0; /**< Translations by guess, before a draw needed them. */
++  std::atomic<u32> shaders_ahead_us = 0;
++  std::atomic<u64> shaders_ahead_bytes = 0; /**< Memory of those that wait, the latest number. */
++  std::atomic<u32> looked_us = 0;
++  std::atomic<u32> shaders_ready = 0;     /**< Translations that a draw needed and that were there. */
++  std::atomic<u32> shaders_same = 0;      /**< Loaded with the instructions of another one. */
++  std::atomic<u32> shaders_not_found = 0; /**< Loaded by the title and not found before. */
++  std::atomic<u32> shaders_found_late = 0; /**< Found, but not translated yet. */
++  std::atomic<u32> shaders_guessed_wrong = 0; /**< Translated, but a draw needed another way. */
+   std::atomic<u32> shaders_made = 0; /**< Pipelines made by the creation threads. */
+   std::atomic<u32> longest_shader_us = 0;
+   std::atomic<u32> all_shaders_us = 0;
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -39,6 +39,10 @@ class VulkanSettings : public SettingOwner {
+               "How long the title's question where its draws are on the screen may wait for the GPU. "
+               "With the answer it leaves draws out of the parts of the picture that they do not "
+               "touch. In ms, 0 always answers with the full screen");
++  REX_SETTING(bool, find_shaders_early, false,
++              "Look for shaders in the memory of the title while it loads, and translate them in the "
++              "background before the first draw needs them",
++              kRequiresRestart);
+   REX_SETTING(i32, async_wait_ms, 100,
+               "How long one frame may wait for the pipelines that its draws need, before the draws "
+               "whose pipelines are still being created are skipped. In ms, 0 skips them at once");
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -611,6 +611,11 @@ void VulkanPipelineCache::Shutdown() {
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+ 
++  // Its thread uses the device and the settings.
++  shader_finder_.reset();
++  shaders_by_code_.clear();
++  shaders_with_same_code_.clear();
++
+   last_pipeline_ = nullptr;
+   for (const auto& pipeline_pair : pipelines_) {
+     VkPipeline pipeline = pipeline_pair.second.pipeline.load(std::memory_order_acquire);
+@@ -675,8 +680,43 @@ void VulkanPipelineCache::Shutdown() {
+ 
+ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+                                               const u32* host_address, u32 dword_count) {
+-  return LoadShader(shader_type, host_address, dword_count,
+-                    XXH3_64bits(host_address, dword_count * sizeof(u32)));
++  const u64 data_hash = XXH3_64bits(host_address, dword_count * sizeof(u32));
++  if (!command_processor_.GetVulkanSettings().find_shaders_early.Get() ||
++      shaders_.contains(data_hash)) {
++    return LoadShader(shader_type, host_address, dword_count, data_hash);
++  }
++  if (auto it = shaders_with_same_code_.find(data_hash); it != shaders_with_same_code_.end()) {
++    return it->second;
++  }
++  if (!shader_finder_) {
++    shader_finder_ = std::make_unique<ShaderFinder>(
++        command_processor_.GetVulkanDevice(), command_processor_.GetPhysicalMemory(),
++        [this] { return CreateShaderTranslator(); });
++    std::vector<u32> ucode;
++    for (const auto& [known_hash, shader] : shaders_) {
++      ucode.resize(shader->GetUcodeDwordCount());
++      memory::copy_and_swap(ucode.data(), shader->GetUcodeDwords(), ucode.size());
++      const u64 code_hash = GetShaderCodeHash(ucode.data(), ucode.size());
++      shaders_by_code_.emplace(code_hash, shader.get());
++      shader_finder_->Skip(code_hash);
++    }
++  }
++  const u64 code_hash = GetShaderCodeHash(host_address, dword_count);
++  if (auto it = shaders_by_code_.find(code_hash);
++      it != shaders_by_code_.end() && it->second->GetType() == shader_type) {
++    ++gpu::vulkan::picture_counts.shaders_same;
++    shaders_with_same_code_.emplace(data_hash, it->second);
++    return it->second;
++  }
++  VulkanShader* loaded;
++  if (std::unique_ptr<VulkanShader> found =
++          shader_finder_->Take(shader_type, code_hash, host_address, dword_count, data_hash)) {
++    loaded = shaders_.emplace(data_hash, std::move(found)).first->second.get();
++  } else {
++    loaded = LoadShader(shader_type, host_address, dword_count, data_hash);
++  }
++  shaders_by_code_.emplace(code_hash, loaded);
++  return loaded;
+ }
+ 
+ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+@@ -848,7 +888,8 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
+   if (!vertex_shader->IsTranslated()) {
+     vertex_shader->GetShader().AnalyzeUcode(
+         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+-    if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
++    if (!UseFoundTranslation(*vertex_shader) &&
++        !TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
+       REXGPU_FAIL(false, "Failed to translate the vertex shader!");
+     }
+   }
+@@ -859,7 +900,8 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
+     if (!pixel_shader->IsTranslated()) {
+       pixel_shader->GetShader().AnalyzeUcode(
+           ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+-      if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
++      if (!UseFoundTranslation(*pixel_shader) &&
++          !TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
+         REXGPU_FAIL(false, "Failed to translate the pixel shader!");
+       }
+     }
+@@ -1138,13 +1180,43 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
+                                                   VulkanShader::VulkanTranslation& translation) {
+   REX_PROFILE_SCOPE("Shader translation");
+   // Every return path must call MarkTranslated, or the shader is translated again on every draw.
+-  VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
+-
+   if (!translator.TranslateAnalyzedShader(translation)) {
+     translation.MarkTranslated();
+     REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
+-                shader.GetUcodeDataHash());
++                translation.GetShader().GetUcodeDataHash());
+   }
++  return FinishTranslation(translation);
++}
++
++bool VulkanPipelineCache::UseFoundTranslation(VulkanShader::VulkanTranslation& translation) {
++  if (!shader_finder_) {
++    return false;
++  }
++  VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
++  SPIRVShaderTranslator::Modification modification(translation.GetModification());
++  shader_finder_->NoteUse(shader, modification);
++  std::vector<u8> binary = shader.GetKept(modification.value);
++  if (binary.empty() && shader.GetType() == xenos::ShaderType::kPixel &&
++      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
++    const u32 centroid = modification.pixel.interpolators_centroid;
++    modification.pixel.interpolators_centroid = 0;
++    if (centroid && !(binary = shader.GetKept(modification.value)).empty()) {
++      binary = AddCentroids(binary, modification.pixel.interpolator_mask, centroid);
++    }
++  }
++  if (binary.empty()) {
++    if (shader.WasFoundEarly()) {
++      ++gpu::vulkan::picture_counts.shaders_guessed_wrong;
++    }
++    return false;
++  }
++  ++gpu::vulkan::picture_counts.shaders_ready;
++  translation.SetTranslatedBinary(std::move(binary));
++  return FinishTranslation(translation);
++}
++
++bool VulkanPipelineCache::FinishTranslation(VulkanShader::VulkanTranslation& translation) {
++  VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
+   if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+       !dump_path.empty()) {
+     translation.DumpTranslation(dump_path, "vulkan");
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -48,6 +48,7 @@
+ #include "gpu/xenos/vulkan/builtin_geometry_shader.h"
+ #include "gpu/xenos/vulkan/render_target_cache.h"
+ #include "gpu/xenos/vulkan/shader.h"
++#include "gpu/xenos/vulkan/shader_finder.h"
+ #include <rex/xenos/packet.h>
+ #include <rex/xenos/state.h>
+ #include <rex/utility.h>
+@@ -327,6 +328,10 @@ class VulkanPipelineCache {
+   // Can be called from multiple threads.
+   bool TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
+                                VulkanShader::VulkanTranslation& translation);
++  /** Makes a translated shader ready for draws. */
++  bool FinishTranslation(VulkanShader::VulkanTranslation& translation);
++  /** Uses what the shader finder translated. Returns false when nothing fits. */
++  bool UseFoundTranslation(VulkanShader::VulkanTranslation& translation);
+ 
+   void WritePipelineRenderTargetDescription(xenos::reg::RB_BLENDCONTROL blend_control,
+                                             u32 write_mask,
+@@ -441,6 +446,12 @@ class VulkanPipelineCache {
+   std::unordered_multimap<u64, LayoutUID, rex::IdentityHasher<u64>> texture_binding_layout_map_;
+ 
+   std::unordered_map<u64, std::unique_ptr<VulkanShader>, rex::IdentityHasher<u64>> shaders_;
++  /** Only with find_shaders_early, from the first shader that the title loads. */
++  std::unique_ptr<ShaderFinder> shader_finder_;
++  /** Also only with find_shaders_early. The keys are from GetShaderCodeHash. */
++  std::unordered_map<u64, VulkanShader*, rex::IdentityHasher<u64>> shaders_by_code_;
++  /** Loads whose instructions are those of another shader, by the hash of all bytes. */
++  std::unordered_map<u64, VulkanShader*, rex::IdentityHasher<u64>> shaders_with_same_code_;
+ 
+   /** Holds VK_NULL_HANDLE when creation failed. */
+   std::unordered_map<GeometryShaderKey, VkShaderModule, GeometryShaderKey::Hasher>
+--- a/src/gpu/xenos/vulkan/shader.cpp
++++ b/src/gpu/xenos/vulkan/shader.cpp
+@@ -13,11 +13,117 @@
+ 
+ #include <rex/assert.h>
+ #include "gpu/xenos/vulkan/shader.h"
++#include <cstring>
++#include <span>
+ #include <rex/logging/log_category.h>
++#include <rex/memory.h>
+ #include "gpu/xenos/host/vulkan/vulkan_provider.h"
++#include "xenos/shader_codec.h"
+ 
+ namespace rex::gpu::vulkan {
+ 
++namespace {
++
++void PutNumber(std::vector<u8>& out, size_t number) {
++  while (number >= 128) {
++    out.push_back(static_cast<u8>(number | 128));
++    number >>= 7;
++  }
++  out.push_back(static_cast<u8>(number));
++}
++
++bool GetNumber(std::span<const u8>& in, size_t& number) {
++  number = 0;
++  for (u32 shift = 0; !in.empty() && shift < 35; shift += 7) {
++    const u8 byte = in.front();
++    in = in.subspan(1);
++    number |= size_t{byte & 127u} << shift;
++    if (byte < 128) {
++      return true;
++    }
++  }
++  return false;
++}
++
++/** Returns new bytes and places to copy from the other data, by turns. */
++std::vector<u8> GetDifference(std::span<const u8> from, std::span<const u8> to) {
++  constexpr size_t kShortest = 6, kPlaces = 1 << 14;
++  // A copy that goes on behind a few other bytes needs no place, so it is worth it earlier.
++  constexpr size_t kShortestNext = 4;
++  const auto place = [](const u8* bytes) {
++    u64 value = 0;
++    std::memcpy(&value, bytes, kShortest);
++    return static_cast<size_t>(value * 0x9E3779B97F4A7C15ull >> 50);
++  };
++  std::vector<u32> places(kPlaces, UINT32_MAX);
++  for (size_t i = 0; i + kShortest <= from.size(); ++i) {
++    places[place(&from[i])] = static_cast<u32>(i);
++  }
++  std::vector<u8> out;
++  size_t new_from = 0, next = 0;  // Mostly a copy goes on where the one before ended.
++  for (size_t i = 0; i + kShortest <= to.size();) {
++    size_t best = 0, best_at = 0;
++    for (const size_t at : {next + (i - new_from), size_t{places[place(&to[i])]}}) {
++      size_t count = 0;
++      while (at + count < from.size() && i + count < to.size() && from[at + count] == to[i + count]) {
++        ++count;
++      }
++      if (count > best) {
++        best = count;
++        best_at = at;
++      }
++    }
++    if (best < (best_at == next + (i - new_from) ? kShortestNext : kShortest)) {
++      ++i;
++      continue;
++    }
++    PutNumber(out, i - new_from);
++    out.insert(out.end(), to.begin() + new_from, to.begin() + i);
++    // By turns up and down from the expected place, so that near places need one byte.
++    const size_t expected = next + (i - new_from);
++    PutNumber(out, best_at >= expected ? (best_at - expected) * 2 : (expected - best_at) * 2 - 1);
++    PutNumber(out, best);
++    i += best;
++    new_from = i;
++    next = best_at + best;
++  }
++  PutNumber(out, to.size() - new_from);
++  out.insert(out.end(), to.begin() + new_from, to.end());
++  return out;
++}
++
++/** Returns nothing when the difference does not fit. */
++std::vector<u8> AddDifference(std::span<const u8> from, std::span<const u8> difference,
++                              size_t byte_count) {
++  std::vector<u8> out;
++  out.reserve(byte_count);
++  size_t next = 0;
++  while (true) {
++    size_t count, at;
++    if (!GetNumber(difference, count) || count > difference.size()) {
++      return {};
++    }
++    out.insert(out.end(), difference.begin(), difference.begin() + count);
++    difference = difference.subspan(count);
++    next += count;
++    if (difference.empty()) {
++      break;
++    }
++    if (!GetNumber(difference, at) || !GetNumber(difference, count)) {
++      return {};
++    }
++    at = at % 2 ? next - (at + 1) / 2 : next + at / 2;
++    if (at > from.size() || count > from.size() - at) {
++      return {};
++    }
++    next = at + count;
++    out.insert(out.end(), from.begin() + at, from.begin() + at + count);
++  }
++  return out.size() == byte_count ? out : std::vector<u8>();
++}
++
++}  // namespace
++
+ VulkanShader::VulkanTranslation::~VulkanTranslation() {
+   if (shader_module_) {
+     const gpu::vulkan::VulkanDevice* const vulkan_device =
+@@ -65,6 +171,56 @@ VulkanShader::VulkanShader(const gpu::vulkan::VulkanDevice* const vulkan_device,
+   REX_ASSERT(vulkan_device != nullptr);
+ }
+ 
++void VulkanShader::SetUcode(u64 data_hash, const u32* dwords, size_t dword_count) {
++  was_found_early_ = true;
++  ucode_data_hash_ = data_hash;
++  ucode_dwords_.resize(dword_count);
++  memory::copy_and_swap(ucode_dwords_.data(), dwords, dword_count);
++}
++
++size_t VulkanShader::KeepForLater(u64 modification, const std::vector<u8>& binary) {
++  Kept kept{modification, binary.size(), 0, Kept::Form::kEncoded, xenos::EncodeModule(binary)};
++  kept.encoded_bytes = kept.data.size();
++  if (!kept_.empty() && kept_.front().form == Kept::Form::kEncoded && !kept.data.empty()) {
++    kept.data = GetDifference(kept_.front().data, kept.data);
++    kept.form = Kept::Form::kDifference;
++  }
++  // Not every module is the same after decoding.
++  if (kept.data.empty() || Restore(kept) != binary) {
++    kept.data = binary;
++    kept.form = Kept::Form::kWhole;
++  }
++  kept.data.shrink_to_fit();
++  kept_.push_back(std::move(kept));
++  return kept_.back().data.size();
++}
++
++std::vector<u8> VulkanShader::Restore(const Kept& kept) const {
++  if (kept.form == Kept::Form::kWhole) {
++    return kept.data;
++  }
++  std::vector<u8> encoded;
++  if (kept.form == Kept::Form::kDifference) {
++    encoded = AddDifference(kept_.front().data, kept.data, kept.encoded_bytes);
++  }
++  const std::span<const u8> module = kept.form == Kept::Form::kDifference ? encoded : kept.data;
++  std::vector<u8> binary(kept.bytes);
++  if (module.empty() || xenos::GetModuleDecodedSize(module) != binary.size() ||
++      !xenos::DecodeModule(module, binary)) {
++    return {};
++  }
++  return binary;
++}
++
++std::vector<u8> VulkanShader::GetKept(u64 modification) const {
++  for (const Kept& kept : kept_) {
++    if (kept.modification == modification) {
++      return Restore(kept);
++    }
++  }
++  return {};
++}
++
+ std::unique_ptr<Shader::Translation> VulkanShader::CreateTranslationInstance(u64 modification) {
+   return std::make_unique<VulkanTranslation>(*this, modification);
+ }
+--- a/src/gpu/xenos/vulkan/shader.h
++++ b/src/gpu/xenos/vulkan/shader.h
+@@ -39,6 +39,23 @@ class VulkanShader : public SPIRVShader {
+                         size_t ucode_dword_count,
+                         std::endian ucode_source_endian = std::endian::big);
+ 
++  /**
++   * Replaces the microcode with one that has the same instructions, and other bytes behind them only.
++   *
++   * @param dwords Microcode in the byte order of the guest.
++   */
++  void SetUcode(u64 data_hash, const u32* dwords, size_t dword_count);
++  /** True after SetUcode, which only shaders of ShaderFinder need. */
++  bool WasFoundEarly() const { return was_found_early_; }
++
++  /**
++   * Keeps a translation for a use that may come. The first takes a third of its memory until then,
++   * and the others little more than what makes them different.
++   */
++  size_t KeepForLater(u64 modification, const std::vector<u8>& binary);
++  /** Returns a translation from KeepForLater, or nothing. */
++  std::vector<u8> GetKept(u64 modification) const;
++
+   size_t GetTextureBindingLayoutUserUID() const { return texture_binding_layout_user_uid_; }
+   size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
+   /**
+@@ -55,6 +72,17 @@ class VulkanShader : public SPIRVShader {
+  private:
+   const gpu::vulkan::VulkanDevice* vulkan_device_;
+ 
++  struct Kept {
++    enum class Form : u8 { kWhole, kEncoded, kDifference };
++    u64 modification;
++    size_t bytes;
++    size_t encoded_bytes; /**< Before the difference from the first one was taken. */
++    Form form;
++    std::vector<u8> data;
++  };
++  std::vector<u8> Restore(const Kept& kept) const;
++  std::vector<Kept> kept_;
++  bool was_found_early_ = false;
+   std::atomic_flag binding_layout_user_uids_set_up_;
+   size_t texture_binding_layout_user_uid_ = 0;
+   size_t sampler_binding_layout_user_uid_ = 0;
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/shader_finder.cpp
+@@ -0,0 +1,599 @@
++/**
++ * @file        gpu/xenos/vulkan/shader_finder.cpp
++ * @brief       Finds the shaders of the title in its memory and translates them before the first draw
++ *
++ * Added for XRecomp360.
++ */
++
++#include "gpu/xenos/vulkan/shader_finder.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstring>
++#include <exception>
++
++#ifndef XXH_INLINE_ALL
++#define XXH_INLINE_ALL
++#endif
++#include <xxhash.h>
++#include <rex/logging/log_category.h>
++#include <rex/memory.h>
++#include <rex/string/text.h>
++#include "gpu/xenos/host/picture_counts.h"
++#include "xenos/physical_memory.h"
++#if REX_PLATFORM_PS5
++#include <pthread.h>
++extern "C" int scePthreadGetprio(pthread_t thread, int* priority);
++extern "C" int scePthreadSetprio(pthread_t thread, int priority);
++#endif
++
++namespace rex::gpu::vulkan {
++
++namespace {
++
++constexpr u32 kChunkBytes = 0x10000;
++/** The control flow has 12 bits for the address of an instruction, so no shader is longer. */
++constexpr u32 kLongestShaderBytes = 0x1000 * 12;
++/** Titles align shaders to 32 bytes in the memory of the graphics processor. */
++constexpr u32 kAlignmentDwords = 8;
++constexpr size_t kMostBytes = size_t{128} << 20;
++/** The rest is for the first guess of each shader, which is right most of the time. */
++constexpr size_t kMostBytesOfMoreGuesses = size_t{96} << 20;
++constexpr auto kPassInterval = std::chrono::milliseconds(1000);
++constexpr auto kLongestInterval = std::chrono::milliseconds(4000);
++/** Of the time of a core, for looking through the memory. */
++constexpr u32 kLargestPart = 20;
++
++u32 Swap(u32 value) {
++  return __builtin_bswap32(value);
++}
++
++u32 LowBits(u32 count) {
++  return (u32{1} << count) - 1;
++}
++
++/** Follows the registers through the instructions in their order. */
++class RegisterReads {
++ public:
++  bool Add(const u32* dwords, bool is_fetch) {
++    const u32 a = Swap(dwords[0]), c = Swap(dwords[2]);
++    if (is_fetch) {
++      const u32 opcode = a & 31;
++      // Vertex and texture fetches, and the settings and queries of textures.
++      if (opcode != 0 && opcode != 1 && !(opcode >= 16 && opcode <= 19) &&
++          !(opcode >= 24 && opcode <= 27)) {
++        return false;
++      }
++      Read(a >> 5 & 63);
++      if (opcode <= 1 || (opcode >= 16 && opcode <= 19)) {
++        written_ |= u64{1} << (a >> 12 & 63);
++      }
++      return true;
++    }
++    if ((c >> 24 & 31) > 29 || (a >> 26) > 50) {
++      return false;
++    }
++    for (u32 i = 0; i < 3; ++i) {
++      const u32 source = c >> (16 - 8 * i) & 255;
++      if ((c >> (31 - i) & 1) && !(source & 64)) {
++        Read(source & 63);
++      }
++    }
++    if (!(a >> 15 & 1)) {
++      if (a >> 16 & 15) {
++        written_ |= u64{1} << (a & 63);
++      }
++      if (a >> 20 & 15) {
++        written_ |= u64{1} << (a >> 8 & 63);
++      }
++    }
++    return true;
++  }
++  u32 GetCount() const { return count_; }
++
++ private:
++  void Read(u32 index) {
++    if (index < xenos::kMaxInterpolators && !(written_ >> index & 1)) {
++      count_ = std::max(count_, index + 1);
++    }
++  }
++  u64 written_ = 0;
++  u32 count_ = 0;
++};
++
++}  // namespace
++
++bool ReadShaderCode(const u32* dwords, size_t dword_count, ShaderCode& code_out) {
++  constexpr u32 kMostControlFlow = 512, kMostEmpty = 4;
++  u32 first = 0, next = 0;  // Instructions of 3 dwords, which begin right after the control flow.
++  u32 empty_count = 0;
++  bool ended = false, writes_position = false, writes_something = false;
++  RegisterReads reads;
++  for (u32 i = 0; next == 0 || i < first; ++i) {
++    if (i >= kMostControlFlow || (i + 1) * 3 > dword_count) {
++      return false;
++    }
++    const u32 a = Swap(dwords[i * 3]), b = Swap(dwords[i * 3 + 1]), c = Swap(dwords[i * 3 + 2]);
++    const u32 low[2] = {a, b >> 16 | c << 16}, high[2] = {b & 0xFFFF, c >> 16};
++    for (u32 j = 0; j < 2; ++j) {
++      const u32 opcode = high[j] >> 12;
++      if ((opcode >= 1 && opcode <= 6) || opcode == 13 || opcode == 14) {
++        const u32 address = low[j] & 0xFFF, count = low[j] >> 12 & 7, sequence = low[j] >> 16 & 0xFFF;
++        if (count > 6 || sequence >> (count * 2)) {
++          return false;
++        }
++        if (count) {
++          if (!next) {
++            if (address <= i) {
++              return false;
++            }
++            first = next = address;
++          }
++          if (address != next || size_t{address + count} * 3 > dword_count) {
++            return false;
++          }
++          for (u32 k = 0; k < count; ++k) {
++            if (!reads.Add(dwords + (address + k) * 3, sequence >> (k * 2) & 1)) {
++              return false;
++            }
++          }
++          next += count;
++        }
++        if (opcode == 2 || opcode == 4 || opcode == 6 || opcode == 14) {
++          ended = true;
++        }
++      } else if (opcode == 12) {
++        const u32 what = high[j] >> 9 & 3;
++        writes_position |= what == 1;
++        writes_something |= what != 0;
++      } else if (opcode == 0 && !next && ++empty_count > kMostEmpty) {
++        return false;  // Small numbers would take long to read.
++      }
++    }
++  }
++  if (!ended || !writes_something) {
++    return false;
++  }
++  code_out.type = writes_position ? xenos::ShaderType::kVertex : xenos::ShaderType::kPixel;
++  code_out.dword_count = next * 3;
++  code_out.inputs_read = reads.GetCount();
++  return true;
++}
++
++u64 GetShaderCodeHash(const u32* dwords, size_t dword_count) {
++  ShaderCode code;
++  return XXH3_64bits(dwords, (ReadShaderCode(dwords, dword_count, code) ? code.dword_count
++                                                                        : dword_count) *
++                                 sizeof(u32));
++}
++
++std::vector<u8> AddCentroids(const std::vector<u8>& binary, u32 interpolator_mask, u32 centroid) {
++  constexpr u32 kOpVariable = 59, kOpDecorate = 71, kOpFunction = 54;
++  constexpr u32 kLocation = 30, kCentroid = 16, kInput = 1;
++  std::vector<u32> words(binary.size() / sizeof(u32));
++  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
++  // The decorations come before the variables, so the inputs are looked for first.
++  std::unordered_set<u32> inputs;
++  for (size_t i = 5; i < words.size(); i += words[i] >> 16) {
++    const u32 opcode = words[i] & 0xFFFF, length = words[i] >> 16;
++    if (!length || i + length > words.size()) {
++      return {};
++    }
++    if (opcode == kOpFunction) {
++      break;
++    }
++    if (opcode == kOpVariable && words[i + 3] == kInput) {
++      inputs.insert(words[i + 2]);
++    }
++  }
++  // The locations count the interpolators in the mask.
++  u32 locations = 0, location_count = 0;
++  for (u32 i = 0; i < xenos::kMaxInterpolators; ++i) {
++    if (interpolator_mask >> i & 1) {
++      locations |= (centroid >> i & 1) << location_count++;
++    }
++  }
++  std::vector<u32> result;
++  result.reserve(words.size() + 3 * xenos::kMaxInterpolators);
++  result.insert(result.end(), words.begin(), words.begin() + 5);
++  for (size_t i = 5; i < words.size(); i += words[i] >> 16) {
++    const u32 length = words[i] >> 16;
++    if ((words[i] & 0xFFFF) == kOpFunction) {
++      result.insert(result.end(), words.begin() + i, words.end());
++      break;
++    }
++    if (words[i] == (4u << 16 | kOpDecorate) && words[i + 2] == kLocation &&
++        words[i + 3] < location_count && (locations >> words[i + 3] & 1) &&
++        inputs.contains(words[i + 1])) {
++      locations &= ~(1u << words[i + 3]);
++      // The builder sorts the decorations of an id by their number.
++      result.insert(result.end(), {3u << 16 | kOpDecorate, words[i + 1], kCentroid});
++    }
++    result.insert(result.end(), words.begin() + i, words.begin() + i + length);
++  }
++  if (locations) {
++    return {};
++  }
++  std::vector<u8> bytes(result.size() * sizeof(u32));
++  std::memcpy(bytes.data(), result.data(), bytes.size());
++  return bytes;
++}
++
++ShaderFinder::ShaderFinder(const gpu::vulkan::VulkanDevice* vulkan_device, IPhysicalMemory& memory,
++                           CreateTranslator create_translator)
++    : vulkan_device_(vulkan_device),
++      memory_(memory),
++      create_translator_(std::move(create_translator)),
++      chunk_hashes_((kPhysicalAddressMask + 1) / kChunkBytes) {
++  thread_ = rex::platform::Thread::Create({}, [this] { Run(); });
++  if (thread_) {
++    thread_->SetName("Shader Finder");
++  }
++}
++
++ShaderFinder::~ShaderFinder() {
++  {
++    std::lock_guard lock(lock_);
++    stops_ = true;
++  }
++  stop_cond_.notify_all();
++  if (thread_) {
++    rex::platform::Wait(thread_.get(), false);
++  }
++}
++
++std::unique_ptr<VulkanShader> ShaderFinder::Take(xenos::ShaderType type, u64 hash, const u32* dwords,
++                                                 u32 dword_count, u64 data_hash) {
++  std::unique_ptr<Found> found;
++  {
++    std::lock_guard lock(lock_);
++    loaded_.insert(hash);
++    auto it = found_.find(hash);
++    if (type == xenos::ShaderType::kVertex) {
++      ++vertex_shaders_loaded_;
++      vertex_shaders_known_ += it != found_.end();
++    }
++    if (it == found_.end()) {
++      ++picture_counts.shaders_not_found;
++      return nullptr;
++    }
++    if (it->second->is_busy) {
++      it->second->is_gone = true;
++      ++picture_counts.shaders_found_late;
++      return nullptr;
++    }
++    found = std::move(it->second);
++    bytes_ -= found->bytes;
++    found_.erase(it);
++  }
++  if (found->code.type != type || found->guesses.empty()) {
++    ++picture_counts.shaders_found_late;
++    return nullptr;
++  }
++  found->shader->SetUcode(data_hash, dwords, dword_count);
++  return std::move(found->shader);
++}
++
++void ShaderFinder::Skip(u64 hash) {
++  std::lock_guard lock(lock_);
++  loaded_.insert(hash);
++}
++
++void ShaderFinder::NoteUse(const Shader& shader, Modification modification) {
++  if (shader.GetType() == xenos::ShaderType::kVertex) {
++    modification.vertex.interpolator_mask = 0;
++    std::lock_guard lock(lock_);
++    ++vertex_settings_[modification.value];
++    output_counts_.insert(static_cast<u32>(std::bit_width(shader.GetWritesInterpolators())));
++    return;
++  }
++  std::vector<u32> dwords(shader.GetUcodeData());
++  std::ranges::transform(dwords, dwords.begin(), Swap);
++  ShaderCode code;
++  if (!ReadShaderCode(dwords.data(), dwords.size(), code)) {
++    return;
++  }
++  const u32 mask = modification.pixel.interpolator_mask;
++  std::lock_guard lock(lock_);
++  const u32 bound = std::min(shader.GetRegisterStaticAddressBound(), xenos::kMaxInterpolators);
++  if (modification.pixel.param_gen_enable) {
++    ++input_kinds_[1];
++  } else {
++    // The place among the counts that fit, without the place of the one above.
++    u32 place = 0, last = UINT32_MAX;
++    for (u32 count : output_counts_) {
++      count = std::min(count, bound);
++      if (count < code.inputs_read || count == last) {
++        continue;
++      }
++      if (LowBits(count) == mask) {
++        ++input_kinds_[place ? std::min<size_t>(place + 1, input_kinds_.size() - 1) : 0];
++        break;
++      }
++      last = count;
++      ++place;
++    }
++  }
++  if (shader.IsImplicitEarlyZWriteAllowed() && shader.IsColorTargetWritten(0)) {
++    ++depth_kinds_[modification.pixel.depth_stencil_mode == Modification::DepthStencilMode::kEarlyHint
++                       ? 0
++                       : 1];
++  }
++}
++
++bool ShaderFinder::AreVertexShadersWorthIt() const {
++  // Many titles fill in the formats of the vertices just before a draw, which makes another shader.
++  return vertex_shaders_loaded_ < 16 || vertex_shaders_known_ * 4 >= vertex_shaders_loaded_;
++}
++
++bool ShaderFinder::GetNextGuess(const Found& found, Modification& guess_out) const {
++  const VulkanShader& shader = *found.shader;
++  const auto is_new = [&](Modification guess) {
++    if (std::ranges::find(found.guesses, guess.value) != found.guesses.end()) {
++      return false;
++    }
++    guess_out = guess;
++    return true;
++  };
++  if (found.code.type == xenos::ShaderType::kVertex) {
++    Modification guess;
++    u32 most = 16;  // The first draws are for the whole screen and not like the others.
++    for (const auto& [settings, count] : vertex_settings_) {
++      if (count > most) {
++        most = count;
++        guess.value = settings;
++      }
++    }
++    guess.vertex.interpolator_mask = shader.GetWritesInterpolators();
++    if (is_new(guess)) {
++      return true;
++    }
++    guess.vertex.interpolator_mask = 0;  // A draw into depth only.
++    return is_new(guess);
++  }
++
++  struct Inputs {
++    u32 mask;
++    bool has_param_gen;
++    u32 kind;
++  };
++  std::vector<Inputs> inputs;
++  const u32 bound = std::min(shader.GetRegisterStaticAddressBound(), xenos::kMaxInterpolators);
++  const u32 read = found.code.inputs_read;
++  u32 last = UINT32_MAX, place = 0;
++  for (u32 count : output_counts_) {
++    count = std::min(count, bound);
++    if (count < read || count == last) {
++      continue;
++    }
++    last = count;
++    inputs.push_back({LowBits(count), false,
++                      place ? std::min<u32>(place + 1, u32(input_kinds_.size()) - 1) : 0});
++    ++place;
++  }
++  if (inputs.empty()) {
++    inputs.push_back({LowBits(read), false, 0});
++  }
++  if (read && (read == 1 || output_counts_.contains(read - 1))) {
++    // The register after the last interpolator holds the place in the picture.
++    inputs.push_back({LowBits(read - 1), true, 1});
++  }
++  struct Guess {
++    Modification modification;
++    u64 weight;
++  };
++  std::vector<Guess> guesses;
++  const bool may_test_early = shader.IsImplicitEarlyZWriteAllowed();
++  for (const Inputs& input : inputs) {
++    Modification guess;
++    guess.pixel.interpolator_mask = input.mask;
++    if (input.has_param_gen) {
++      guess.pixel.param_gen_enable = 1;
++      guess.pixel.param_gen_interpolator = std::bit_width(input.mask);
++    }
++    const u64 weight = u64{input_kinds_[input.kind]} + 1;
++    using DepthStencilMode = Modification::DepthStencilMode;
++    if (may_test_early) {
++      guess.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
++      const bool depends = shader.IsColorTargetWritten(0);
++      guesses.push_back({guess, weight * (depends ? depth_kinds_[0] + 1 : UINT16_MAX)});
++      if (!depends) {
++        continue;
++      }
++    }
++    guess.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
++    guesses.push_back({guess, weight * (may_test_early ? depth_kinds_[1] + 1 : 1)});
++  }
++  std::ranges::stable_sort(guesses, std::greater(), &Guess::weight);
++  return std::ranges::any_of(guesses, [&](const Guess& guess) { return is_new(guess.modification); });
++}
++
++void ShaderFinder::MakeRoom() {
++  while (bytes_ > kMostBytes) {
++    auto oldest = found_.end();
++    for (auto it = found_.begin(); it != found_.end(); ++it) {
++      if (!it->second->is_busy && it->second->bytes &&
++          (oldest == found_.end() || it->second->number < oldest->second->number)) {
++        oldest = it;
++      }
++    }
++    if (oldest == found_.end()) {
++      return;
++    }
++    bytes_ -= oldest->second->bytes;
++    found_.erase(oldest);
++  }
++}
++
++void ShaderFinder::Add(const u32* dwords, const ShaderCode& code) {
++  const u64 hash = XXH3_64bits(dwords, code.dword_count * sizeof(u32));
++  {
++    std::lock_guard lock(lock_);
++    if (loaded_.contains(hash) || found_.contains(hash)) {
++      return;
++    }
++  }
++  auto found = std::make_unique<Found>();
++  found->code = code;
++  found->shader = std::make_unique<VulkanShader>(vulkan_device_, code.type, hash, dwords,
++                                                 code.dword_count);
++  string::StringBuffer disassembly;
++  found->shader->AnalyzeUcode(disassembly, {}, false);
++  // How many registers the shader can address is known at the draw only.
++  if (!found->shader->IsUcodeValid() || found->shader->HasRegisterDynamicAddressing()) {
++    return;
++  }
++  ++picture_counts.shaders_found;
++  std::lock_guard lock(lock_);
++  if (loaded_.contains(hash)) {
++    return;
++  }
++  const bool is_vertex = code.type == xenos::ShaderType::kVertex;
++  if (is_vertex) {
++    output_counts_.insert(static_cast<u32>(std::bit_width(found->shader->GetWritesInterpolators())));
++  }
++  found->number = next_number_++;
++  found_.emplace(hash, std::move(found));
++  queues_[is_vertex ? 1 : 0].push_back(hash);
++}
++
++void ShaderFinder::LookThroughMemory() {
++  constexpr u32 kMemoryBytes = kPhysicalAddressMask + 1;
++  const u8* memory = GetPhysicalForRead<u8>(memory_, 0, kMemoryBytes);
++  if (!memory) {
++    return;
++  }
++  chunk_.resize((kChunkBytes + kLongestShaderBytes) / sizeof(u32));
++  static constexpr u64 kEmpty = 0;
++  bool has_next_changed = false;
++  // From the end, because a shader can go on in the next chunk.
++  for (u32 i = kMemoryBytes / kChunkBytes; i-- > 0;) {
++    if (i % 64 == 0) {
++      std::lock_guard lock(lock_);
++      if (stops_) {
++        return;
++      }
++    }
++    const u8* chunk = memory + size_t{i} * kChunkBytes;
++    // Most memory is empty at first.
++    u64 first = 0;
++    std::memcpy(&first, chunk, sizeof(first));
++    u64 hash = kEmpty;
++    if (first || std::memcmp(chunk, chunk + sizeof(first), kChunkBytes - sizeof(first))) {
++      hash = XXH3_64bits(chunk, kChunkBytes);
++    }
++    const bool has_changed = hash != chunk_hashes_[i];
++    chunk_hashes_[i] = hash;
++    if (hash != kEmpty && (has_changed || has_next_changed)) {
++      // The title can write at any time, so all is read from a copy.
++      const size_t bytes = std::min<size_t>(chunk_.size() * sizeof(u32),
++                                            kMemoryBytes - size_t{i} * kChunkBytes);
++      std::memcpy(chunk_.data(), chunk, bytes);
++      const size_t dwords = bytes / sizeof(u32);
++      for (size_t at = 0; at < kChunkBytes / sizeof(u32);) {
++        ShaderCode code;
++        if ((chunk_[at] | chunk_[at + 1]) && ReadShaderCode(&chunk_[at], dwords - at, code)) {
++          Add(&chunk_[at], code);
++          at += (code.dword_count + kAlignmentDwords - 1) / kAlignmentDwords * kAlignmentDwords;
++        } else {
++          at += kAlignmentDwords;
++        }
++      }
++    }
++    has_next_changed = has_changed;
++  }
++}
++
++bool ShaderFinder::TranslateNext() {
++  Found* found = nullptr;
++  Modification guess;
++  u64 hash = 0;
++  size_t round = 0;
++  {
++    std::lock_guard lock(lock_);
++    for (size_t i = 0; i < queues_.size() && !found; ++i) {
++      if ((i & 1) && !AreVertexShadersWorthIt()) {
++        continue;
++      }
++      if (i >= 2 && bytes_ >= kMostBytesOfMoreGuesses) {
++        break;
++      }
++      while (!queues_[i].empty() && !found) {
++        hash = queues_[i].front();
++        queues_[i].pop_front();
++        auto it = found_.find(hash);
++        if (it != found_.end() && GetNextGuess(*it->second, guess)) {
++          found = it->second.get();
++          round = i;
++        }
++      }
++    }
++    if (!found) {
++      return false;
++    }
++    found->is_busy = true;
++  }
++  const auto from = std::chrono::steady_clock::now();
++  Shader::Translation* translation = found->shader->GetOrCreateTranslation(guess.value);
++  const bool translated = translator_->TranslateAnalyzedShader(*translation);
++  const size_t bytes =
++      translated ? found->shader->KeepForLater(guess.value, translation->GetTranslatedBinary()) : 0;
++  found->shader->DestroyTranslation(guess.value);
++  picture_counts.shaders_ahead_us += MicrosecondsSince(from);
++  ++picture_counts.shaders_ahead;
++
++  std::lock_guard lock(lock_);
++  found->is_busy = false;
++  if (found->is_gone || !translated) {
++    bytes_ -= found->bytes;
++    found_.erase(hash);
++    return true;
++  }
++  found->bytes += bytes;
++  bytes_ += bytes;
++  found->guesses.push_back(guess.value);
++  if (round + 2 < queues_.size()) {
++    queues_[round + 2].push_back(hash);
++  }
++  MakeRoom();
++  picture_counts.shaders_ahead_bytes = bytes_;
++  return true;
++}
++
++void ShaderFinder::Run() {
++#if REX_PLATFORM_PS5
++  // The console counts from 256, the first in line, to 767. Threads start at 700.
++  int priority = 0;
++  if (scePthreadGetprio(pthread_self(), &priority) == 0 && priority >= 256 && priority <= 747) {
++    scePthreadSetprio(pthread_self(), priority + 20);
++  }
++#endif
++  try {
++    translator_ = create_translator_();
++    while (true) {
++      const auto from = std::chrono::steady_clock::now();
++      LookThroughMemory();
++      picture_counts.looked_us += MicrosecondsSince(from);
++      const auto now = std::chrono::steady_clock::now();
++      const auto next = now + std::max<std::chrono::steady_clock::duration>(
++                                  kPassInterval,
++                                  std::min<std::chrono::steady_clock::duration>(
++                                      (now - from) * kLargestPart, kLongestInterval));
++      while (std::chrono::steady_clock::now() < next && TranslateNext()) {
++        std::lock_guard lock(lock_);
++        if (stops_) {
++          return;
++        }
++      }
++      std::unique_lock lock(lock_);
++      if (stop_cond_.wait_until(lock, next, [this] { return stops_; })) {
++        return;
++      }
++    }
++  } catch (const std::exception& error) {
++    // The title goes on without it.
++    REXGPU_WARN("Looking for shaders ended: {}", error.what());
++  }
++}
++
++}  // namespace rex::gpu::vulkan
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/shader_finder.h
+@@ -0,0 +1,143 @@
++/**
++ * @file        gpu/xenos/vulkan/shader_finder.h
++ * @brief       Finds the shaders of the title in its memory and translates them before the first draw
++ *
++ * Added for XRecomp360.
++ */
++
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include <rex/guest.h>
++#include <rex/platform/sync.h>
++#include <rex/platform/thread.h>
++#include <rex/types.h>
++#include "gpu/xenos/pipeline/shader/spirv_translator.h"
++#include "gpu/xenos/vulkan/shader.h"
++
++namespace rex::gpu::vulkan {
++
++/** What the microcode of a shader tells without a translation. */
++struct ShaderCode {
++  xenos::ShaderType type = xenos::ShaderType::kPixel;
++  /** From the start to the end of the last instruction. The title may load a few bytes more. */
++  u32 dword_count = 0;
++  /** Interpolators that a pixel shader reads before it writes their registers, as a count from 0. */
++  u32 inputs_read = 0;
++};
++
++/**
++ * Reads the microcode of a shader.
++ *
++ * @param dwords Microcode in the byte order of the guest.
++ * @param dword_count The dwords that may be read.
++ * @return False when this is no complete shader.
++ */
++bool ReadShaderCode(const u32* dwords, size_t dword_count, ShaderCode& code_out);
++
++/**
++ * Returns a hash of the instructions only. A title can hold a shader more than once with other bytes
++ * behind them.
++ */
++u64 GetShaderCodeHash(const u32* dwords, size_t dword_count);
++
++/**
++ * Returns the translation of a pixel shader for other centroid interpolators. Only decorations tell
++ * them apart, so the result is the same as that of the translator.
++ *
++ * @param binary A translation with no centroid interpolators.
++ * @return Empty when the translation has not the expected form.
++ */
++std::vector<u8> AddCentroids(const std::vector<u8>& binary, u32 interpolator_mask, u32 centroid);
++
++/**
++ * A thread behind all others looks through the title's memory while it loads, and translates the
++ * shaders that it finds with the translator of the draws. How a draw will use a shader is a guess.
++ * A wrong guess costs nothing but its time, because the draw then has the shader translated as if
++ * there was no guess.
++ */
++class ShaderFinder {
++ public:
++  using Modification = SPIRVShaderTranslator::Modification;
++  using CreateTranslator = std::function<std::unique_ptr<SPIRVShaderTranslator>()>;
++
++  ShaderFinder(const gpu::vulkan::VulkanDevice* vulkan_device, IPhysicalMemory& memory,
++               CreateTranslator create_translator);
++  ~ShaderFinder();
++
++  /**
++   * Call for each shader that the title loads for the first time.
++   *
++   * @param hash From GetShaderCodeHash.
++   * @param dwords The whole microcode in the byte order of the guest.
++   * @return The shader with its translations, or null when it was not found or is not ready.
++   */
++  std::unique_ptr<VulkanShader> Take(xenos::ShaderType type, u64 hash, const u32* dwords,
++                                     u32 dword_count, u64 data_hash);
++  /** Call for each shader that was known before, from the list of an earlier run. */
++  void Skip(u64 hash);
++  /** Call for each new use of a shader. The guesses for others follow what the title does. */
++  void NoteUse(const Shader& shader, Modification modification);
++
++ private:
++  static constexpr u32 kGuesses = 5;
++
++  struct Found {
++    ShaderCode code;
++    std::unique_ptr<VulkanShader> shader;
++    std::vector<u64> guesses;
++    size_t bytes = 0;
++    u64 number = 0;
++    bool is_busy = false;
++    bool is_gone = false; /**< The title loaded it while it was busy. */
++  };
++
++  void Run();
++  void LookThroughMemory();
++  void Add(const u32* dwords, const ShaderCode& code);
++  /** @return False when nothing is left to translate. */
++  bool TranslateNext();
++  bool GetNextGuess(const Found& found, Modification& guess_out) const;
++  bool AreVertexShadersWorthIt() const;
++  void MakeRoom();
++
++  const gpu::vulkan::VulkanDevice* vulkan_device_;
++  IPhysicalMemory& memory_;
++  CreateTranslator create_translator_;
++  std::unique_ptr<SPIRVShaderTranslator> translator_;
++
++  std::vector<u64> chunk_hashes_;
++  std::vector<u32> chunk_;
++
++  /** Guards all below. */
++  std::mutex lock_;
++  std::condition_variable stop_cond_;
++  bool stops_ = false;
++  std::unordered_map<u64, std::unique_ptr<Found>> found_;
++  /** Loaded by the title, so nothing is to be done for them. */
++  std::unordered_set<u64> loaded_;
++  /** By the number of guesses made, pixel shaders first. */
++  std::array<std::deque<u64>, kGuesses * 2> queues_;
++  std::set<u32> output_counts_; /**< Counts of interpolators that vertex shaders write. */
++  size_t bytes_ = 0;
++  u64 next_number_ = 0;
++  u32 vertex_shaders_loaded_ = 0, vertex_shaders_known_ = 0;
++  std::array<u32, 4> input_kinds_ = {3, 2, 1, 0}; /**< How often each kind of guess was right. */
++  std::array<u32, 2> depth_kinds_ = {1, 0};       /**< Early depth test, and none. */
++  std::unordered_map<u64, u32> vertex_settings_;  /**< All but the interpolators. */
++
++  std::unique_ptr<rex::platform::Thread> thread_;
++};
++
++}  // namespace rex::gpu::vulkan
+--- a/src/xenos/shader/shader.h
++++ b/src/xenos/shader/shader.h
+@@ -759,6 +759,12 @@ class Shader : public rex::NonCopyable {
+ 
+     const std::vector<u8>& GetTranslatedBinary() const { return translated_binary_; }
+ 
++    /** Takes the result of an earlier translation, in place of ShaderTranslator. */
++    void SetTranslatedBinary(std::vector<u8> binary) {
++      translated_binary_ = std::move(binary);
++      is_valid_ = true;
++    }
++
+     /** Sets the host disassembly when it depends on the GPU driver. */
+     void SetHostDisassembly(std::string disassembly) { host_disassembly_ = std::move(disassembly); }
+ 
+--- a/src/xenos/shader_codec.cpp
++++ b/src/xenos/shader_codec.cpp
+@@ -36,4 +36,12 @@ bool DecodeModule(std::span<const u8> module, std::span<u8> out) {
+   return smolv::Decode(module.data(), module.size(), out.data(), out.size());
+ }
+ 
++std::vector<u8> EncodeModule(std::span<const u8> module) {
++  smolv::ByteArray encoded;
++  if (!smolv::Encode(module.data(), module.size(), encoded, smolv::kEncodeFlagNone)) {
++    encoded.clear();
++  }
++  return encoded;
++}
++
+ }  // namespace rex::xenos
+--- a/src/xenos/shader_codec.h
++++ b/src/xenos/shader_codec.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <span>
++#include <vector>
+ 
+ #include <rex/types.h>
+ 
+@@ -34,4 +35,11 @@ namespace rex::xenos {
+  */
+ [[nodiscard]] bool DecodeModule(std::span<const u8> module, std::span<u8> out);
+ 
++/**
++ * Encodes a module. Not every module is the same after decoding, so compare it.
++ *
++ * @return Empty when it cannot be encoded.
++ */
++std::vector<u8> EncodeModule(std::span<const u8> module);
++
+ }  // namespace rex::xenos
