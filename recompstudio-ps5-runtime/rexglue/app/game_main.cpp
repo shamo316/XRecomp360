@@ -262,6 +262,15 @@ void RunGame(const char* argument) {
   if (exit_reason < 0) Notify("the game did not start, see game.log");
 }
 
+/// What runs for each of the thousands of draws of a picture must not look at the clock if this is much.
+void SayCostOfClock() {
+  constexpr int kLooks = 2000;
+  const auto from = std::chrono::steady_clock::now();
+  auto to = from;
+  for (int i = 0; i < kLooks; ++i) to = std::chrono::steady_clock::now();
+  Say("A look at the clock takes %.0f ns", std::chrono::duration<double, std::nano>(to - from).count() / kLooks);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -271,6 +280,7 @@ int main(int argc, char** argv) {
   WatchForCrashes();
   say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
+  SayCostOfClock();
   SayMemory();
   static const char* const argument = argc > 0 && argv ? argv[0] : nullptr;
   if (!RunOnDeepStack([](void*) -> void* { return RunGame(argument), nullptr; })) Say("The main thread could not be started.");
