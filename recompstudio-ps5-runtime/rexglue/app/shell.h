@@ -43,6 +43,9 @@
 #else
 #define APP_TITLE GAME_NAME
 #endif
+#ifndef APP_VERSION
+#define APP_VERSION "unknown"
+#endif
 
 #ifdef __PROSPERO__
 #include "base/signal_registers_ps5.h"

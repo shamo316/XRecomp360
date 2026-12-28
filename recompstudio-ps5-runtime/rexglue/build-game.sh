@@ -3,6 +3,7 @@
 # Builds a game's ReXGlue project into an app for the PS5, or with "test" runs it on x86-64 Linux with a simulated console.
 # The project must be recompiled already. The output holds code made from the game and, after unpacking, the game's files.
 # It is for the owner of that copy only: never publish it.
+# APP_VERSION is the version of the Mac app, for the log.
 # ../graphics/build-on-mac.sh must have run first. usage: build-game.sh <project folder> <game name> <app id> <title> [<folder with the game's files> test]
 set -e
 # The project must be recompiled with the same version of ReXGlue. Its source is in /root/sdk-<version> of the virtual machine.
@@ -31,7 +32,7 @@ if [ "$6" = test ]; then
   for disc in "$(dirname "$FILES")"/disc[1-9]; do [ ! -d "$disc" ] || share "$disc" "$(basename "$disc")"; done
   "$VM/vm.sh" x64 env $SET $TEST_SETTINGS sh $P/rexglue/tests/run.sh "$SDK" $P/project/generated/default "$GAME" "/shared/$N/game" /root/ps5gamelinux
 else
-  "$VM/vm.sh" x64 env $SET APP_TITLE="$TITLE" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh "$SDK" $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan
+  "$VM/vm.sh" x64 env $SET APP_TITLE="$TITLE" APP_VERSION="${APP_VERSION:-unknown}" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh "$SDK" $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan
   A=$PROJECT/ps5/$APP_ID; mkdir -p "$A"  # the game's files in $A/game stay
   # Copied whole first, so that a full disk or a stop in the middle never leaves half of a program under its name.
   N=$A/.program-unfinished; rm -rf "$N"; cp -R "$T/out/$APP_ID/" "$N/"; [ -s "$N/eboot.bin" ] || { echo "The build made no program"; exit 1; }

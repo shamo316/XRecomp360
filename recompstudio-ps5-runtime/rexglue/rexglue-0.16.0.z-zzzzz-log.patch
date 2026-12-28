@@ -1,0 +1,1290 @@
+--- a/include/rex/kernel/object/kernel_thread.h
++++ b/include/rex/kernel/object/kernel_thread.h
+@@ -306,6 +306,7 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
+   /** Number of 4 byte dynamic TLS slots, read by the TLS accessors for bounds checks. */
+   std::atomic<u32> tls_slot_count_{0};
+   u32 pcr_address_ = 0;
++  std::string activity_name_; /**< As given, for ThreadActivity. */
+   u32 stack_alloc_base_ = 0;
+   /** Highest stack address, where the TLS block starts, stored in the PCR and the X_KTHREAD. */
+   u32 stack_base_ = 0;
+--- /dev/null
++++ b/include/rex/kernel/thread_activity.h
+@@ -0,0 +1,135 @@
++/**
++ * @file        rex/kernel/thread_activity.h
++ *
++ * Added for XRecomp360: what the threads of the title do. A thread only marks when it starts and ends
++ * a wait. The program looks at the marks now and then and counts what it sees, so nothing here reads a
++ * clock or takes a lock while the title runs.
++ */
++
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++struct PPCContext;
++
++namespace rex::kernel {
++
++/** What a thread does. All but the first and the last three are waits that the title asked for. */
++enum class Doing : u8 {
++  kWork,
++  kEvent,
++  kSemaphore,
++  kMutant,
++  kTimer,
++  kThread,
++  kOther,
++  kSeveral,
++  kSection, /**< A critical section that another thread has. */
++  kSpinLock,
++  kSleep,
++  kYield,
++  kSuspended,
++  kFile,
++  kFault,      /**< A write to memory that the graphics use, see SharedMemory. */
++  kMemoryLock, /**< Another thread changes the protection of the memory. */
++  kProtect,
++  kCount
++};
++
++/** Call chains are return addresses in the title's code, the innermost first. */
++struct ThreadPlace {
++  Doing doing = Doing::kWork;
++  std::array<u32, 4> calls{};
++  u32 seen = 0;
++};
++
++struct ThreadReport {
++  u32 id = 0;
++  u32 start = 0;    /**< Where the title's code of the thread begins, 0 for a thread of the runtime. */
++  std::string name; /**< Given by the title or the runtime, or empty. */
++  bool ends_pictures = false; /**< It handed a finished picture to the graphics thread. */
++  u32 looks = 0;
++  std::array<u32, static_cast<size_t>(Doing::kCount)> seen{};
++  u32 processor_ms = 0; /**< Written at waits, so it can be late. */
++  std::vector<ThreadPlace> places; /**< The most frequent first. */
++};
++
++class REX_KERNEL_API ThreadActivity {
++ public:
++  static constexpr std::string_view kGraphicsThread = "GPU Commands";
++
++  /** Call on a thread before it runs the title's code, and before its stack is freed. */
++  void Enter(u32 id, u32 start, std::string_view name, const PPCContext* context,
++             const u8* stack, u32 stack_low, u32 stack_high);
++  void Leave();
++  void SetName(u32 id, std::string_view name); /**< For a thread that runs. */
++
++  /** Marks the calling thread as the one that finishes pictures. */
++  void NotePictureEnd();
++  void NoteProcessorTime(u32 ms);
++
++  /**
++   * Looks once at every thread. Call it on one thread only, at uneven intervals.
++   *
++   * @return What the graphics thread does.
++   */
++  Doing Look();
++
++  /** Returns what was seen since the last call and starts anew. */
++  std::vector<ThreadReport> Take();
++
++  /** Marks what the calling thread does until the end of the scope. */
++  class REX_KERNEL_API Scope {
++   public:
++    explicit Scope(Doing doing);
++    ~Scope();
++    Scope(const Scope&) = delete;
++    Scope& operator=(const Scope&) = delete;
++    void Set(Doing doing) {
++      if (mark_) {
++        mark_->store(doing, std::memory_order_relaxed);
++      }
++    }
++
++   private:
++    std::atomic<Doing>* mark_;
++    Doing before_ = Doing::kWork;
++  };
++
++ private:
++  friend class Scope;
++  static constexpr size_t kMostThreads = 128;
++  static constexpr size_t kMostPlaces = 24;
++
++  /** The marks have a line of the cache for each thread. Everything else is guarded by the mutex. */
++  struct alignas(64) Slot {
++    std::atomic<Doing> doing{Doing::kWork};
++    std::atomic<bool> ends_pictures{false};
++    std::atomic<u32> processor_ms{0};
++    alignas(64) bool used = false;
++    bool is_graphics = false;
++    const PPCContext* context = nullptr;
++    const u8* stack = nullptr;
++    u32 id = 0, start = 0, stack_low = 0, stack_high = 0, processor_ms_before = 0, looks = 0;
++    std::array<char, 32> name{};
++    std::array<u32, static_cast<size_t>(Doing::kCount)> seen{};
++    std::array<ThreadPlace, kMostPlaces> places{};
++  };
++  static void Name(Slot& slot, std::string_view name);
++  static void Note(Slot& slot, Doing doing);
++
++  std::mutex mutex_;
++  std::array<Slot, kMostThreads> slots_;
++};
++
++extern REX_KERNEL_API ThreadActivity thread_activity; /**< Exported, so that all libraries share it. */
++
++}  // namespace rex::kernel
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -362,6 +362,7 @@ void CommandProcessor::WorkerThreadMain() {
+       const u64 idle_start = rex::Clock::GetHostTickCount();
+ #endif
+       PrepareForWait();
++      const gpu::vulkan::StepScope step(gpu::vulkan::Step::kWaitWork);
+       const auto wait_from = std::chrono::steady_clock::now();
+       do {
+         // The title can wait for a query before it sends anything else.
+@@ -1186,6 +1187,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool
+   }
+ 
+   REX_PROFILE_SCOPE("Wait for register or memory");
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kWaitTitle);
+   const u32 blanks_before = title_blanks;
+   std::optional<LatePictures::Clock::time_point> wait_from;
+   const ScopeGuard after_wait([&] {
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -25,6 +25,46 @@ inline u32 MicrosecondsSince(std::chrono::steady_clock::time_point from) {
+                               .count());
+ }
+ 
++/** What the graphics thread does. The program looks now and then and counts what it sees. */
++enum class Step : u8 {
++  kCommands, /**< Reads the title's commands and sets registers, and all that has no step of its own. */
++  kDraws,
++  kIndices,
++  kShaders,
++  kTextures,
++  kTargets,
++  kPipelines,
++  kConstants,
++  kMemory, /**< Looks for memory that the title wrote and copies it. */
++  kCopies, /**< Copies a finished part of a picture to where the title reads it. */
++  kResults,
++  kSubmit,
++  kShow,
++  kWaitWork,
++  kWaitTitle,
++  kWaitGraphics,
++  kWaitRecorder,
++  kWaitShaders,
++  kCount
++};
++
++/** Only the graphics thread changes it. */
++inline std::atomic<Step> graphics_step = Step::kCommands;
++
++class StepScope {
++ public:
++  explicit StepScope(Step step) : before_(graphics_step.load(std::memory_order_relaxed)) {
++    Set(step);
++  }
++  ~StepScope() { Set(before_); }
++  StepScope(const StepScope&) = delete;
++  StepScope& operator=(const StepScope&) = delete;
++  void Set(Step step) { graphics_step.store(step, std::memory_order_relaxed); }
++
++ private:
++  Step before_;
++};
++
+ /** What happened while the title finished no picture for long. Parts can overlap. */
+ struct Pause {
+   std::chrono::steady_clock::time_point end;
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -298,6 +298,14 @@ void ButtonIcons::Keep(u64 kind) {
+   std::fclose(file);
+ }
+ 
++void ButtonIcons::Pass(u32 width, u32 height, xenos::TextureFormat format) {
++  std::lock_guard lock(button_search.mutex);
++  auto& passed = button_search.search.passed;
++  const std::array<u32, 3> kind{width, height, static_cast<u32>(format)};
++  if (const auto known = passed.find(kind); known != passed.end()) ++known->second;
++  else if (passed.size() < 512) passed[kind] = 1;
++}
++
+ ButtonIcons::Ranges ButtonIcons::Look(const Texture& t) {
+   Ranges changed;
+   std::vector<Rgba> pixels;
+@@ -310,6 +318,12 @@ ButtonIcons::Ranges ButtonIcons::Look(const Texture& t) {
+   const u64 sum = Sum(pixels);
+   if (drawn_.contains(sum) || others_.contains(sum)) return changed;
+   const Found found = RecogniseSmall(pixels, t.width, t.height);
++  {
++    std::lock_guard lock(button_search.mutex);
++    auto& search = button_search.search;
++    ++search.small;
++    if (found.score < kLeastScore && found.score > search.miss.score) search.miss = {found.score, found.letter, t.width, t.height};
++  }
+   if (found.score < kLeastScore) {
+     if (others_.size() < 65536) others_.insert(sum);
+     return changed;
+@@ -343,7 +357,16 @@ ButtonIcons::Ranges ButtonIcons::Look(const Texture& t) {
+     // A and Y tell which way up they are. An A alone could be a V the other way up, so those that are upside down need both.
+     const bool a = !letters[0].empty(), x = !letters[2].empty(), y = !letters[3].empty();
+     const bool two_are_enough = coloured && there >= 2 && (flipped ? a && y : y || (a && x));
+-    if (there < 4 && !two_are_enough) continue;
++    if (there < 4 && !two_are_enough) {
++      std::lock_guard lock(button_search.mutex);
++      auto& waiting = button_search.search.waiting;
++      if (there > waiting.letters.size()) {
++        waiting = {{}, t.width, t.height};
++        for (size_t i = 0; i < 4; ++i)
++          if (!letters[i].empty()) waiting.letters += kLetters[i];
++      }
++      continue;
++    }
+     REXLOG_INFO("PS5 buttons: found {} of A, B, X and Y as pictures of {}x{}{}", there, t.width, t.height, flipped ? ", upside down" : "");
+     Keep(kind);
+     for (const auto& list : letters)
+@@ -400,8 +423,14 @@ u64 SumOfMemory(IPhysicalMemory& memory, const ButtonIcons::Texture& t) {
+ 
+ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+   const auto clear = ClearPart(memory_, t);
+-  if (!clear || *clear < 15) return;
+   const u64 place = SheetKind(t, false) ^ static_cast<u64>(t.base_address) << 32;
++  if (!clear || *clear < 15) {
++    if (full_.size() < 65536 && full_.insert(place).second) {
++      std::lock_guard lock(button_search.mutex);
++      ++button_search.search.full_sheets;
++    }
++    return;
++  }
+   const auto keep = [&](u64 sum) {
+     if (sheets_.size() < 65536) sheets_.insert(sum ^ place);
+   };
+@@ -414,7 +443,8 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+   std::vector<Rgba> pixels;
+   const auto base = LevelOf(t, 0);
+   if (!base || !ReadLevel(memory_, t, *base, pixels)) return;
+-  auto sets = FindSets(pixels, t.width, t.height, known);
++  std::vector<int> colours;
++  auto sets = FindSets(pixels, t.width, t.height, known, &colours);
+   if (sets.empty()) {
+     const u64 all = Sum(pixels);
+     for (const KnownSheet& sheet : kKnownSheets) {
+@@ -427,6 +457,16 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+       }
+     }
+   }
++  {
++    std::lock_guard lock(button_search.mutex);
++    auto& search = button_search.search;
++    ++search.sheets;
++    if (sets.empty() && colours.size() > search.sheet.round) {
++      search.sheet = {static_cast<u32>(colours.size()), t.width, t.height, t.base_address};
++      for (const int colour : colours)
++        if (colour >= 0) ++search.sheet.coloured[static_cast<size_t>(colour)];
++    }
++  }
+   if (sets.empty()) {
+     if (looks <= 64) ++looks;
+     keep(sum);
+@@ -489,6 +529,10 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+   for (const auto& set : sets) {
+     std::string letters;
+     for (const Found& button : set) letters += button.letter;
++    {
++      std::lock_guard lock(button_search.mutex);
++      button_search.search.changed += static_cast<u32>(set.size());
++    }
+     REXLOG_INFO("PS5 buttons: changed {} in a picture of {}x{} at {:08X}", letters, t.width, t.height, t.base_address);
+     // Titles that add letters and buttons while they run do not store them compressed.
+     if (const u64 kind = SheetKind(t, set[0].flipped); IsPlain(coding) && !kinds_.contains(kind)) Keep(kind);
+@@ -534,6 +578,10 @@ bool ButtonIcons::Replace(const Seen& seen, bool flipped, Ranges& changed) {
+     changed.push_back({level->address, level->bytes});
+   }
+   if (Read(memory_, t, pixels)) drawn_.insert(Sum(pixels));
++  {
++    std::lock_guard lock(button_search.mutex);
++    ++button_search.search.changed;
++  }
+   REXLOG_INFO("PS5 buttons: changed {} at {:08X}, {}x{}", found.letter, t.base_address, t.width, t.height);
+   return true;
+ }
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <array>
++#include <map>
++#include <mutex>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -14,6 +16,37 @@
+ 
+ namespace rex::gpu {
+ 
++/// What the search saw, for the log. The same picture counts once.
++struct ButtonSearch {
++  struct Miss {
++    float score = 0;  // of a small picture that looks most like a button and is none
++    char letter = 0;
++    u32 width = 0, height = 0;
++  };
++  /// The picture of many things with the most round ones in it that made no set. Only their number for each colour of the four letters is known.
++  struct Sheet {
++    u32 round = 0, width = 0, height = 0, address = 0;
++    std::array<u32, 4> coloured{};
++    bool operator==(const Sheet&) const = default;
++  };
++  /// Buttons of one size that were seen, but not enough of them.
++  struct Waiting {
++    std::string letters;
++    u32 width = 0, height = 0;
++  };
++  u32 small = 0, sheets = 0, full_sheets = 0, changed = 0;  // full: nothing in it is clear, so it was not looked through
++  Miss miss;
++  Sheet sheet;
++  Waiting waiting;
++  std::map<std::array<u32, 3>, u32> passed;  // width, height and format of what was not looked at, and how often it was loaded
++};
++/// The graphics thread writes it when it loads a texture that it did not see before.
++struct ButtonSearchReport {
++  std::mutex mutex;
++  ButtonSearch search;
++};
++inline ButtonSearchReport button_search;
++
+ /// Shows the buttons of a PS5 controller in place of A, B, X and Y, in any title that keeps each button as a small texture of its own.
+ ///
+ /// Every small texture is looked at once when it is loaded. Nothing is changed until all four letters were seen in textures of one size and
+@@ -44,6 +77,9 @@ class ButtonIcons {
+   /// Whether a texture of this size and format is worth a look.
+   static bool IsCandidate(u32 width, u32 height, xenos::TextureFormat format);
+ 
++  /// Call for a texture that is no candidate.
++  static void Pass(u32 width, u32 height, xenos::TextureFormat format);
++
+   /// Looks at a texture that is about to be loaded, and returns what was changed in memory.
+   Ranges Look(const Texture& texture);
+ 
+@@ -68,6 +104,7 @@ class ButtonIcons {
+   std::unordered_map<u32, std::array<std::vector<Seen>, 4>> waiting_;
+   std::unordered_set<u64> drawn_;   // sums of the pictures drawn here: a cross looks like an X
+   std::unordered_set<u64> others_;  // sums of pictures that are no buttons
++  std::unordered_set<u64> full_;    // places of larger textures that have hardly a clear part
+   std::unordered_set<u64> sheets_;  // sums of larger textures without buttons, or with new ones
+   std::unordered_map<u64, u32> looks_;  // how often one at the same place had none
+ };
+--- a/src/gpu/xenos/pipeline/texture/button_letter.h
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -435,7 +435,8 @@ inline Found RecogniseSmall(std::vector<Rgba>& pixels, u32 width, u32 height) {
+ /// may be harder to see. Some titles put their letters and buttons into such a picture when they need them, so that it never holds all four.
+ /// There two are enough, in the usual colours and with clear letters, when no other sign of that size has such a colour. In a picture that is
+ /// "known" to hold buttons, upright or upside down, a single one is enough.
+-inline std::vector<std::vector<Found>> FindSets(const std::vector<Rgba>& pixels, u32 width, u32 height, std::array<bool, 2> known = {}) {
++/// "colours" gets the letter that usually has the colour of each round thing, or -1.
++inline std::vector<std::vector<Found>> FindSets(const std::vector<Rgba>& pixels, u32 width, u32 height, std::array<bool, 2> known = {}, std::vector<int>* colours = nullptr) {
+   struct Button {
+     Found at;
+     std::vector<Rgba> alone;  // with two empty pixels on each side
+@@ -470,6 +471,7 @@ inline std::vector<std::vector<Found>> FindSets(const std::vector<Rgba>& pixels,
+     b.at.left = left, b.at.top = top, b.at.right = right, b.at.bottom = bottom;
+     for (u32 i : part) b.alone[(i / width - top + 2) * (w + 4) + i % width - left + 2] = pixels[i];
+     b.colour = UsualLetter(b.alone);
++    if (colours) colours->push_back(b.colour);
+     buttons.push_back(std::move(b));
+   }
+ 
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -472,8 +472,12 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+   if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
+       texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
+       texture_key.GetDepthOrArraySize() == 1 &&
+-      ButtonIcons::IsCandidate(texture_key.GetWidth(), texture_key.GetHeight(),
+-                               texture_key.format)) {
++      !ButtonIcons::IsCandidate(texture_key.GetWidth(), texture_key.GetHeight(),
++                                texture_key.format)) {
++    ButtonIcons::Pass(texture_key.GetWidth(), texture_key.GetHeight(), texture_key.format);
++  } else if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
++             texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
++             texture_key.GetDepthOrArraySize() == 1) {
+     const ButtonIcons::Ranges changed = button_icons_->Look(
+         {static_cast<u32>(texture_key.base_page) << 12,
+          static_cast<u32>(texture_key.mip_page) << 12, texture_key.GetWidth(),
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1842,6 +1842,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+                                        u32 frontbuffer_height) {
+   late_pictures_at_once = GetVulkanSettings().late_pictures_at_once.Get();
+   REX_PROFILE_SCOPE("Swap");
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kShow);
+   REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
+   vertex_buffers_in_sync_[0] = 0;
+   vertex_buffers_in_sync_[1] = 0;
+@@ -3125,6 +3126,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
+                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+   ++gpu::vulkan::picture_counts.draws;
++  gpu::vulkan::StepScope step(gpu::vulkan::Step::kDraws);
+   HandOverCommands();
+   SubmitEarly();
+ 
+@@ -3248,6 +3250,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       return draw_fail("begin_submission");
+     }
+ 
++    step.Set(gpu::vulkan::Step::kIndices);
+     if (!primitive_processor_->Process(
+             primitive_processing_result,
+             index_buffer_info ? index_buffer_info->immediate_indices : std::span<const u32>{})) {
+@@ -3288,6 +3291,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+                                           normalized_depth_control, interpolators_flat != 0)
+                                     : SPIRVShaderTranslator::Modification(0);
+ 
++    step.Set(gpu::vulkan::Step::kShaders);
+     // Translate the shaders now to obtain the sampler bindings.
+     vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
+         vertex_shader->GetOrCreateTranslation(vertex_shader_modification.value));
+@@ -3299,6 +3303,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       return draw_fail("shader_translation");
+     }
+ 
++    step.Set(gpu::vulkan::Step::kTextures);
+     // Sampler bindings do not depend on the shader modification, so they repeat on iteration 2.
+     u32 samplers_overflowed_count = 0;
+     for (u32 j = 0; j < 2; ++j) {
+@@ -3377,6 +3382,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+                                            pixel_shader->GetTextureMasksByDimension());
+   }
+ 
++  step.Set(gpu::vulkan::Step::kTargets);
+   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+       pixel_shader_modification.pixel.rt0_dual_source != draw_state::RT0DualSource::kNone) {
+@@ -3389,6 +3395,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+   }
+   REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
+ 
++  step.Set(gpu::vulkan::Step::kPipelines);
+   // The pipeline needs the render target cache render pass and translates the shaders.
+   VkPipeline pipeline;
+   void* pipeline_handle = nullptr;
+@@ -3454,6 +3461,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     current_guest_graphics_pipeline_layout_ = pipeline_layout;
+   }
+ 
++  step.Set(gpu::vulkan::Step::kConstants);
+   bool host_render_targets_used =
+       render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
+@@ -3526,6 +3534,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     return draw_fail("update_bindings");
+   }
+ 
++  step.Set(gpu::vulkan::Step::kMemory);
+   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+   RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
+   draw_request_ranges_.clear();
+@@ -3618,6 +3627,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+   }
+ 
++  step.Set(gpu::vulkan::Step::kDraws);
+   ReserveHostOcclusionQuery();
+ 
+   // Barriers submit after all commands that may dispatch or copy, then the render pass resumes.
+@@ -4045,6 +4055,7 @@ void VulkanCommandProcessor::ForgetLateMemexports(u32 address, u32 length) {
+ // A title can write other results to the same memory several times in a frame, such as what each view
+ // of the scene can see. It has to get those of the last draw and not those of an earlier one.
+ void VulkanCommandProcessor::DeliverReadbacks() {
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kResults);
+   PollOcclusionResults(false);
+   DeliverLateMemexports();
+   if (GetXenosSettings().readback_memexport_late.Get()) {
+@@ -4122,6 +4133,7 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
+ 
+ bool VulkanCommandProcessor::IssueCopy() {
+   REX_PROFILE_SCOPE("Resolve");
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kCopies);
+   shared_memory_->ApplyCommandProcessorWrites();
+ 
+   if (!BeginSubmission(true)) {
+@@ -4920,6 +4932,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+         const u32 chunk_size =
+             static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
+         const auto wait_from = std::chrono::steady_clock::now();
++        const gpu::vulkan::StepScope step(gpu::vulkan::Step::kWaitGraphics);
+         VkResult wait_result = dfn.vkWaitForFences(
+             device, chunk_size, submissions_in_flight_fences_.data() + fences_awaited, VK_TRUE,
+             UINT64_MAX);
+@@ -5293,6 +5306,7 @@ void VulkanCommandProcessor::HandOverCommands() {
+ 
+ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+   REX_PROFILE_SCOPE("Submission");
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kSubmit);
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+@@ -5414,6 +5428,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     if (is_recorder_used_) {
+       // It holds the last commands of the submission too, as they come after the others.
+       command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer);
++      const gpu::vulkan::StepScope waiting(gpu::vulkan::Step::kWaitRecorder);
+       command_recorder_.Finish();
+       is_recorder_used_ = false;
+     } else {
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1084,6 +1084,7 @@ bool VulkanPipelineCache::AwaitPipelines(const std::vector<void*>& handles,
+     return false;
+   }
+   const auto from = std::chrono::steady_clock::now();
++  const gpu::vulkan::StepScope step(gpu::vulkan::Step::kWaitShaders);
+   std::unique_lock<std::mutex> lock(creation_request_lock_);
+   const bool result = creation_done_cond_.wait_for(lock, longest, finished);
+   gpu::vulkan::picture_counts.waited_for_shaders_us += gpu::vulkan::MicrosecondsSince(from);
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -80,6 +80,7 @@ set(REXKERNEL_SOURCES
+     xex_module.cpp
+     title_context.cpp
+     kernel_init.cpp
++    thread_activity.cpp
+     export.cpp
+     object/event_object.cpp
+     object/file_object.cpp
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -33,6 +33,7 @@
+ #include <rex/ppc/seh.h>
+ #include <rex/kernel/function_dispatcher.h>
+ #include <rex/kernel/sleep_counts.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/thread_state.h>
+ #include <rex/kernel/xboxkrnl.h>
+ #include <rex/kernel/object/kernel_thread.h>
+@@ -201,6 +202,7 @@ void KernelThread::SleepFor(std::chrono::microseconds duration) {
+     rex::platform::SleepFor(duration);
+     return;
+   }
++  const ThreadActivity::Scope activity(Doing::kSleep);
+   const auto deadline = std::chrono::steady_clock::now() + duration;
+   CheckStop();
+   for (auto left = duration; left.count() > 0;
+@@ -243,6 +245,8 @@ void KernelThread::SetLastError(u32 error_code) {
+ void KernelThread::SetName(const std::string_view name) {
+   std::lock_guard<std::mutex> lock(thread_lock_);
+   thread_name_ = std::format("{} ({:08X})", name, GetHandle());
++  activity_name_ = name;
++  thread_activity.SetName(thread_id_, name);
+   crash_name_length_.store(0, std::memory_order_release);
+   const auto end =
+       std::ranges::copy(std::string_view(thread_name_).substr(0, crash_name_.size() - 1),
+@@ -484,6 +488,10 @@ X_STATUS KernelThread::Create() {
+       std::lock_guard<std::mutex> lock(thread_lock_);
+       thread_->SetName(thread_name_);
+       REX_PROFILE_THREAD(thread_name_.c_str());
++      thread_activity.Enter(thread_id_, host_fn_ ? 0 : creation_params_.start_address,
++                            activity_name_, thread_state_->GetContext(),
++                            GetAddressSpace()->TranslateVirtual<const u8*>(stack_limit_),
++                            stack_limit_, stack_base_);
+     }
+     REX_PERF_INC("active_threads");
+ 
+@@ -513,6 +521,8 @@ X_STATUS KernelThread::Create() {
+ 
+   if (thread_name_.empty()) {
+     SetName(std::format("XThread{:04X}", thread_->GetSystemID()));
++    std::lock_guard<std::mutex> lock(thread_lock_);
++    activity_name_.clear();
+   }
+ 
+   if (creation_params_.creation_flags & 0x60) {
+@@ -553,8 +563,9 @@ void KernelThread::WriteKernelTime() {
+ }
+ 
+ void KernelThread::StoreKernelTime() {
+-  GetGuestObject<X_KTHREAD>()->kernel_time =
+-      static_cast<u32>(rex::platform::GetCurrentThreadCPUTime().count());
++  const u32 used_ms = static_cast<u32>(rex::platform::GetCurrentThreadCPUTime().count());
++  GetGuestObject<X_KTHREAD>()->kernel_time = used_ms;
++  thread_activity.NoteProcessorTime(used_ms);
+ }
+ 
+ void KernelThread::WriteExitState(u32 exit_code) {
+@@ -612,6 +623,7 @@ void KernelThread::Finish(int exit_code) {
+   GetGuestObject<X_KTHREAD>()->terminated = 1;
+   RundownAPCs();
+   WriteExitState(static_cast<u32>(exit_code));
++  thread_activity.Leave();
+   FreeStack();
+   if (main_fiber_) {
+     main_fiber_->Destroy();
+@@ -1091,6 +1103,7 @@ void KernelThread::TakeDeferredSuspend() {
+ }
+ 
+ void KernelThread::WaitForResume(std::unique_lock<std::mutex>& lock) {
++  const ThreadActivity::Scope activity(Doing::kSuspended);
+   suspend_wait_->cv.wait(lock, [this] {
+     return !suspend_deferred_.load(std::memory_order_acquire) || thread_state_->IsStopRequested();
+   });
+@@ -1119,6 +1132,7 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
+   WriteKernelTime();
+   if (alertable) {
+     ObserveDelay(duration, true);
++    const ThreadActivity::Scope activity(Doing::kSleep);
+     auto result = rex::platform::AlertableSleep(duration);
+     CheckStop();
+     switch (result) {
+@@ -1136,6 +1150,7 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
+       // rex::platform::ThreadPriority.
+       constexpr u32 kYieldsPerSleep = 16;
+       thread_local u32 yields = 0;
++      const ThreadActivity::Scope activity(Doing::kYield);
+       if (priority_ < 0) {
+         ++sleep_counts.yields;
+         if (++yields % kYieldsPerSleep == 0) {
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -37,6 +37,7 @@
+ #include "kernel/kernel_pool.h"
+ #include <rex/platform/process.h>
+ #include <rex/platform/thread.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/title_runtime.h>
+ #include <rex/kernel/runtime_settings.h>
+ 
+@@ -641,6 +642,7 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
+       reinterpret_cast<size_t>(host_address) >= reinterpret_cast<size_t>(physical_membase_)) {
+     return false;
+   }
++  const ThreadActivity::Scope activity(Doing::kFault);
+   std::unique_lock lock(watch_mutex_);
+   u32 virtual_address = HostToGuestVirtual(host_address);
+   BaseHeap* heap = LookupHeap(virtual_address);
+@@ -998,7 +1000,12 @@ std::unique_lock<rex::platform::RankedMutex> BaseHeap::AcquireHostPageReconcileL
+   if (page_size_ >= memory_->system_page_size_) {
+     return {};
+   }
+-  return std::unique_lock(memory_->watch_mutex_);
++  std::unique_lock lock(memory_->watch_mutex_, std::try_to_lock);
++  if (!lock) {
++    const ThreadActivity::Scope waiting(Doing::kMemoryLock);
++    lock.lock();
++  }
++  return lock;
+ }
+ 
+ rex::memory::PageAccess BaseHeap::GetHostPageGuestAccess(u32 host_page_number) const {
+@@ -2407,7 +2414,12 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
+   u32 protect_system_page_first = UINT32_MAX;
+   rex::memory::PageAccess run_access = protect_access;
+   const DeferredLogScope deferred_logs;
+-  std::lock_guard lock(memory_->watch_mutex_);
++  std::unique_lock lock(memory_->watch_mutex_, std::try_to_lock);
++  if (!lock) {
++    const ThreadActivity::Scope waiting(Doing::kMemoryLock);
++    lock.lock();
++  }
++  const ThreadActivity::Scope activity(Doing::kProtect);
+   for (u32 i = system_page_first; i <= system_page_last; ++i) {
+     SystemPageFlagsBlock& page_flags_block = system_page_flags_[i >> 6];
+     u64 page_flags_bit = static_cast<u64>(1) << (i & 63);
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -14,6 +14,7 @@
+ #include <rex/filesystem/file.h>
+ #include <rex/filesystem/file_counts.h>
+ #include <rex/filesystem/file_system.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/string/text.h>
+ #include <rex/math.h>
+@@ -85,6 +86,7 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
+                 memory::PageAccess::kReadWrite) {
+           result = X_STATUS_ACCESS_VIOLATION;
+         } else {
++          const ThreadActivity::Scope activity(Doing::kFile);
+           const auto read_from = std::chrono::steady_clock::now();
+           auto read = file->Read(
+               std::span<u8>(buffer_physical_heap
+@@ -271,6 +273,7 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
+     static_cast<void>(*static_cast<const volatile u8*>(
+         StateOf(runtime).GetAddressSpace()->TranslateVirtual(static_cast<u32>(at))));
+   }
++  const ThreadActivity::Scope activity(Doing::kFile);
+   const auto write_from = std::chrono::steady_clock::now();
+   auto written = file->Write(
+       std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
+--- a/src/kernel/object/object.cpp
++++ b/src/kernel/object/object.cpp
+@@ -17,6 +17,7 @@
+ #include <chrono>
+ #include <mutex>
+ #include <type_traits>
++#include <optional>
+ #include <variant>
+ #include <vector>
+ 
+@@ -27,6 +28,7 @@
+ #include <rex/kernel/object/kernel_object.h>
+ #include <rex/kernel/object/object_pin.h>
+ #include <rex/kernel/types/io.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/thread_registry.h>
+ #include <rex/kernel/guest_allocator.h>
+ #include <rex/platform/sync.h>
+@@ -45,8 +47,18 @@ struct WaitTarget {
+   ThreadPin thread;
+   rex::platform::WaitHandle* handle = nullptr;
+   MutantObject* mutant = nullptr;
++  Doing doing = Doing::kOther;
+ };
+ 
++Doing DoingOf(const ObjectData& data) {
++  if (std::holds_alternative<EventObject>(data)) return Doing::kEvent;
++  if (std::holds_alternative<SemaphoreObject>(data)) return Doing::kSemaphore;
++  if (std::holds_alternative<MutantObject>(data)) return Doing::kMutant;
++  if (std::holds_alternative<TimerObject>(data)) return Doing::kTimer;
++  if (std::holds_alternative<ThreadRef>(data)) return Doing::kThread;
++  return Doing::kOther;
++}
++
+ rex::platform::WaitHandle* HandleOf(ObjectData& data) {
+   return std::visit(
+       [](auto& object) -> rex::platform::WaitHandle* {
+@@ -73,6 +85,7 @@ rex::platform::WaitHandle* HandleOf(ObjectData& data) {
+ WaitTarget TargetOf(TitleRuntime& runtime, const ObjectPin& object) {
+   REX_ASSERT(object);
+   WaitTarget target;
++  target.doing = DoingOf(object.GetData());
+   if (auto* ref = std::get_if<ThreadRef>(&object.GetData())) {
+     target.thread = runtime.GetThreadRegistry().Find(ref->thread_id);
+     target.handle = target.thread ? target.thread->GetThread() : nullptr;
+@@ -84,7 +97,7 @@ WaitTarget TargetOf(TitleRuntime& runtime, const ObjectPin& object) {
+ }
+ 
+ template <typename Wait, typename IsCallback>
+-auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
++auto WaitGuest(Doing doing, u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+                IsCallback is_callback) {
+   using Result = decltype(wait(timeout));
+   if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
+@@ -94,6 +107,11 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+       return Result{rex::platform::WaitResult::kUserCallback, 0};
+     }
+   }
++  // A critical section waits here too and has said so. Many calls only ask, with no time to wait.
++  std::optional<ThreadActivity::Scope> activity;
++  if (timeout.count() != 0) {
++    activity.emplace(doing);
++  }
+   using clock = std::chrono::steady_clock;
+   const bool infinite = timeout == std::chrono::milliseconds::max();
+   const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
+@@ -142,14 +160,14 @@ X_STATUS MapResult(rex::platform::WaitResult result) {
+ rex::platform::WaitResult WaitHostObject(rex::platform::WaitHandle* handle,
+                                          std::chrono::milliseconds timeout) {
+   return WaitGuest(
+-      0, timeout, [handle](auto left) { return rex::platform::Wait(handle, true, left); },
++      Doing::kOther, 0, timeout, [handle](auto left) { return rex::platform::Wait(handle, true, left); },
+       IsCallback);
+ }
+ 
+ rex::platform::WaitResult WaitHostSockets(std::span<const rex::platform::SocketWait> sockets,
+                                           std::chrono::milliseconds timeout) {
+   return WaitGuest(
+-      0, timeout, [sockets](auto left) { return rex::platform::WaitSockets(sockets, true, left); },
++      Doing::kOther, 0, timeout, [sockets](auto left) { return rex::platform::WaitSockets(sockets, true, left); },
+       IsCallback);
+ }
+ 
+@@ -251,7 +269,7 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
+   KernelThread::CheckStop();
+   KernelThread::WriteKernelTime();
+   auto result = WaitGuest(
+-      alertable, timeout,
++      target.doing, alertable, timeout,
+       [&](std::chrono::milliseconds left) {
+         return rex::platform::Wait(target.handle, true, left);
+       },
+@@ -277,7 +295,7 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
+   KernelThread::WriteKernelTime();
+   bool signaled = !signal.handle;
+   auto result = WaitGuest(
+-      alertable, TimeoutOf(opt_timeout),
++      wait.doing, alertable, TimeoutOf(opt_timeout),
+       [&](std::chrono::milliseconds left) {
+         if (signaled) {
+           return rex::platform::Wait(wait.handle, true, left);
+@@ -323,7 +341,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
+                                                         idle_index};
+     if (idle_index == objects.size()) {
+       result = WaitGuest(
+-          alertable, timeout,
++          Doing::kSeveral, alertable, timeout,
+           [&](std::chrono::milliseconds left) {
+             return rex::platform::WaitAny(wait_handles.data(), wait_handles.size(), true, left);
+           },
+@@ -358,7 +376,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
+     }
+   }
+   auto result = WaitGuest(
+-      alertable, timeout,
++      Doing::kSeveral, alertable, timeout,
+       [&](std::chrono::milliseconds left) {
+         return rex::platform::WaitAll(wait_handles.data(), wait_handles.size(), true, left);
+       },
+--- /dev/null
++++ b/src/kernel/thread_activity.cpp
+@@ -0,0 +1,194 @@
++#include <rex/kernel/thread_activity.h>
++
++#include <algorithm>
++
++#include <rex/ppc/context.h>
++
++namespace rex::kernel {
++
++ThreadActivity thread_activity;
++
++namespace {
++
++constinit thread_local void* t_slot = nullptr;
++
++/** A word that the thread may be writing at the same time. An odd value only makes an odd place. */
++template <typename T>
++T Peek(const T& value) {
++  return __atomic_load_n(&value, __ATOMIC_RELAXED);
++}
++
++}  // namespace
++
++ThreadActivity::Scope::Scope(Doing doing)
++    : mark_(t_slot ? &static_cast<Slot*>(t_slot)->doing : nullptr) {
++  if (mark_) {
++    before_ = mark_->load(std::memory_order_relaxed);
++    // The section sleeps on an event.
++    if (before_ != Doing::kSection || doing != Doing::kEvent) {
++      mark_->store(doing, std::memory_order_relaxed);
++    }
++  }
++}
++
++ThreadActivity::Scope::~Scope() {
++  Set(before_);
++}
++
++void ThreadActivity::Enter(u32 id, u32 start, std::string_view name, const PPCContext* context,
++                           const u8* stack, u32 stack_low, u32 stack_high) {
++  std::lock_guard lock(mutex_);
++  const auto slot = std::ranges::find_if(slots_, [](const Slot& s) { return !s.used; });
++  if (slot == slots_.end()) {
++    return;
++  }
++  slot->used = true;
++  slot->id = id;
++  slot->start = start;
++  Name(*slot, name);
++  slot->context = context;
++  slot->stack = stack;
++  slot->stack_low = stack_low;
++  slot->stack_high = stack_high;
++  t_slot = &*slot;
++}
++
++void ThreadActivity::Leave() {
++  auto* slot = static_cast<Slot*>(t_slot);
++  if (!slot) {
++    return;
++  }
++  t_slot = nullptr;
++  std::lock_guard lock(mutex_);
++  slot->used = slot->is_graphics = false;
++  slot->context = nullptr;
++  slot->stack = nullptr;
++  slot->id = slot->start = slot->processor_ms_before = slot->looks = 0;
++  slot->name = {};
++  slot->seen = {};
++  slot->places = {};
++  slot->doing = Doing::kWork;
++  slot->ends_pictures = false;
++  slot->processor_ms = 0;
++}
++
++void ThreadActivity::SetName(u32 id, std::string_view name) {
++  std::lock_guard lock(mutex_);
++  const auto slot = std::ranges::find_if(slots_, [&](const Slot& s) { return s.used && s.id == id; });
++  if (slot != slots_.end()) {
++    Name(*slot, name);
++  }
++}
++
++void ThreadActivity::Name(Slot& slot, std::string_view name) {
++  slot.name = {};
++  std::copy_n(name.begin(), std::min(name.size(), slot.name.size() - 1), slot.name.begin());
++  slot.is_graphics = slot.start == 0 && name == kGraphicsThread;
++}
++
++void ThreadActivity::NotePictureEnd() {
++  if (auto* slot = static_cast<Slot*>(t_slot)) {
++    slot->ends_pictures.store(true, std::memory_order_relaxed);
++  }
++}
++
++void ThreadActivity::NoteProcessorTime(u32 ms) {
++  if (auto* slot = static_cast<Slot*>(t_slot)) {
++    slot->processor_ms.store(ms, std::memory_order_relaxed);
++  }
++}
++
++void ThreadActivity::Note(Slot& slot, Doing doing) {
++  if (!slot.start || !slot.context) {
++    return;  // a thread of the runtime
++  }
++  // The place of a working thread changes all the time, so two calls are enough to know it. A wait is
++  // mostly behind some functions of the console's library, which every wait of the title uses.
++  std::array<u32, 4> calls{static_cast<u32>(Peek(slot.context->lr))};
++  const size_t depth = doing == Doing::kWork ? 2 : calls.size();
++  u32 frame = Peek(slot.context->r1.u32);
++  for (size_t i = 1; i < depth; ++i) {
++    const auto load = [&](u32 address) {
++      return __builtin_bswap32(Peek(*reinterpret_cast<const u32*>(slot.stack + (address - slot.stack_low))));
++    };
++    if (frame & 3 || frame < slot.stack_low || frame > slot.stack_high - 4) {
++      break;  // a fiber has a stack of its own
++    }
++    const u32 caller = load(frame);
++    if (caller & 3 || caller <= frame || caller < slot.stack_low + 8 || caller > slot.stack_high) {
++      break;
++    }
++    const u32 address = load(caller - 8);
++    if (address < 0x82000000 || address >= 0xA0000000 || address & 3) {
++      break;  // the first function of a thread has no caller, and titles are loaded there
++    }
++    calls[i] = address;
++    frame = caller;
++  }
++  ThreadPlace* least = &slot.places[0];
++  for (ThreadPlace& place : slot.places) {
++    if (place.seen && place.doing == doing && place.calls == calls) {
++      ++place.seen;
++      return;
++    }
++    if (place.seen < least->seen) {
++      least = &place;
++    }
++  }
++  // A new place starts from 1, so a rare one never looks frequent. The frequent ones stay.
++  if (least->seen > 1) {
++    --least->seen;
++  } else {
++    *least = {doing, calls, 1};
++  }
++}
++
++Doing ThreadActivity::Look() {
++  Doing graphics = Doing::kWork;
++  std::lock_guard lock(mutex_);
++  for (Slot& slot : slots_) {
++    if (!slot.used || !slot.context) {
++      continue;
++    }
++    const Doing doing = slot.doing.load(std::memory_order_relaxed);
++    ++slot.looks;
++    ++slot.seen[static_cast<size_t>(doing)];
++    if (slot.is_graphics) {
++      graphics = doing;
++    }
++    Note(slot, doing);
++  }
++  return graphics;
++}
++
++std::vector<ThreadReport> ThreadActivity::Take() {
++  std::vector<ThreadReport> reports;
++  std::lock_guard lock(mutex_);
++  for (Slot& slot : slots_) {
++    if (!slot.used || !slot.looks) {
++      continue;
++    }
++    ThreadReport& report = reports.emplace_back();
++    report.id = slot.id;
++    report.start = slot.start;
++    report.name = slot.name.data();
++    report.ends_pictures = slot.ends_pictures.exchange(false, std::memory_order_relaxed);
++    report.looks = slot.looks;
++    report.seen = slot.seen;
++    const u32 processor_ms = slot.processor_ms.load(std::memory_order_relaxed);
++    report.processor_ms = processor_ms - slot.processor_ms_before;
++    for (const ThreadPlace& place : slot.places) {
++      if (place.seen) {
++        report.places.push_back(place);
++      }
++    }
++    std::ranges::sort(report.places, std::ranges::greater{}, &ThreadPlace::seen);
++    slot.processor_ms_before = processor_ms;
++    slot.looks = 0;
++    slot.seen = {};
++    slot.places = {};
++  }
++  return reports;
++}
++
++}  // namespace rex::kernel
+--- a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+@@ -24,6 +24,7 @@
+ #include <rex/types.h>
+ #include <rex/utility.h>
+ #include <rex/string/text.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/title_runtime.h>
+ #include <rex/kernel/object/event_object.h>
+ #include <rex/kernel/object/module_object.h>
+@@ -455,6 +456,7 @@ bool SleepForRelease(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
+  * event.
+  */
+ void AcquireContended(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
++  const ThreadActivity::Scope activity(Doing::kSection);
+   const std::chrono::nanoseconds bound = GetWaitSpinBound();
+   while (true) {
+     if (TakePermit(*cs)) {
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <optional>
+ #include <algorithm>
+ #include <atomic>
+ #include <bit>
+@@ -19,6 +20,7 @@
+ #include <vector>
+ 
+ #include <rex/chrono.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/types/status.h>
+ #include <rex/kernel/types/thread.h>
+ #include <rex/kernel/xboxkrnl.h>
+@@ -363,6 +365,7 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
+ u32 NtYieldExecution_entry() {
+   KernelThread::CheckStop();
+   KernelThread::WriteKernelTime();
++  const ThreadActivity::Scope activity(Doing::kYield);
+   rex::platform::MaybeYield();
+   return X_STATUS_SUCCESS;
+ }
+@@ -1058,9 +1061,13 @@ static u32 AcquireSpinLock(kernel::GuestAddressSpace& memory, PPCContext* ctx, X
+   u32 old_irql = change_irql ? KfRaiseIrql(memory, ctx, kIRQLDispatch) : 0;
+   const u32 pcr_addr = static_cast<u32>(ctx->r13.u64);
+   REX_ASSERT(lock->owner_pcr.Load(std::memory_order_relaxed) != pcr_addr);
++  std::optional<ThreadActivity::Scope> activity;
+   for (u32 expected = 0;
+        !lock->owner_pcr.CompareExchange(expected, pcr_addr, std::memory_order_acquire);
+        expected = 0) {
++    if (!activity) {
++      activity.emplace(Doing::kSpinLock);
++    }
+     if (stoppable && KernelThread::IsStopPending()) {
+       throw rex::ThreadStop{};
+     }
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -26,6 +26,7 @@
+ #include "kernel/categories.h"
+ #include <rex/ppc/hook.h>
+ #include <rex/types.h>
++#include <rex/kernel/thread_activity.h>
+ #include <rex/kernel/title_runtime.h>
+ #include <rex/kernel/function_dispatcher.h>
+ #include <rex/string/text.h>
+@@ -378,6 +379,7 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]]
+                   [[maybe_unused]] MappedVoid unk3, [[maybe_unused]] MappedVoid unk4,
+                   MappedU32 frontbuffer_ptr, MappedU32 texture_format_ptr,
+                   MappedU32 color_space_ptr, MappedU32 width, MappedU32 height) {
++  thread_activity.NotePictureEnd();
+   assert(buffer_ptr);
+   assert(fetch_ptr);
+   assert(frontbuffer_ptr);
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -172,6 +172,28 @@ REX_TEST_CASE_METHOD(Fixture, "Buttons of different sizes are not one set", "[gp
+   }
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "The search for buttons says why it changed nothing", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  auto& search = rex::gpu::button_search.search;
++  search = {};
++  const char letters[] = {'A', 'B', 'X'};
++  for (u32 i = 0; i < 3; ++i) {
++    const auto t = Describe(kBase + i * kStride, 64, Format::k_DXT4_5, true);
++    Put(title, t, Button(letters[i], 64, false));
++    CHECK(icons.Look(t).empty());
++  }
++  CHECK(search.small == 3);
++  CHECK(search.changed == 0);
++  CHECK(search.waiting.letters == "ABX");
++  CHECK(search.waiting.width == 64);
++  ButtonIcons::Pass(100, 30, Format::k_16_FLOAT);
++  ButtonIcons::Pass(100, 30, Format::k_16_FLOAT);
++  CHECK(search.passed.size() == 1);
++  CHECK(search.passed.begin()->second == 2);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "A button whose memory was used again is left alone", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
+--- /dev/null
++++ b/tests/unit/kernel/thread_activity_test.cpp
+@@ -0,0 +1,127 @@
++#include "rex_test.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstring>
++#include <memory>
++#include <thread>
++#include <vector>
++
++#include <rex/kernel/thread_activity.h>
++#include <rex/ppc/context.h>
++
++using rex::u32;
++using rex::u8;
++using rex::kernel::Doing;
++using rex::kernel::ThreadActivity;
++using rex::kernel::ThreadReport;
++
++namespace {
++
++constexpr u32 kLow = 0x70000000, kHigh = kLow + 0x1000;
++
++struct Title {
++  alignas(8) std::array<u8, kHigh - kLow> stack{};
++  std::unique_ptr<PPCContext> context = std::make_unique<PPCContext>();
++  void Store(u32 address, u32 value) {
++    value = __builtin_bswap32(value);
++    std::memcpy(&stack[address - kLow], &value, 4);
++  }
++};
++
++const ThreadReport* Find(const std::vector<ThreadReport>& reports, u32 id) {
++  const auto it = std::ranges::find(reports, id, &ThreadReport::id);
++  return it == reports.end() ? nullptr : &*it;
++}
++
++}  // namespace
++
++TEST_CASE("The activity of a thread is counted with the places in the title", "[kernel][activity]") {
++  auto activity = std::make_unique<ThreadActivity>();
++  Title title;
++  title.context->lr = 0x82001000;
++  title.context->r1.u32 = kLow + 0x100;
++  title.Store(kLow + 0x100, kLow + 0x200);
++  title.Store(kLow + 0x200 - 8, 0x82002000);
++  title.Store(kLow + 0x200, kLow + 0x300);
++  title.Store(kLow + 0x300 - 8, 0x82003000);
++  title.Store(kLow + 0x300, kLow + 0x400);
++  title.Store(kLow + 0x400 - 8, 0xBCBCBCBC);  // new memory
++
++  activity->Enter(7, 0x82000000, "Loader", title.context.get(), title.stack.data(), kLow, kHigh);
++  activity->NotePictureEnd();
++  activity->NoteProcessorTime(30);
++  for (int i = 0; i < 3; ++i) activity->Look();
++  {
++    const ThreadActivity::Scope section(Doing::kSection);
++    const ThreadActivity::Scope event(Doing::kEvent);  // how a section sleeps
++    activity->Look();
++  }
++  {
++    const ThreadActivity::Scope event(Doing::kEvent);
++    activity->Look();
++  }
++  auto reports = activity->Take();
++  const ThreadReport* report = Find(reports, 7);
++  REQUIRE(report);
++  CHECK(report->name == "Loader");
++  CHECK(report->ends_pictures);
++  CHECK(report->looks == 5);
++  CHECK(report->processor_ms == 30);
++  CHECK(report->seen[static_cast<size_t>(Doing::kWork)] == 3);
++  CHECK(report->seen[static_cast<size_t>(Doing::kSection)] == 1);
++  CHECK(report->seen[static_cast<size_t>(Doing::kEvent)] == 1);
++  REQUIRE(report->places.size() == 3);
++  CHECK(report->places[0].seen == 3);
++  CHECK(report->places[0].calls == std::array<u32, 4>{0x82001000, 0x82002000, 0, 0});
++  CHECK(report->places[1].calls == std::array<u32, 4>{0x82001000, 0x82002000, 0x82003000, 0});
++
++  CHECK(activity->Take().empty());
++  activity->Leave();
++  activity->Look();
++  CHECK(activity->Take().empty());
++}
++
++TEST_CASE("A broken stack of the title is not followed", "[kernel][activity]") {
++  auto activity = std::make_unique<ThreadActivity>();
++  Title title;
++  activity->Enter(1, 0x82000000, "", title.context.get(), title.stack.data(), kLow, kHigh);
++  const ThreadActivity::Scope wait(Doing::kEvent);
++  for (const u32 r1 : {0u, kLow - 4, kHigh, kHigh - 2, 0xFFFFFFFCu, kLow}) {
++    title.context->r1.u32 = r1;
++    activity->Look();
++  }
++  for (const u32 next : {0u, kLow, kLow + 4, kHigh + 4, 0xFFFFFFFCu, kLow + 0x101}) {
++    title.context->r1.u32 = kLow;
++    title.Store(kLow, next);
++    activity->Look();
++  }
++  for (const auto& report : activity->Take())
++    for (const auto& place : report.places) CHECK(place.calls[1] == 0);
++  activity->Leave();
++}
++
++TEST_CASE("Threads come and go while they are looked at", "[kernel][activity]") {
++  auto activity = std::make_unique<ThreadActivity>();
++  std::atomic<bool> ended = false;
++  std::vector<std::thread> threads;
++  for (u32 n = 1; n <= 4; ++n) {
++    threads.emplace_back([&, n] {
++      for (int i = 0; i < 300; ++i) {
++        auto title = std::make_unique<Title>();
++        activity->Enter(n, 0x82000000, "x", title->context.get(), title->stack.data(), kLow, kHigh);
++        activity->SetName(n, "another name that is longer than a slot can hold");
++        { const ThreadActivity::Scope sleep(Doing::kSleep); }
++        activity->Leave();
++      }
++    });
++  }
++  std::thread looker([&] {
++    while (!ended) activity->Look();
++  });
++  for (auto& thread : threads) thread.join();
++  ended = true;
++  looker.join();
++  for (const auto& report : activity->Take()) CHECK(report.looks == 0);
++}
