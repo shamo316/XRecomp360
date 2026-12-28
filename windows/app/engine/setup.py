@@ -28,7 +28,7 @@ PARTS = [
     ("PS5 UltraPack 3.0.0", "Makes the .pkg", "GPL-3.0-or-later", f"{GITHUB}/knutwurst/ps5-ultrapack"),
     ("Packwright 1.5.3", "Checks the .pkg", "GPL-3.0", f"{GITHUB}/itsmemac/Packwright"),
 ]
-SPACE = 18 << 30
+SPACE = 14 << 30
 RECORD, SHARED, DOWNLOADS = f"{TOOLS}/setup.json", f"{TOOLS}/ps5-check/shared", f"{TOOLS}/downloads"
 
 

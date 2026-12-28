@@ -552,11 +552,11 @@ def main():
         signal.signal(number, stop)
 
     def watch():
-        """Ends the work when the window on Windows is gone, so that nothing keeps running unseen."""
+        """Ends the work when the window on Windows is gone or never came, so that nothing keeps running unseen. XR_ALONE is for tests."""
+        started = time.monotonic()
         while True:
             time.sleep(10)
-            seen = app.windows["seen"]
-            if seen and not app.open_request and time.monotonic() - seen > 180:
+            if not os.environ.get("XR_ALONE") and not app.open_request and time.monotonic() - (app.windows["seen"] or started) > 180:
                 return stop()
     threading.Thread(target=watch, daemon=True).start()
     print(f"XRecomp360 {version()} is ready on {address}:{port}", flush=True)

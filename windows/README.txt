@@ -5,7 +5,7 @@ It turns an Xbox 360 game that you own into a .pkg for a PS5 that was opened for
 WHAT YOU NEED
 - Windows 11, 64 bit, with an Intel or AMD processor
 - 16 GB of memory or more
-- About 50 GB of free space on drive C: for a game of one disc. 20 GB of it are the tools. Most of the rest is free again after the .pkg is made.
+- About 50 GB of free space on drive C: for a game of one disc. 15 GB of it are for the setup. Most of it is free again after the .pkg is made.
 - An internet connection for the setup (about 2 GB)
 
 START
