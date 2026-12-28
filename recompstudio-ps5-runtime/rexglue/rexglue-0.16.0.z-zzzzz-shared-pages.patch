@@ -1,0 +1,630 @@
+--- /dev/null
++++ b/src/gpu/xenos/host/texture_counts.h
+@@ -0,0 +1,30 @@
++/**
++ * @file        gpu/xenos/host/texture_counts.h
++ * @brief       What the graphics thread does for textures and passes, for game.log.
++ *
++ * Added for XRecomp360.
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++/** Since they were last read. The graphics thread adds to them. */
++struct TextureCounts {
++  std::atomic<u32> compared = 0; /**< The title wrote to a page that a texture shares. */
++  std::atomic<u32> spared = 0;   /**< Those among them that were still the same. */
++  std::atomic<u32> compared_us = 0;
++  std::atomic<u64> loaded_bytes = 0; /**< Of the title's memory. */
++  std::atomic<u32> button_looks = 0;
++  std::atomic<u32> button_us = 0;
++  std::atomic<u32> longest_button_us = 0;
++  std::atomic<u32> passes = 0;
++};
++
++inline TextureCounts texture_counts;
++
++}  // namespace rex::gpu
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -15,11 +15,15 @@
+ #include <iterator>
+ #include <utility>
+ 
++#include <xxhash.h>
++
+ #include <rex/assert.h>
+ #include <rex/chrono.h>
+ #include <rex/platform/perf.h>
+ #include "gpu/xenos/host/picture_counts.h"
++#include "gpu/xenos/host/texture_counts.h"
+ #include "gpu/xenos/pipeline/texture/cache.h"
++#include "xenos/physical_memory.h"
+ #include "gpu/xenos/texture_fixed_conversion.h"
+ #include "gpu/xenos/texture_lacking_components.h"
+ #include <rex/xenos/texture.h>
+@@ -28,6 +32,7 @@
+ #include <rex/xenos/format.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
++#include <rex/memory.h>
+ #include <rex/bit.h>
+ 
+ namespace rex::gpu {
+@@ -451,6 +456,14 @@ u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle)
+   return host_swizzle;
+ }
+ 
++bool TextureCache::IsDrawnByGPU(u32 start, u32 length) const {
++  // At its ends something else in the page may be what was drawn. The middle page of a large one is
++  // all its own.
++  const u32 page_size = static_cast<u32>(rex::memory::GetPageSize());
++  return length >= 3 * page_size &&
++         GetSharedMemory().MayRangeDifferFromGuestMemory(start + length / 2, 1);
++}
++
+ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pending_load_out,
+                                       PendingSharedMemoryRange* pending_ranges_out,
+                                       size_t& pending_range_count_out) {
+@@ -461,6 +474,8 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+ 
+   bool base_outdated = false;
+   bool mips_outdated = false;
++  bool check_base = false;
++  bool check_mips = false;
+   {
+     auto watch_lock = GetSharedMemory().AcquireLock();
+     if (outdated_mask & Texture::kOutdatedBitBase) {
+@@ -469,14 +484,22 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+     if (outdated_mask & Texture::kOutdatedBitMips) {
+       mips_outdated = texture.IsMipsOutdated(watch_lock);
+     }
++    // Forgotten before the pages are requested, so a write after that is noticed as a new one.
++    texture.ClearSharedPageBits(watch_lock,
++                                Texture::kSharedPageBitBase | Texture::kSharedPageBitMips);
++    check_base = !base_outdated && (outdated_mask & Texture::kSharedPageBitBase);
++    check_mips = !mips_outdated && (outdated_mask & Texture::kSharedPageBitMips);
+   }
+-  if (!base_outdated && !mips_outdated) {
++  if (!base_outdated && !mips_outdated && !check_base && !check_mips) {
+     return false;
+   }
+ 
+   pending_load_out.texture = &texture;
+   pending_load_out.load_base = base_outdated;
+   pending_load_out.load_mips = mips_outdated;
++  pending_load_out.check_base = check_base;
++  pending_load_out.check_mips = check_mips;
++  const auto look_from = std::chrono::steady_clock::now();
+   pending_range_count_out = 0;
+ 
+   TextureKey texture_key = texture.GetKey();
+@@ -493,7 +516,14 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+         {static_cast<u32>(texture_key.base_page) << 12,
+          static_cast<u32>(texture_key.mip_page) << 12, texture_key.GetWidth(),
+          texture_key.GetHeight(), texture_key.format, texture_key.endianness,
+-         texture_key.GetGuestLayout(), texture_key.tiled != 0});
++         texture_key.GetGuestLayout(), texture_key.tiled != 0,
++         IsDrawnByGPU(texture_key.base_page << 12, texture.GetGuestBaseSize())});
++    const u32 look_us = vulkan::MicrosecondsSince(look_from);
++    ++texture_counts.button_looks;
++    texture_counts.button_us += look_us;
++    if (look_us > texture_counts.longest_button_us) {
++      texture_counts.longest_button_us = look_us;
++    }
+     if (!changed.empty()) {
+       // Also textures that were loaded before are loaded again when they are used the next time.
+       auto watch_lock = GetSharedMemory().AcquireLock();
+@@ -502,8 +532,22 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+       }
+       mips_outdated = mips_outdated || texture.IsMipsOutdated(watch_lock);
+       pending_load_out.load_mips = mips_outdated;
++      pending_load_out.check_mips = check_mips = check_mips && !mips_outdated;
+     }
+   }
++  const auto request_shared_pages = [&](u32 start, u32 length) {
++    const auto shared = GetSharedMemory().GetPartsInSharedPages(start, length);
++    for (u32 i = 0; i < shared.count; ++i) {
++      pending_ranges_out[pending_range_count_out++] = {shared.parts[i].first,
++                                                       shared.parts[i].second};
++    }
++  };
++  if (check_base) {
++    request_shared_pages(texture_key.base_page << 12, texture.GetGuestBaseSize());
++  }
++  if (check_mips) {
++    request_shared_pages(texture_key.mip_page << 12, texture.GetGuestMipsSize());
++  }
+   if (base_outdated) {
+     PendingSharedMemoryRange pending_range;
+     pending_range.start = texture_key.base_page << 12;
+@@ -522,13 +566,45 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+   return true;
+ }
+ 
+-bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_load) {
+-  if (!pending_load.texture || (!pending_load.load_base && !pending_load.load_mips)) {
+-    return true;
++void TextureCache::KeepSharedPageBits(const PendingTextureLoad& pending_load) {
++  for (const bool is_mip : {false, true}) {
++    if (is_mip ? pending_load.check_mips : pending_load.check_base) {
++      pending_load.texture->SharedPageCallback(is_mip);
++    }
+   }
++}
+ 
++bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& prepared_load) {
++  if (!prepared_load.texture) {
++    return true;
++  }
++  PendingTextureLoad pending_load = prepared_load;
+   Texture& texture = *pending_load.texture;
+   TextureKey texture_key = texture.GetKey();
++  // The shared pages are requested now, so a write that comes while they are read is noticed.
++  for (const bool is_mip : {false, true}) {
++    if (!(is_mip ? pending_load.check_mips : pending_load.check_base)) {
++      continue;
++    }
++    const auto compare_from = std::chrono::steady_clock::now();
++    const bool is_same = texture.SumSharedParts(is_mip) == texture.GetLoadedSharedSum(is_mip);
++    ++texture_counts.compared;
++    texture_counts.compared_us += vulkan::MicrosecondsSince(compare_from);
++    if (is_same) {
++      ++texture_counts.spared;
++      continue;
++    }
++    texture.MarkOutdated(GetSharedMemory().AcquireLock(), is_mip);
++    (is_mip ? pending_load.load_mips : pending_load.load_base) = true;
++    const u32 start = static_cast<u32>(is_mip ? texture_key.mip_page : texture_key.base_page) << 12;
++    const u32 length = is_mip ? texture.GetGuestMipsSize() : texture.GetGuestBaseSize();
++    if (!GetSharedMemory().RequestRange(start, rex::RoundUpPow2(length, UINT32_C(16)))) {
++      return false;
++    }
++  }
++  if (!pending_load.load_base && !pending_load.load_mips) {
++    return true;
++  }
+   if (texture_key.scaled_resolve) {
+     // Padding not yet touched by a resolve counts in the texture size, so it must be resident.
+     if (pending_load.load_base &&
+@@ -541,11 +617,19 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
+     }
+   }
+ 
++  for (const bool is_mip : {false, true}) {
++    if (is_mip ? pending_load.load_mips : pending_load.load_base) {
++      texture.SetLoadedSharedSum(is_mip, texture.SumSharedParts(is_mip));
++    }
++  }
+   if (!LoadHostTextureDataFromResidentMemory(texture, pending_load.load_base,
+                                              pending_load.load_mips)) {
+     return false;
+   }
+   REX_PERF_INC("textures_loaded");
++  ++vulkan::picture_counts.textures_loaded;
++  texture_counts.loaded_bytes += (pending_load.load_base ? texture.GetGuestBaseSize() : 0u) +
++                                 (pending_load.load_mips ? texture.GetGuestMipsSize() : 0u);
+   REX_PERF_ADD("texture_load_bytes",
+                i64{pending_load.load_base ? texture.GetGuestBaseSize() : 0u} +
+                    i64{pending_load.load_mips ? texture.GetGuestMipsSize() : 0u});
+@@ -582,7 +666,8 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
+   // Up to two textures per binding and two ranges per texture.
+   PendingTextureLoad pending_texture_loads[2 * xenos::kTextureFetchConstantCount];
+   size_t pending_texture_load_count = 0;
+-  PendingSharedMemoryRange pending_shared_memory_ranges[4 * xenos::kTextureFetchConstantCount];
++  PendingSharedMemoryRange pending_shared_memory_ranges[2 * kMostRangesPerTexture *
++                                                        xenos::kTextureFetchConstantCount];
+   size_t pending_shared_memory_range_count = 0;
+   auto queue_pending_texture_load = [&](Texture* texture) {
+     if (texture == nullptr) {
+@@ -594,7 +679,8 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
+       }
+     }
+     REX_ASSERT(pending_texture_load_count < std::size(pending_texture_loads));
+-    REX_ASSERT(pending_shared_memory_range_count + 2 <= std::size(pending_shared_memory_ranges));
++    REX_ASSERT(pending_shared_memory_range_count + kMostRangesPerTexture <=
++               std::size(pending_shared_memory_ranges));
+     size_t pending_range_count = 0;
+     if (!PrepareTextureLoad(*texture, pending_texture_loads[pending_texture_load_count],
+                             pending_shared_memory_ranges + pending_shared_memory_range_count,
+@@ -743,8 +829,11 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
+       }
+     } else {
+       for (size_t i = 0; i < pending_texture_load_count; ++i) {
+-        if (pending_texture_loads[i].texture != nullptr &&
+-            !LoadTextureData(*pending_texture_loads[i].texture)) {
++        if (pending_texture_loads[i].texture == nullptr) {
++          continue;
++        }
++        KeepSharedPageBits(pending_texture_loads[i]);
++        if (!LoadTextureData(*pending_texture_loads[i].texture)) {
+           NoteFailedTexture(pending_texture_loads[i].texture->GetKey(), "not loaded");
+         }
+       }
+@@ -877,7 +966,8 @@ void TextureCache::Texture::UpdateAndWatch(const ScopeGuard& watch_lock) {
+       base_outdated_ = false;
+       base_watch_handle_ =
+           shared_memory.WatchMemoryRange(watch_lock, GetKey().base_page << 12, GetGuestBaseSize(),
+-                                         TextureCache::WatchCallback, this, nullptr, 0);
++                                         TextureCache::WatchCallback, this, nullptr, 0,
++                                         TextureCache::SharedPageCallback);
+       outdated_mask_.fetch_and(~kOutdatedBitBase, std::memory_order_release);
+     } else {
+       GetTextureCache().texture_became_outdated_.store(true, std::memory_order_release);
+@@ -889,7 +979,8 @@ void TextureCache::Texture::UpdateAndWatch(const ScopeGuard& watch_lock) {
+       mips_outdated_ = false;
+       mips_watch_handle_ =
+           shared_memory.WatchMemoryRange(watch_lock, GetKey().mip_page << 12, GetGuestMipsSize(),
+-                                         TextureCache::WatchCallback, this, nullptr, 1);
++                                         TextureCache::WatchCallback, this, nullptr, 1,
++                                         TextureCache::SharedPageCallback);
+       outdated_mask_.fetch_and(~kOutdatedBitMips, std::memory_order_release);
+     } else {
+       GetTextureCache().texture_became_outdated_.store(true, std::memory_order_release);
+@@ -936,6 +1027,44 @@ void TextureCache::Texture::WatchCallback(bool is_mip) {
+   }
+ }
+ 
++void TextureCache::Texture::SharedPageCallback(bool is_mip) {
++  outdated_mask_.fetch_or(is_mip ? kSharedPageBitMips : kSharedPageBitBase,
++                          std::memory_order_release);
++}
++
++void TextureCache::Texture::MarkOutdated(const ScopeGuard& watch_lock, bool is_mip) {
++  // A write since the texture was looked at may have done it, and cancelled the watch.
++  if (is_mip ? mips_outdated_ : base_outdated_) {
++    return;
++  }
++  if (SharedMemory::WatchHandle handle = is_mip ? mips_watch_handle_ : base_watch_handle_) {
++    GetTextureCache().GetSharedMemory().UnwatchMemoryRange(watch_lock, handle);
++  }
++  WatchCallback(is_mip);
++}
++
++u64 TextureCache::Texture::SumSharedParts(bool is_mip) const {
++  const SharedMemory& shared_memory = texture_cache_.GetSharedMemory();
++  const auto shared = shared_memory.GetPartsInSharedPages(
++      static_cast<u32>(is_mip ? key_.mip_page : key_.base_page) << 12,
++      is_mip ? GetGuestMipsSize() : GetGuestBaseSize());
++  u64 sum = 0;
++  for (u32 i = 0; i < shared.count; ++i) {
++    const auto [start, length] = shared.parts[i];
++    if (const u8* data = GetPhysicalForRead(shared_memory.GetTitleMemory(), start, length)) {
++      sum = XXH3_64bits_withSeed(data, length, sum + 1);
++    }
++  }
++  return sum;
++}
++
++void TextureCache::SharedPageCallback(void* context, [[maybe_unused]] void* data, u64 argument,
++                                      [[maybe_unused]] bool invalidated_by_gpu) {
++  Texture& texture = *static_cast<Texture*>(context);
++  texture.SharedPageCallback(argument != 0);
++  texture.GetTextureCache().texture_became_outdated_.store(true, std::memory_order_release);
++}
++
+ void TextureCache::WatchCallback(void* context, [[maybe_unused]] void* data, u64 argument,
+                                  [[maybe_unused]] bool invalidated_by_gpu) {
+   Texture& texture = *static_cast<Texture*>(context);
+@@ -1060,19 +1189,19 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
+ }
+ 
+ bool TextureCache::LoadTextureData(Texture& texture) {
+-  ++vulkan::picture_counts.textures_loaded;
+   PendingTextureLoad pending_load{};
+-  PendingSharedMemoryRange pending_ranges[2] = {};
++  PendingSharedMemoryRange pending_ranges[kMostRangesPerTexture] = {};
+   size_t pending_range_count = 0;
+   if (!PrepareTextureLoad(texture, pending_load, pending_ranges, pending_range_count)) {
+     return true;
+   }
+ 
+-  std::pair<u32, u32> pending_range_pairs[2];
++  std::pair<u32, u32> pending_range_pairs[kMostRangesPerTexture];
+   for (size_t i = 0; i < pending_range_count; ++i) {
+     pending_range_pairs[i] = std::make_pair(pending_ranges[i].start, pending_ranges[i].length);
+   }
+   if (!GetSharedMemory().RequestRanges(pending_range_pairs, pending_range_count)) {
++    KeepSharedPageBits(pending_load);
+     return false;
+   }
+ 
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -239,6 +239,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     u64 GetLastUsageTime() const { return last_usage_time_; }
+     static constexpr u32 kOutdatedBitBase = UINT32_C(1) << 0;
+     static constexpr u32 kOutdatedBitMips = UINT32_C(1) << 1;
++    /**
++     * The title wrote to a page that holds a part of the texture and something else, so the texture
++     * is outdated only when that part changed.
++     */
++    static constexpr u32 kSharedPageBitBase = UINT32_C(1) << 2;
++    static constexpr u32 kSharedPageBitMips = UINT32_C(1) << 3;
+     u32 GetOutdatedMask() const { return outdated_mask_.load(std::memory_order_acquire); }
+ 
+     bool IsBaseOutdated([[maybe_unused]] const ScopeGuard& watch_lock) const {
+@@ -250,6 +256,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     void UpdateAndWatch(const ScopeGuard& watch_lock);
+ 
+     void WatchCallback(bool is_mip);
++    void SharedPageCallback(bool is_mip);
++
++    /** Forgets a write to a shared page, before the pages are requested again and looked at. */
++    void ClearSharedPageBits([[maybe_unused]] const ScopeGuard& watch_lock, u32 bits) {
++      outdated_mask_.fetch_and(~bits, std::memory_order_release);
++    }
++    /** Makes the texture outdated as a write to its own pages does. */
++    void MarkOutdated(const ScopeGuard& watch_lock, bool is_mip);
++    /** Sum of the parts in shared pages, as the title's memory has them now. */
++    u64 SumSharedParts(bool is_mip) const;
++    u64 GetLoadedSharedSum(bool is_mip) const { return loaded_shared_sums_[is_mip ? 1 : 0]; }
++    void SetLoadedSharedSum(bool is_mip, u64 sum) { loaded_shared_sums_[is_mip ? 1 : 0] = sum; }
+ 
+     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
+     void MarkAsUsed();
+@@ -286,6 +304,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     bool base_outdated_ = false;
+     bool mips_outdated_ = false;
+     std::atomic<u32> outdated_mask_{0};
++    /** Only of use on the graphics thread, while the base or the mips are loaded. */
++    std::array<u64, 2> loaded_shared_sums_{};
+     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
+     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
+   };
+@@ -705,21 +725,33 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     Texture* texture;
+     bool load_base;
+     bool load_mips;
++    /** Written to only in pages with something else, so it is looked at first. */
++    bool check_base;
++    bool check_mips;
+   };
++  /** Of a texture: two parts in shared pages of the base and of the mips, or each of them whole. */
++  static constexpr size_t kMostRangesPerTexture = 4;
+   struct PendingSharedMemoryRange {
+     u32 start;
+     u32 length;
+   };
++  /**
++   * Whether the GPU drew what a large texture holds, which the title's memory then does not have.
++   */
++  bool IsDrawnByGPU(u32 start, u32 length) const;
+   bool PrepareTextureLoad(Texture& texture, PendingTextureLoad& pending_load_out,
+                           PendingSharedMemoryRange* pending_ranges_out,
+                           size_t& pending_range_count_out);
+-  bool CommitPreparedTextureLoad(const PendingTextureLoad& pending_load);
++  bool CommitPreparedTextureLoad(const PendingTextureLoad& prepared_load);
++  /** For a load that did not come to looking at its shared pages, so that the next one does. */
++  static void KeepSharedPageBits(const PendingTextureLoad& pending_load);
+   /** Reports whether the binding holds an outdated texture or lacks one it needs. */
+   bool IsTextureBindingOutdated(const TextureBinding& binding) const;
+ 
+   void UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract);
+ 
+   static void WatchCallback(void* context, void* data, u64 argument, bool invalidated_by_gpu);
++  static void SharedPageCallback(void* context, void* data, u64 argument, bool invalidated_by_gpu);
+ 
+   /**
+    * Reports whether any page in the range contains scaled resolve data.
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -309,7 +309,8 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(const ScopeGuard&, u32
+                                                          WatchCallback callback,
+                                                          void* callback_context,
+                                                          void* callback_data,
+-                                                         u64 callback_argument) {
++                                                         u64 callback_argument,
++                                                         WatchCallback shared_page_callback) {
+   if (length == 0 || start >= kBufferSize) {
+     return nullptr;
+   }
+@@ -336,6 +337,9 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(const ScopeGuard&, u32
+   range->callback_argument = callback_argument;
+   range->page_first = watch_page_first;
+   range->page_last = watch_page_last;
++  range->shared_page_callback = shared_page_callback;
++  range->address_first = start;
++  range->address_last = start + length - 1;
+ 
+   WatchNode* node_previous = nullptr;
+   for (u32 i = bucket_first; i <= bucket_last; ++i) {
+@@ -369,6 +373,23 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(const ScopeGuard&, u32
+   return reinterpret_cast<WatchHandle>(range);
+ }
+ 
++SharedMemory::SharedParts SharedMemory::GetPartsInSharedPages(u32 start, u32 length) const {
++  SharedParts shared;
++  if (!length || start >= kBufferSize) {
++    return shared;
++  }
++  const u32 page_mask = (1 << page_size_log2_) - 1;
++  const u32 end = start + std::min(length, kBufferSize - start);
++  const u32 first_end = std::min(end, (start | page_mask) + 1), last_start = (end - 1) & ~page_mask;
++  if ((start & page_mask) || first_end == end) {
++    shared.parts[shared.count++] = {start, first_end - start};
++  }
++  if (last_start >= first_end && (end & page_mask)) {
++    shared.parts[shared.count++] = {last_start, end - last_start};
++  }
++  return shared;
++}
++
+ void SharedMemory::UnwatchMemoryRange(const ScopeGuard&, WatchHandle handle) {
+   UnlinkWatchRange(reinterpret_cast<WatchRange*>(handle));
+ }
+@@ -396,6 +417,18 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
+       // Fetch the next node first, since the callback breaks the links.
+       node = node->bucket_node_next;
+       if (page_first <= range->page_last && page_last >= range->page_first) {
++        if (!invalidated_by_gpu && range->shared_page_callback) {
++          // Without the pages at its ends that the range does not fill.
++          const u32 page_mask = (1 << page_size_log2_) - 1;
++          const u32 own_first = range->page_first + (range->address_first & page_mask ? 1 : 0);
++          const u32 own_end =
++              range->page_last + ((range->address_last & page_mask) == page_mask ? 1 : 0);
++          if (own_first >= own_end || page_last < own_first || page_first >= own_end) {
++            range->shared_page_callback(range->callback_context, range->callback_data,
++                                        range->callback_argument, false);
++            continue;
++          }
++        }
+         range->callback(range->callback_context, range->callback_data, range->callback_argument,
+                         invalidated_by_gpu);
+         UnlinkWatchRange(range);
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -76,10 +76,24 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    * @param callback_context The subsystem pointer, for example the texture cache.
+    * @param callback_data The object, for example a texture.
+    * @param callback_argument Subsystem or object specific data.
++   * @param shared_page_callback Invoked instead of the callback, and without cancelling the watch,
++   * when the title wrote only to pages that hold something else besides the range, which may not
++   * have changed then. Without one the callback is invoked.
+    */
+   WatchHandle WatchMemoryRange(const ScopeGuard& lock, u32 start, u32 length,
+                                WatchCallback callback, void* callback_context, void* callback_data,
+-                               u64 callback_argument);
++                               u64 callback_argument, WatchCallback shared_page_callback = nullptr);
++
++  /**
++   * The parts of a range that lie in a page together with something else, as start and length. A
++   * page of the host is larger than one of the console, so a write next to the range is noticed as
++   * one to such a page.
++   */
++  struct SharedParts {
++    std::array<std::pair<u32, u32>, 2> parts;
++    u32 count = 0;
++  };
++  SharedParts GetPartsInSharedPages(u32 start, u32 length) const;
+ 
+   /**
+    * Takes the memory watch lock that guards page validity, watches and the texture state that
+@@ -447,6 +461,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+         WatchNode* node_first;
+         u32 page_first;
+         u32 page_last;
++        WatchCallback shared_page_callback;
++        /** In bytes, the last one included. */
++        u32 address_first;
++        u32 address_last;
+       };
+       WatchRange* next_free;
+     };
+--- a/tests/unit/gpu/texture_cache_test.cpp
++++ b/tests/unit/gpu/texture_cache_test.cpp
+@@ -18,6 +18,7 @@
+ #include <vector>
+ 
+ #include <rex/logging/logger.h>
++#include <rex/memory.h>
+ #include <rex/settings_registry.h>
+ #include <rex/types.h>
+ #include <rex/xenos/fetch.h>
+@@ -229,6 +230,100 @@ REX_TEST_CASE_METHOD(Fixture,
+   }
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "A write next to a texture in its pages does not reload it",
++                     "[gpu][texture_cache]") {
++  const rex::u32 page_size = static_cast<rex::u32>(rex::memory::GetPageSize());
++  if (page_size <= 0x1000) {
++    return;  // a page never holds a texture and something else
++  }
++  XenosOwner settings;
++  auto& memory = rex::test::GetTestMemory();
++  FakeTitleContext title(memory);
++  TestSharedMemory shared(title);
++  rex::xenos::RegisterFile registers;
++  // Starts in one page and ends in another, which both hold something else too.
++  constexpr rex::u32 kAddress = kFirstAddress + 0x1000;
++  SetTextureFetch(registers, 0, MakeTextureFetch2D(kAddress, 128, 128));
++  TestTextureCache cache(registers, settings, shared);
++  const rex::u32 length = TextureBytes(cache, registers);
++  REQUIRE(length > 3 * page_size);
++  const rex::u32 end = kAddress + length;
++  const rex::u32 last_page = (end - 1) & ~(page_size - 1);
++  const auto set = [&](rex::u32 address, rex::u8 value) {
++    *memory.TranslatePhysical<rex::u8*>(address) = value;
++  };
++
++  cache.RequestTextures(1);
++  REQUIRE(cache.loads == 1);
++  rex::u8 value = 0;
++  for (int i = 0; i < 3; ++i) {
++    set(kFirstAddress + 4, ++value);
++    WriteFromCpu(shared, kFirstAddress, page_size);
++    cache.RequestTextures(1);
++    set(end + 4, ++value);
++    WriteFromCpu(shared, last_page, page_size);
++    cache.RequestTextures(1);
++  }
++  CHECK(cache.loads == 1);
++
++  // Its own first and last bytes, after writes next to it.
++  set(kAddress, ++value);
++  WriteFromCpu(shared, kFirstAddress, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 2);
++  set(end - 1, ++value);
++  WriteFromCpu(shared, last_page, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 3);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 3);
++
++  // A write to a page of its own, and one to all of its pages, count without a look.
++  WriteFromCpu(shared, kFirstAddress + page_size, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 4);
++  WriteFromCpu(shared, kFirstAddress, end - kFirstAddress);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 5);
++
++  // One next to it that is not looked at yet does not hide one to its own page.
++  WriteFromCpu(shared, kFirstAddress, page_size);
++  WriteFromCpu(shared, kFirstAddress + page_size, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 6);
++
++  // What the GPU draws is not in the title's memory.
++  shared.RangeWrittenByGPU(kFirstAddress, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 7);
++}
++
++REX_TEST_CASE_METHOD(Fixture, "A texture within one page reloads only when it changes",
++                     "[gpu][texture_cache]") {
++  const rex::u32 page_size = static_cast<rex::u32>(rex::memory::GetPageSize());
++  if (page_size <= 0x1000) {
++    return;
++  }
++  XenosOwner settings;
++  auto& memory = rex::test::GetTestMemory();
++  FakeTitleContext title(memory);
++  TestSharedMemory shared(title);
++  rex::xenos::RegisterFile registers;
++  constexpr rex::u32 kAddress = kFirstAddress + 0x1000;
++  SetTextureFetch(registers, 0, MakeTextureFetch2D(kAddress, 32, 32));
++  TestTextureCache cache(registers, settings, shared);
++  REQUIRE(TextureBytes(cache, registers) == 0x1000);
++  cache.RequestTextures(1);
++  REQUIRE(cache.loads == 1);
++  WriteFromCpu(shared, kFirstAddress, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 1);
++  *memory.TranslatePhysical<rex::u8*>(kAddress + 0xFFF) ^= 1;
++  WriteFromCpu(shared, kFirstAddress, page_size);
++  cache.RequestTextures(1);
++  CHECK(cache.loads == 2);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "An outdated unused binding reloads at its next use",
+                      "[gpu][texture_cache]") {
+   XenosOwner settings;

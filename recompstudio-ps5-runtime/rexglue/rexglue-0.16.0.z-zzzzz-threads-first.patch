@@ -1,0 +1,232 @@
+--- /dev/null
++++ b/src/gpu/xenos/host/thread_place.h
+@@ -0,0 +1,112 @@
++/**
++ * @file        gpu/xenos/host/thread_place.h
++ * @brief       Puts a graphics thread before the threads of the title in line for a processor core.
++ *
++ * Added for XRecomp360.
++ */
++
++#pragma once
++
++#include <array>
++#include <atomic>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++#if !REX_PLATFORM_WIN32
++#include <sys/resource.h>
++#endif
++#if REX_PLATFORM_LINUX
++#include <sched.h>
++#endif
++#if REX_PLATFORM_PS5
++#include <pthread.h>
++extern "C" int sceKernelGetCurrentCpu(void);
++extern "C" int scePthreadGetprio(pthread_t thread, int* priority);
++extern "C" int scePthreadSetprio(pthread_t thread, int priority);
++#endif
++
++namespace rex::gpu {
++
++/** What became of a request for a place before the title's threads. */
++struct ThreadPlace {
++  int before = 0; /**< The priority the thread had, 0 when it is not known. */
++  int after = 0;  /**< The priority it has now. */
++  int error = 0;  /**< What the system answered, 0 when it agreed. */
++};
++
++/**
++ * Puts the calling thread before those that keep the normal priority. Without it, a thread of the
++ * title that never waits can share a core with it, and each gets half of the time.
++ *
++ * The thread must sleep when it waits, or it keeps the title off its core.
++ */
++inline ThreadPlace GoBeforeTitleThreads() {
++  ThreadPlace place;
++#if REX_PLATFORM_PS5
++  // The console counts from 256, the first in line, to 767. Threads start at 700.
++  constexpr int kFirst = 256, kLast = 767, kPlaces = 10;
++  place.error = scePthreadGetprio(pthread_self(), &place.before);
++  place.after = place.before;
++  if (place.error == 0 && place.before >= kFirst + kPlaces && place.before <= kLast) {
++    place.error = scePthreadSetprio(pthread_self(), place.before - kPlaces);
++    if (place.error == 0) {
++      place.after = place.before - kPlaces;
++    }
++  }
++#endif
++  return place;
++}
++
++/**
++ * Where the graphics thread ran and how often it lost its core, for game.log. Together with its
++ * processor time this shows if it could not run, or waited for something without a count.
++ */
++struct ThreadReport {
++  static constexpr size_t kCores = 32;
++  std::atomic<int> priority = 0;
++  std::atomic<int> error = 0;
++  std::array<std::atomic<u32>, kCores> cores{}; /**< Pictures finished on each core. */
++  std::atomic<u32> moves = 0;                   /**< Pictures finished on another core than before. */
++  std::atomic<u32> pushed_aside = 0;            /**< It wanted to go on, and another thread ran. */
++  std::atomic<u32> waits = 0;                   /**< It gave its core back by itself. */
++  std::atomic<bool> has_switches = false;       /**< The system answers for the two before. */
++
++  /** Call once per finished picture, on the graphics thread. */
++  void Note() {
++    int core = -1;
++#if REX_PLATFORM_PS5
++    core = sceKernelGetCurrentCpu();
++#elif REX_PLATFORM_LINUX
++    core = sched_getcpu();
++#endif
++    if (core >= 0 && core < static_cast<int>(kCores)) {
++      ++cores[core];
++      if (last_core_ >= 0 && core != last_core_) {
++        ++moves;
++      }
++      last_core_ = core;
++    }
++#ifdef RUSAGE_THREAD
++    rusage usage{};
++    if (getrusage(RUSAGE_THREAD, &usage) == 0) {
++      if (has_switches) {
++        pushed_aside += static_cast<u32>(usage.ru_nivcsw - last_pushed_aside_);
++        waits += static_cast<u32>(usage.ru_nvcsw - last_waits_);
++      }
++      last_pushed_aside_ = usage.ru_nivcsw;
++      last_waits_ = usage.ru_nvcsw;
++      has_switches = true;
++    }
++#endif
++  }
++
++ private:
++  int last_core_ = -1;
++  [[maybe_unused]] long last_pushed_aside_ = 0;
++  [[maybe_unused]] long last_waits_ = 0;
++};
++
++inline ThreadReport thread_report;
++
++}  // namespace rex::gpu
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -49,6 +49,10 @@ class VulkanSettings : public SettingOwner {
+               "Let the threads that create pipelines run behind the threads of the title, on systems "
+               "where a thread keeps its core until it waits",
+               kInitOnly);
++  REX_SETTING(bool, graphics_threads_first, false,
++              "Let the threads that prepare and write the draws run before the threads of the title, "
++              "on systems where a thread that never waits can take half of their core",
++              kRequiresRestart);
+   REX_SETTING(bool, recording_thread, false,
+               "Write the commands for the driver on a thread of their own, while the next draws are "
+               "prepared", kRequiresRestart);
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -34,6 +34,8 @@
+ #include "gpu/xenos/draw_range_gather.h"
+ #include "gpu/xenos/draw_state.h"
+ #include "gpu/xenos/host/picture_counts.h"
++#include "gpu/xenos/host/texture_counts.h"
++#include "gpu/xenos/host/thread_place.h"
+ #include "xenos/shader/shader.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include <rex/title.h>
+@@ -407,6 +409,13 @@ bool VulkanCommandProcessor::SetupContext() {
+   if (!CommandProcessor::SetupContext()) {
+     REXGPU_FAIL(false, "Failed to initialize base command processor context");
+   }
++  if (GetVulkanSettings().graphics_threads_first.Get()) {
++    const ThreadPlace place = GoBeforeTitleThreads();
++    thread_report.priority = place.after;
++    thread_report.error = place.error;
++    REXGPU_INFO("The graphics thread goes before the title's threads: priority {} to {}, answer {:X}",
++                place.before, place.after, static_cast<u32>(place.error));
++  }
+   InvalidateAllVertexBufferResidency();
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+@@ -1425,7 +1434,8 @@ bool VulkanCommandProcessor::SetupContext() {
+ 
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+ #ifndef REXGLUE_ENABLE_PROFILING  // its zones are places in the commands of a whole submission
+-  if (GetVulkanSettings().recording_thread.Get() && !command_recorder_.Initialize()) {
++  if (GetVulkanSettings().recording_thread.Get() &&
++      !command_recorder_.Initialize(GetVulkanSettings().graphics_threads_first.Get())) {
+     REXGPU_WARN("No thread for writing the driver's commands, they are written in between");
+   }
+ #endif
+@@ -1862,6 +1872,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
+ 
+   gpu::vulkan::picture_counts.Finished();
++  thread_report.Note();
+   CopyLateMemexports();
+   AwaitLatePipelines();
+   // A driver can take minutes for a pipeline, or never finish it. A picture without its draws is
+@@ -2700,6 +2711,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
+   REX_PERF_INC("render_passes_begun");
++  ++texture_counts.passes;
+   in_render_pass_ = true;
+ }
+ 
+@@ -2788,6 +2800,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
+   REX_PERF_INC("render_passes_begun");
++  ++texture_counts.passes;
+   in_render_pass_ = true;
+ }
+ 
+--- a/src/gpu/xenos/vulkan/command_recorder.cpp
++++ b/src/gpu/xenos/vulkan/command_recorder.cpp
+@@ -11,10 +11,12 @@
+ #include <utility>
+ 
+ #include "gpu/xenos/host/picture_counts.h"
++#include "gpu/xenos/host/thread_place.h"
+ 
+ namespace rex::gpu::vulkan {
+ 
+-bool CommandRecorder::Initialize() {
++bool CommandRecorder::Initialize(bool before_title_threads) {
++  before_title_threads_ = before_title_threads;
+   is_ending_ = false;
+   thread_ = rex::platform::Thread::Create({}, [this]() { Run(); });
+   if (!thread_) {
+@@ -59,6 +61,9 @@ void CommandRecorder::Finish() {
+ }
+ 
+ void CommandRecorder::Run() {
++  if (before_title_threads_) {
++    GoBeforeTitleThreads();
++  }
+   std::unique_lock<std::mutex> lock(mutex_);
+   while (true) {
+     has_work_.wait(lock, [this]() { return !parts_.empty() || is_ending_; });
+--- a/src/gpu/xenos/vulkan/command_recorder.h
++++ b/src/gpu/xenos/vulkan/command_recorder.h
+@@ -28,7 +28,7 @@ class CommandRecorder {
+   ~CommandRecorder() { Shutdown(); }
+ 
+   /** Starts the thread. False when the system has none left. */
+-  bool Initialize();
++  bool Initialize(bool before_title_threads);
+   void Shutdown();
+   bool IsRunning() const { return thread_ != nullptr; }
+ 
+@@ -52,6 +52,7 @@ class CommandRecorder {
+   std::vector<DeferredCommandBuffer::Stream> unused_streams_;
+   bool is_writing_ = false;
+   bool is_ending_ = false;
++  bool before_title_threads_ = false;
+   std::unique_ptr<rex::platform::Thread> thread_;
+ };
+ 
