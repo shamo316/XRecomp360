@@ -38,12 +38,17 @@ More about this:
 - [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
 - [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
 
-## Games
+## Games Compatibility
 
 Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
 
 | Game | Result | Version |
 |---|---|---|
+| Forza Horizon  | not playable yet | pending |
+| Half-Life 2: The Orange Box  | crashes | pending |
+| Portal 2  | crashes | pending |
+| Red Dead Redemption  | not playable yet | pending |
+| Need for Speed: Most Wanted | not playable yet | pending |
 | Halo 3 | Playable | 0.5.6 |
 | Assassin's Creed II | Playable | 0.5.5 |
 | Splinter Cell: Blacklist, two discs | Playable | 0.5.6 |
@@ -76,15 +81,6 @@ A game that stops, stutters or looks wrong can often be repaired with its `game.
 **Never attach game files, `.pkg` files, disc images or console keys.**
 
 An issue is public. `game.log` holds the console's graphics and memory details, the names of the game's files, and what the game did. The program writes no account name, address or password into it, but a game can add text of its own, so look through the file first. A photo of the screen can show your account name.
-
-## From a game to a Mac program
-
-1. Create a project and choose the game: a folder, a package or a disc image.
-2. Open **Recompiler** and choose **Set Up** to see the ReXGlue version. The app carries it and unpacks it by itself. You can also use a copy you already have.
-3. Choose **Create**, then **Generate**, then **Build**. The output, problems and history are at the bottom of the page.
-4. Open **Game Analyzer** and **Compatibility** to see the functions and what is missing.
-
-Building a Mac program also needs CMake, Ninja and Apple's compiler. The Recompiler page downloads the first two when they are missing. The compiler comes with Xcode 26 or newer. A PS5 package needs none of these.
 
 ## What works
 
