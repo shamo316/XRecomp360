@@ -20,7 +20,7 @@ struct PS5StepsView: View {
                 GroupBox { steps(project, output).padding(8).frame(maxWidth: .infinity, alignment: .leading) }
             } else {
                 HStack {
-                    Text("Create a project, or make one active in Projects.")
+                    Text(model.projects.chooseHint)
                     Button("Show Projects") { model.section = .projects }
                 }
             }

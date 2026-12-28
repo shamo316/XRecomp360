@@ -53,11 +53,10 @@ public enum FunctionImporter {
         struct Partition: Decodable { var assignments: [String: Int] }
         let assignments = try JSONDecoder().decode(Partition.self, from: Data(contentsOf: partition)).assignments
         let mapText = String(decoding: try Data(contentsOf: map, options: .mappedIfSafe), as: UTF8.self)
-        let addresses = try readMap(mapText, prefix: prefix)
-
         let found = try await bodies(in: folder, prefix: prefix)
-
         let bodies = Dictionary(found.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        // ReXGlue has code of its own for a few functions, such as those for fibers. They are in the map, but not in the partition file and not in the generated code.
+        let addresses = try readMap(mapText, prefix: prefix).filter { !$0.key.hasPrefix("rexshim_") || bodies[$0.key] != nil }
         var functions: [GameFunction] = [], calls: [FunctionCall] = []
         functions.reserveCapacity(addresses.count)
         for (name, address) in addresses where !name.hasPrefix("__imp__") {

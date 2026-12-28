@@ -104,6 +104,9 @@ import Testing
         #expect(batch.functions[0].imports == ["DbgPrint"] && batch.calls == [FunctionCall(caller: 0x82001000, callee: 0x82001014)])
         #expect(batch.codeIdentity == "01" + String(repeating: "00", count: 19))
         await #expect(throws: AppError.self) { try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.99.0") }
+        try map("\t{ 0x82001030, rexshim_CreateFiber },\n")
+        let withFiber = try await FunctionImporter.read(sandbox.url("g"), sdkVersion: "0.16.0")
+        #expect(withFiber.functions.map(\.address) == [0x82001000, 0x82001014], "ReXGlue's own code for a function is no mismatch")
         let stamp = FunctionImporter.stamp(of: sandbox.url("g"))
         try map("\t{ 0x82001030, sub_82001030 },\n")
         #expect(FunctionImporter.stamp(of: sandbox.url("g")) != stamp)

@@ -3,8 +3,8 @@
  "sdk_version": "0.16.0",
  "areas": {
   "entry": {
-   "status": "compiles",
-   "note": "Started by websrv from /data/homebrew, and as an installed app from its tile. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "Games are installed from a .pkg and start from their tile.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -12,7 +12,7 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "The program started, ran a recompiled test program and ended by itself"
+     "result": "ReXGlue 0.15.0: The program started, ran a recompiled test program and ended by itself"
     },
     {
      "date": "2026-12-24",
@@ -20,13 +20,20 @@
      "system_version": "13.60",
      "build": "32fb77e5",
      "passed": true,
-     "result": "As an installed app the program started, ran a recompiled test program and ended by itself"
+     "result": "ReXGlue 0.15.0: As an installed app the program started, ran a recompiled test program and ended by itself"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 started as an installed app and was played"
     }
    ]
   },
   "start": {
-   "status": "compiles",
-   "note": "With stand-ins for screen, sound and controller, and the null graphics driver. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
    "tests": [
     {
      "date": "2026-12-23",
@@ -34,12 +41,20 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "ReXGlue started with its modules linked in, loaded the test program and shut down"
+     "result": "ReXGlue 0.15.0: ReXGlue started with its modules linked in, loaded the test program and shut down"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 ran with the real screen, sound and controller, and was played"
     }
    ]
   },
   "memory": {
-   "status": "compiles",
+   "status": "tested on hardware",
    "tests": [
     {
      "date": "2026-12-23",
@@ -47,14 +62,21 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "4.5 GB mapped at 0x400000000 and 0x500000000, and the recompiled program used it"
+     "result": "ReXGlue 0.15.0: 4.5 GB mapped at 0x400000000 and 0x500000000, and the recompiled program used it"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: The guest memory was mapped at 0x400000000 and 0x500000000, and Halo 3 was played with it"
     }
-   ],
-   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
+   ]
   },
   "threads": {
-   "status": "compiles",
-   "note": "Thread priorities are stored and not applied. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "Thread priorities are stored and not applied.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -62,12 +84,21 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "Threads ran, paused, continued and were stopped from outside. Two guest threads worked together"
+     "result": "ReXGlue 0.15.0: Threads ran, paused, continued and were stopped from outside. Two guest threads worked together"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "04db0d86",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Splinter Cell: Blacklist ran with 74 threads"
     }
    ]
   },
   "fibers": {
-   "status": "compiles",
+   "status": "tested on hardware",
+   "note": "Few games use them. Splinter Cell: Blacklist does.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -75,14 +106,21 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "1000 of 1000 visits, each with an exception inside the fiber"
+     "result": "ReXGlue 0.15.0: 1000 of 1000 visits, each with an exception inside the fiber"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "04db0d86",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Splinter Cell: Blacklist, which changes between fibers, ran its game"
     }
-   ],
-   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
+   ]
   },
   "faults": {
-   "status": "compiles",
-   "note": "Vector registers are not read. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "Vector registers are not read. Nothing in ReXGlue needs them.",
    "tests": [
     {
      "date": "2026-12-23",
@@ -90,12 +128,20 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "A read and a write were caught and told apart, with the right address"
+     "result": "ReXGlue 0.15.0: A read and a write were caught and told apart, with the right address"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Reads of protected memory were caught while Halo 3 was played, and the game went on"
     }
    ]
   },
   "clock": {
-   "status": "compiles",
+   "status": "tested on hardware",
    "tests": [
     {
      "date": "2026-12-23",
@@ -103,32 +149,21 @@
      "system_version": "13.60",
      "build": "f0caba77",
      "passed": true,
-     "result": "0.2001 s counted in 0.2001 s"
-    }
-   ],
-   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
-  },
-  "files": {
-   "status": "compiles",
-   "note": "The game has to be unpacked into the app's folder. Disc images and packages over 256 MB cannot be opened. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
-   "tests": [
+     "result": "ReXGlue 0.15.0: 0.2001 s counted in 0.2001 s"
+    },
     {
-     "date": "2026-12-24",
+     "date": "2026-12-27",
      "console": "PS5",
      "system_version": "13.60",
-     "build": "8e222899",
+     "build": "b3b431de",
      "passed": true,
-     "result": "A recompiled program read a 300 MB file at 1, 256 and 299 MB"
+     "result": "ReXGlue 0.16.0: Halo 3 kept its pace of 30 pictures a second"
     }
    ]
   },
-  "log": {
-   "status": "compiles",
-   "note": "The log text was seen in websrv. ReXGlue's own crash report was not tried on the console."
-  },
   "graphics": {
-   "status": "compiles",
-   "note": "Checked with a made-up test program. N3's first mission was also played on the console on 24 December 2026. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "Games that were played: Halo 3, Assassin's Creed II, Splinter Cell: Blacklist, Gears of War, Forza Motorsport 3, Rainbow Six: Vegas and N3. None was played to its end, and other games can still show wrong pictures.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -136,12 +171,21 @@
      "system_version": "13.60",
      "build": "61ff91fd",
      "passed": true,
-     "result": "600 pictures drawn with Xbox 360 shaders at 66 a second, and 917,988 compared points of the last one were right"
+     "result": "ReXGlue 0.15.0: 600 pictures drawn with Xbox 360 shaders at 66 a second, and 917,988 compared points of the last one were right"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 was played with the right picture, mostly at 30 pictures a second. New scenes can pause for a moment"
     }
    ]
   },
   "display": {
-   "status": "compiles",
+   "status": "tested on hardware",
+   "note": "1920x1080 at 60 Hz.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -149,14 +193,21 @@
      "system_version": "13.60",
      "build": "61ff91fd",
      "passed": true,
-     "result": "The test program's pictures were shown on the TV"
+     "result": "ReXGlue 0.15.0: The test program's pictures were shown on the TV"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 was shown on the TV at 1920x1080"
     }
-   ],
-   "note": "The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet."
+   ]
   },
   "sound": {
-   "status": "compiles",
-   "note": "Stereo. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "Stereo.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -164,13 +215,21 @@
      "system_version": "13.60",
      "build": "8e222899",
      "passed": true,
-     "result": "Tones on the left, the right and both sides, heard on the correct sides"
+     "result": "ReXGlue 0.15.0: Tones on the left, the right and both sides, heard on the correct sides"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 was played with sound for more than 4 minutes without a break in the output"
     }
    ]
   },
   "controller": {
-   "status": "compiles",
-   "note": "The touch pad takes the place of Back. The tests were with ReXGlue 0.15.0. With 0.16.0 it has not run on a PS5 yet.",
+   "status": "tested on hardware",
+   "note": "The touch pad takes the place of Back. The vibration was only checked with ReXGlue 0.15.0.",
    "tests": [
     {
      "date": "2026-12-24",
@@ -178,7 +237,119 @@
      "system_version": "13.60",
      "build": "8e222899",
      "passed": true,
-     "result": "All 16 buttons, both sticks and both triggers arrived, 3600 readings without a failure, and the vibration was felt"
+     "result": "ReXGlue 0.15.0: All 16 buttons, both sticks and both triggers arrived, 3600 readings without a failure, and the vibration was felt"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 was played with the controller"
+    }
+   ]
+  },
+  "files": {
+   "status": "tested on hardware",
+   "note": "The app unpacks a game from its disc image into the app's folder. Packages on a disc are read at any size. Opening a disc image on the console was not tried.",
+   "tests": [
+    {
+     "date": "2026-12-24",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "8e222899",
+     "passed": true,
+     "result": "ReXGlue 0.15.0: A recompiled program read a 300 MB file at 1, 256 and 299 MB"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "04db0d86",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Splinter Cell: Blacklist read its files and used the 2.9 GB texture package of its second disc"
+    }
+   ]
+  },
+  "assets": {
+   "status": "tested on hardware",
+   "note": "Games run from their unpacked folder. Packages on a disc are used from there.",
+   "tests": [
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "9e61c2cf",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Forza Motorsport 3 ran from its folder and used 8 packages of its second disc"
+    }
+   ]
+  },
+  "modules": {
+   "status": "tested on hardware",
+   "note": "The DLL files of a game are linked into its program.",
+   "tests": [
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 loaded its DLL files and was played"
+    }
+   ]
+  },
+  "lifecycle": {
+   "status": "partly tested on hardware",
+   "note": "The start picture is hidden and a game starts. That a game ends itself or starts itself again was not seen on a PS5.",
+   "tests": [
+    {
+     "date": "2026-12-26",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "ae03dc3d",
+     "passed": true,
+     "result": "ReXGlue 0.15.0: A small app without a game closed itself without a crash message"
+    },
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: The start picture was hidden and Halo 3 started"
+    }
+   ]
+  },
+  "saves": {
+   "status": "tested on hardware",
+   "note": "Copies are kept in the PS5's own saved data and in /data, so a save stays when the game is deleted and installed again.",
+   "tests": [
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "b3b431de",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Halo 3 got its save back at the start, and a new copy of 8 MB was written to both places"
+    }
+   ]
+  },
+  "messages": {
+   "status": "compiles",
+   "note": "ReXGlue draws the windows of a game, large enough for a TV, and the controller chooses. This was not seen on a PS5. Messages of ReXGlue itself only go to the log."
+  },
+  "log": {
+   "status": "tested on hardware",
+   "note": "A game writes game.log. After a crash it also holds the places in the program, and the first ones are shown on the screen.",
+   "tests": [
+    {
+     "date": "2026-12-27",
+     "console": "PS5",
+     "system_version": "13.60",
+     "build": "fad73720",
+     "passed": true,
+     "result": "ReXGlue 0.16.0: Portal 2 crashed at the start, and its log held the crash and the places"
     }
    ]
   }

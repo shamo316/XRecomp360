@@ -20,9 +20,9 @@ struct DashboardView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("No Active Project", systemImage: "folder")
+                Label("No Game Chosen", systemImage: "folder")
             } description: {
-                Text("Create a project, or make one active in Projects.")
+                Text(model.projects.chooseHint)
             } actions: {
                 Button("New Project…") { model.newProject() }.buttonStyle(.borderedProminent)
                 Button("Import ReXGlue Project…") { model.importProject() }

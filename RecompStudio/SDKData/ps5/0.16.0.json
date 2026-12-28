@@ -15,7 +15,7 @@
       "title": "Runtime start",
       "interface": "App::OnRegisterCoreModules, OnModules, OnRegisterModules",
       "work": "Hands over the linked modules",
-      "sdk_change": "None. Shown on Linux only"
+      "sdk_change": "None"
     },
     {
       "id": "memory",
@@ -29,7 +29,7 @@
       "title": "Threads",
       "interface": "rex/platform/thread.h",
       "work": "Large stacks in direct memory, user signals, no affinity",
-      "sdk_change": "New platform file. Copy the Mac choices"
+      "sdk_change": "New platform file, with the same choices as on a Mac"
     },
     {
       "id": "fibers",
@@ -91,7 +91,7 @@
       "id": "assets",
       "title": "Assets",
       "interface": "TitleApp::CreateGameSource",
-      "work": "Folder, package or disc image, as on the Mac",
+      "work": "The unpacked game folder, and packages on a disc",
       "sdk_change": "None beyond Files"
     },
     {
@@ -99,28 +99,28 @@
       "title": "Extra game modules (DLL files)",
       "interface": "src/kernel/module_registry.cpp",
       "work": "Links them in",
-      "sdk_change": "Accept a table of linked modules. Today they are always loaded as libraries"
+      "sdk_change": "Accepts a table of linked modules. Without the change they are always loaded as libraries"
     },
     {
       "id": "lifecycle",
       "title": "Start, exit, restart",
       "interface": "App::OnInit, OnStop, platform::Relaunch",
-      "work": "Hides the splash screen and restarts through the system service",
-      "sdk_change": "Platform file for restart"
+      "work": "Hides the start picture, and asks the system to close the app",
+      "sdk_change": "Platform file. It says that the program cannot restart itself"
     },
     {
       "id": "saves",
       "title": "Saves",
       "interface": "user_data_root setting, ReXGlue's content manager",
-      "work": "A folder the app may write to",
-      "sdk_change": "None expected"
+      "work": "A folder the app may write to, with copies in the PS5's saved data and in /data",
+      "sdk_change": "None"
     },
     {
       "id": "messages",
       "title": "Message boxes",
       "interface": "IUIDriver::ShowMessageBox",
       "work": "Drawn by the app and used with the controller",
-      "sdk_change": "Not studied fully"
+      "sdk_change": "Larger windows, and buttons that the controller can choose"
     },
     {
       "id": "log",
@@ -134,8 +134,8 @@
     {
       "title": "ReXGlue linked into one program",
       "platform": "Linux x86-64",
-      "date": "2026-12-24",
-      "result": "A made up test program ran with every module of ReXGlue 0.15.0 linked in. It drew nothing and no game was used."
+      "date": "2026-12-27",
+      "result": "A made-up test program passed all 37 checks with the PS5 code for ReXGlue 0.16.0, with stand-ins for the console. No game was used."
     }
   ]
 }

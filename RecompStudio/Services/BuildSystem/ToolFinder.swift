@@ -40,7 +40,7 @@ public enum BuildTool: String, CaseIterable, Sendable, Identifiable {
 
     public var installHint: String {
         switch self {
-        case .cmake, .ninja: "The Recompiler page can download it. Or install it with Homebrew: \(installCommand ?? "")"
+        case .cmake, .ninja: "Download it on the Recompiler page, or install it with Homebrew: \(installCommand ?? "")"
         case .git: "Install Apple's command line tools: \(installCommand ?? "")"
         case .compiler: "Install Xcode 26 or newer from the App Store and open it once."
         case .vulkanSDK: "Install it from vulkan.lunarg.com. It is needed only to build ReXGlue from source."

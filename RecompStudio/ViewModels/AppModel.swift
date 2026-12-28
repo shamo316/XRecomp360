@@ -216,7 +216,7 @@ final class AppModel {
     /// The page shows the active project, so that project stays active while one of its tools runs.
     private func blockedByRun() -> Bool {
         guard recompiler.isBusy else { return false }
-        error = AppError(title: "A tool is still running", explanation: "It works on the active project.", suggestion: "Wait for it to end, or cancel it on the Make .pkg, Recompiler or PS5 Builder page.")
+        error = AppError(title: "A tool is still running", explanation: "It works on the game that is open.", suggestion: "Wait for it to end, or cancel it on the Make .pkg, Recompiler or PS5 Builder page.")
         return true
     }
 

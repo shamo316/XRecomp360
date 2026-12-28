@@ -1,8 +1,9 @@
 import Foundation
 
-/// How far one part of the PS5 backend is. Only a passed test on a console gives the last one.
+/// How far one part of the PS5 backend is. Only a passed test on a console gives the last two.
 public enum PS5AreaStatus: String, Sendable, Codable, CaseIterable {
     case missing, written, compiles
+    case partlyTested = "partly tested on hardware"
     case testedOnHardware = "tested on hardware"
 
     public var title: String {
@@ -10,7 +11,8 @@ public enum PS5AreaStatus: String, Sendable, Codable, CaseIterable {
         case .missing: "Missing"
         case .written: "Written, not compiled"
         case .compiles: "Compiles, not tested"
-        case .testedOnHardware: "Tested on hardware"
+        case .partlyTested: "Partly tested on a PS5"
+        case .testedOnHardware: "Tested on a PS5"
         }
     }
 }
@@ -120,8 +122,8 @@ public struct PS5Overview: Sendable, Equatable {
             guard let index = changed.firstIndex(where: { $0.id == id }) else { throw Self.refused("It names an area “\(id)” that the app does not know.") }
             let tests = (entry.tests ?? []).enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }.map(\.element)
             guard tests.allSatisfy(\.isComplete) else { throw Self.refused("A test for \(changed[index].title) lacks its date, console, system version, build or result.") }
-            if entry.status == .testedOnHardware, tests.last?.passed != true {
-                throw Self.refused("It calls \(changed[index].title) tested on hardware, but its latest recorded test did not pass or there is none.")
+            if [.partlyTested, .testedOnHardware].contains(entry.status), tests.last?.passed != true {
+                throw Self.refused("It calls \(changed[index].title) \(entry.status.rawValue), but its latest recorded test did not pass or there is none.")
             }
             changed[index].status = entry.status
             changed[index].note = entry.note
