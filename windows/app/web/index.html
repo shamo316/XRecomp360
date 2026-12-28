@@ -3,10 +3,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>XRecomp360</title>
+<link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 <nav>
-  <h1>XRecomp360</h1>
+  <h1><img src="icon.png" alt="" width="36" height="36"> XRecomp360</h1>
   <button data-page="make">Make .pkg</button>
   <button data-page="queue">Queue <span id="count"></span></button>
   <button data-page="logs">Logs</button>
@@ -15,6 +16,7 @@
 </nav>
 <main>
   <div id="offline" class="box bad" hidden></div>
+  <div id="update" role="status"></div>
   <section id="make">
     <h2>Make .pkg</h2>
     <p>Choose your Xbox 360 games, then press Start. XRecomp360 recompiles each one and makes a .pkg for your PS5.</p>
@@ -44,6 +46,11 @@
     <h3>Folder for finished .pkg files</h3>
     <div class="row"><code id="output"></code><button id="show">Open</button><button id="change">Change…</button></div>
     <p id="free" class="quiet"></p>
+    <div id="updates" hidden>
+      <h3>Updates</h3>
+      <label><input type="checkbox" id="automatic"> Look for updates when the app opens</label>
+      <div class="row"><button id="check">Check for Updates</button></div>
+    </div>
     <details><summary>What the setup gets, and from where</summary><table id="parts"></table></details>
   </section>
 </main>

@@ -7,6 +7,7 @@ import disc, library, packager
 from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
 
 if NATIVE:
+    import desktop, update
     import setup_native as tools
 else:
     import setup as tools
@@ -91,6 +92,7 @@ class App:
         self.requests, self.answers, self.open_request = [], {}, None
         self.windows = {"seen": None, "free": None, "disk": None}
         self.config = read_json(f"{STATE}/settings.json", {})
+        self.updates = update.Updates(self, lambda file: desktop.say(f"install {file}")) if NATIVE else None
         # Work that ran when the app was closed waits for Continue.
         self.queue = [{**entry, "state": "stopped" if entry["state"] in ("running", "waiting") else entry["state"]} for entry in read_json(f"{STATE}/queue.json", [])]
         have = {p.id for p in library.projects()}
@@ -168,6 +170,8 @@ class App:
                 else:
                     entry.update(state="running", error=None, notes=[], result=None)
             self.save()
+            if NATIVE:
+                desktop.busy(True)
             try:
                 if is_setup:
                     tools.Setup(self.job, self.event, self.free).install()
@@ -186,6 +190,8 @@ class App:
             with self.change:
                 self.now, self.job = None, None
             self.save()
+            if NATIVE and not any(e["state"] == "waiting" for e in self.queue):
+                desktop.busy(False)
 
     # What the page asks for
 
@@ -201,7 +207,11 @@ class App:
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1", "file": p.package_name, "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
-                    "output": to_windows(self.output), "free": self.free(), "windows": self.windows["seen"] is not None}
+                    "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
+
+    def idle(self):
+        """Nothing is being made or waits, and no window is open."""
+        return not (self.now or self.wants_setup or self.open_request or any(e["state"] == "waiting" for e in self.queue))
 
     def add(self, paths):
         if not tools.is_ready():
@@ -248,6 +258,8 @@ class App:
 
     def ask_windows(self, kind, **more):
         """Lets launcher.ps1 do something on Windows, and waits for the answer. The person can take their time with a window."""
+        if NATIVE:
+            return self.ask_directly(kind, **more)
         if self.windows["seen"] is None:
             raise AppError("The window for files is not there", "The black window of XRecomp360 is closed or did not start.", "Paste the path of the file into the field instead, or start XRecomp360 again.")
         request = {"id": str(uuid.uuid4()), "kind": kind, **more}
@@ -266,7 +278,32 @@ class App:
             finally:
                 self.open_request = None
 
+    def ask_directly(self, kind, title="", path=""):
+        if kind == "open":
+            return desktop.show_folder(path) or []
+        with self.change:
+            if self.open_request:
+                raise AppError("Another window is open already", "It may be behind this one.", "Close it first.")
+            if self.updates.state == "installing":
+                raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
+            self.open_request = kind
+        try:
+            return desktop.choose(kind, title)
+        except OSError as error:
+            raise AppError("The window for files could not be shown", str(error), "Paste the path of the file into the field instead.")
+        finally:
+            self.open_request = None
+
     def act(self, name, body):
+        if name == "update" and NATIVE:
+            if "automatic" in body:
+                self.set("updates", bool(body["automatic"]))
+            else:
+                {"check": self.updates.check, "install": self.updates.start, "close": self.updates.close}[body["do"]]()
+            self.changed()
+            return {}
+        if NATIVE and self.updates.state == "installing" and name in ("start", "again", "setup"):
+            raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
         if name == "choose":
             chosen = self.ask_windows("files" if body.get("kind") != "folder" else "folder", title="Choose the games")
             return self.add(chosen) if chosen else {}
@@ -399,7 +436,7 @@ class App:
                  f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("about.txt", clean("\n".join(about)))
-            for name, path in (("setup.log", f"{STATE}/logs/setup.log"), ("server.log", f"{STATE}/logs/server.log"), ("launcher.log", self.config.get("launcher_log") or "")):
+            for name, path in (("setup.log", f"{STATE}/logs/setup.log"), ("server.log", f"{STATE}/logs/server.log"), ("launcher.log", "" if NATIVE else self.config.get("launcher_log") or "")):
                 if os.path.isfile(path):
                     with open(path, encoding="utf-8-sig", errors="replace") as f:
                         z.writestr(name, clean(f.read()))
@@ -527,7 +564,8 @@ def main():
     port, address = int(sys.argv[1]), sys.argv[2]
     os.makedirs(f"{STATE}/logs", exist_ok=True)
     if NATIVE:
-        sys.stdout = sys.stderr = open(f"{STATE}/logs/server.log", "w", encoding="utf-8", buffering=1)
+        log = f"{STATE}/logs/server.log"
+        sys.stdout = sys.stderr = open(log, "a" if os.path.isfile(log) and os.path.getsize(log) < 500_000 else "w", encoding="utf-8", buffering=1)
     end_earlier(f"{STATE}/server.pid")
     if NATIVE:
         hold_children()
@@ -535,6 +573,7 @@ def main():
     Handler.app, Handler.key = app, os.environ["XR_KEY"]
     Handler.hosts = {"localhost", "127.0.0.1", *(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split() if address == "0.0.0.0" else [])}
     server = Server((address, port), Handler)
+    port = server.server_address[1]
 
     def stop(*_):
         def finish():
@@ -550,12 +589,25 @@ def main():
     for number in (signal.SIGTERM, signal.SIGINT, *([] if NATIVE else [signal.SIGHUP])):
         signal.signal(number, stop)
 
+    if NATIVE and "XR_WINDOW" in os.environ:
+        if not app.config.get("output"):
+            app.hello({"output": desktop.default_output()})
+        desktop.listen(stop)
+        desktop.say(f"ready {port}")
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} XRecomp360 {version()} is ready", flush=True)
+        return server.serve_forever()
+
     def watch():
         """Ends the work when the window on Windows is gone or never came, so that nothing keeps running unseen. XR_ALONE is for tests."""
-        started = time.monotonic()
+        # It counts its own looks and not the time: when the PC wakes up, hours can have passed in which nobody could answer.
+        last, looks = None, 0
         while True:
             time.sleep(10)
-            if not os.environ.get("XR_ALONE") and not app.open_request and time.monotonic() - (app.windows["seen"] or started) > 180:
+            seen = app.windows["seen"]
+            looks = 0 if app.open_request or seen != last else looks + 1
+            last = seen
+            if looks >= 18 and not os.environ.get("XR_ALONE"):
+                print("The window of the launcher does not ask anymore, so the app ends.", flush=True)
                 return stop()
     threading.Thread(target=watch, daemon=True).start()
     print(f"XRecomp360 {version()} is ready on {address}:{port}", flush=True)

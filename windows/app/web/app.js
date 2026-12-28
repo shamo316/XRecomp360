@@ -24,7 +24,7 @@ async function call(path, body) {
 function tell(error) {
   const box = $("message"), [first, second] = box.querySelectorAll("p");
   box.querySelector("h3").textContent = error.title || "The app does not answer";
-  first.textContent = error.explanation ?? "Check that the black window of XRecomp360 is still open.";
+  first.textContent = error.explanation ?? "Close XRecomp360 and start it again.";
   second.textContent = error.suggestion || "";
   box.querySelector("details").hidden = !error.details;
   box.querySelector("pre").textContent = error.details || "";
@@ -113,6 +113,23 @@ function queued(game) {
       running || game.state === "waiting" ? null : removeButton(game)));
 }
 
+/** Says at the top that there is a new version, and shows how far its installation is. */
+function updateBox(update) {
+  const button = (text, what, main) => el("button", { textContent: text, className: main ? "main" : "", "data-id": "update-" + what, onclick: event => act("update", { do: what }, event.target) });
+  const row = (...children) => [el("div", { className: "box row" }, ...children)];
+  switch (update?.state) {
+    case "checking": return row(el("span", { textContent: "Looking for updates…" }));
+    case "available": return row(el("strong", { textContent: `XRecomp360 ${update.version} is available` }), button("Update and Restart", "install", true), button("Later", "close"),
+      update.notes && el("details", {}, el("summary", { textContent: "What’s New" }), el("div", { className: "news", textContent: update.notes })));
+    case "downloading": return row(el("span", { textContent: `Downloading XRecomp360 ${update.version}, ${size(update.done)} of ${size(update.size)}` }), el("progress", { max: update.size, value: update.done }), button("Cancel", "close"));
+    case "waiting": return row(el("span", { textContent: "The update is ready. XRecomp360 restarts when its current work is done and no game is waiting." }), button("Cancel", "close"));
+    case "installing": return row(el("span", { textContent: "The update is being installed. XRecomp360 opens again in a moment." }));
+    case "current": return row(el("span", { className: "good", textContent: "XRecomp360 is up to date." }), button("Close", "close"));
+    case "failed": return row(el("span", { className: "bad", textContent: update.message }), button("Close", "close"));
+    default: return [];
+  }
+}
+
 function show() {
   const fresh = state.queue.filter(game => game.state === "new"), rest = state.queue.filter(game => game.state !== "new"), setup = state.setup, installing = state.now && state.now.id === null;
   const order = { running: 0, waiting: 1 };
@@ -123,13 +140,16 @@ function show() {
   $("mark").textContent = installing ? "…" : setup.ready ? "✓" : "•";
   $("needs").hidden = setup.ready; $("chooser").hidden = !setup.ready;
   $("choose").disabled = $("choose-folder").disabled = !state.windows;
+  $("updates").hidden = !state.updates;
+  if (state.updates) $("automatic").checked = state.updates.automatic;
+  draw("update", state.updates && { ...state.updates, automatic: null }, () => updateBox(state.updates));
   draw("new", fresh, () => fresh.map(newGame));
   $("start-row").hidden = !fresh.length;
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";
   $("start-text").textContent = active ? "They are made after the ones in the queue." : setup.native ? "" : "The first game takes the longest, because ReXGlue is compiled once.";
   draw("rows", [rest, state.now && !installing ? [state.now, state.lines] : null], () => rest.length ? rest.map(queued) : [el("p", { className: "quiet", textContent: "No game was started yet." })]);
   draw("setup-box", [setup, installing ? [state.now, state.lines] : null, active], () => {
-    if (installing) return [el("p", { textContent: "You can use your PC meanwhile. Keep the black window open." }), ...progress(setup.steps, state.now), el("button", { textContent: "Cancel", "data-id": "setup-cancel", onclick: event => act("cancel", { id: null }, event.target) })];
+    if (installing) return [el("p", { textContent: state.setup.native ? "You can use your PC meanwhile." : "You can use your PC meanwhile. Keep the black window open." }), ...progress(setup.steps, state.now), el("button", { textContent: "Cancel", "data-id": "setup-cancel", onclick: event => act("cancel", { id: null }, event.target) })];
     if (setup.ready) return [el("p", { className: "good", textContent: "Everything is ready." })];
     return [el("p", { textContent: setup.native ? `XRecomp360 now unpacks the tools that make a PS5 program and downloads the two that make the .pkg, about 115 MB. This takes a few minutes and needs ${size(setup.space)} of free space. It installs Packwright for you only, and Windows shows it in the list of apps.`
       : `XRecomp360 now gets the tools that make a PS5 program, and compiles them on your PC. It downloads about 2 GB, takes an hour or more, and needs ${size(setup.space)} of free space. If it stops, it goes on where it was.` }), problem(setup.error),
@@ -167,7 +187,7 @@ async function follow() {
     } catch (error) {
       if (state) state.revision = 0;
       $("offline").hidden = false;
-      $("offline").textContent = error.title ? `${error.title}. ${error.suggestion}` : "XRecomp360 does not answer. Check that its black window is open, or start XRecomp360 again.";
+      $("offline").textContent = error.title ? `${error.title}. ${error.suggestion}` : "XRecomp360 does not answer. Close it and start it again.";
       if (!error.title) console.error(error);
       await new Promise(done => setTimeout(done, 2000));
     }
@@ -183,6 +203,8 @@ $("start").onclick = async event => { document.activeElement.blur(); if (await a
 $("show").onclick = event => act("show", {}, event.target);
 $("change").onclick = event => act("output", {}, event.target);
 $("reload").onclick = loadLogs;
+$("check").onclick = event => act("update", { do: "check" }, event.target);
+$("automatic").onchange = event => act("update", { automatic: event.target.checked });
 $("which").onchange = loadLog;
 $("report").onclick = async event => { const result = await act("report", {}, event.target); if (result) tell({ title: "The report is ready", explanation: result.path, suggestion: "Send this file. Open it first if you want to see what is in it." }); };
 open("make");

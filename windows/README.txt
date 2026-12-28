@@ -9,7 +9,7 @@ WHAT YOU NEED
 - An internet connection for the setup (about 2 GB)
 
 START
-1. Unpack the whole zip file into a folder, for example on the desktop.
+1. Unpack the whole zip file into a folder that OneDrive does not upload, for example Downloads.
 2. Open XRecomp360.cmd. If Windows says that it protected your PC, choose "More info" and "Run anyway". The app is not signed.
 3. The first time it installs WSL, the Linux of Windows from Microsoft. Answer Y, then choose Yes when Windows asks for permission. Restart Windows (Restart, not Shut down) when the black window says so. Then open XRecomp360.cmd again.
 4. In the window, open Setup and choose Set Up. This takes an hour or more, once. If it stops, choose Continue Setup.

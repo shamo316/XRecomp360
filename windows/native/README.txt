@@ -10,7 +10,7 @@ WHAT YOU NEED
 It needs no WSL, no virtualization and no restart.
 
 START
-1. Unpack the whole zip file into a folder, for example on the desktop.
+1. Unpack the whole zip file into a folder that OneDrive does not upload, for example Downloads.
 2. Open XRecomp360.cmd. If Windows says that it protected your PC, choose "More info" and "Run anyway". The app is not signed.
 3. In the window, open Setup and choose Set Up. This takes a few minutes, once.
 4. Open Make .pkg, choose a game and press Start.
