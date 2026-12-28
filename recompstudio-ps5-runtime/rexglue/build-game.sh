@@ -18,10 +18,8 @@ mkdir "$T"; trap finish EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; mkdir "
 cp -R ../selftest ../graphics "$T/"; rm -rf "$T/graphics/out"
 cp -R app src tests tools build.sh rexglue-$VERSION*.patch "$T/rexglue/"
 for folder in "$PROJECT"/generated/*/; do [ ! -f "$folder/sources.cmake" ] || cp -Rp "${folder%/}" "$T/project/generated/"; done; [ ! -d "$PROJECT/src" ] || cp -Rp "$PROJECT/src" "$T/project/"
-# All games share the build folder, so that ReXGlue is compiled once. Dates only tell what changed within one project.
-echo "$PROJECT" > "$T/project/path"
-"$VM/vm.sh" x64 sh -c "rm -rf /root/ps5-game; cp -Rp /shared/$N /root/ps5-game; mkdir -p /root/ps5game /root/ps5gamelinux
-for f in /root/ps5game /root/ps5gamelinux; do cmp -s /root/ps5-game/project/path \$f/project-path || { find /root/ps5-game/project -type f -exec touch {} +; cp /root/ps5-game/project/path \$f/project-path; }; done"
+# All games share the build folder, so that ReXGlue is compiled once.
+"$VM/vm.sh" x64 sh -c "mkdir -p /root/ps5game /root/ps5gamelinux; sh /shared/$N/rexglue/tools/update_copy.sh /shared/$N /root/ps5-game"
 P=/root/ps5-game; HOOKS=""
 for file in "$PROJECT"/src/*.cpp; do [ -f "$file" ] || continue; case "$(basename "$file")" in *[!A-Za-z0-9_.-]*) echo "Rename $file: only letters, digits, _, . and - can be used"; exit 1;; esac; [ "$(basename "$file")" = main.cpp ] || HOOKS="$HOOKS${HOOKS:+;}$P/project/src/$(basename "$file")"; done
 SET="REXGLUE_VERSION=$VERSION MAIN=game_main.cpp HOOKS=$HOOKS APP_ID=$APP_ID"
