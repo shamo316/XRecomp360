@@ -1,0 +1,127 @@
+--- a/src/base/bit_stream.cpp
++++ b/src/base/bit_stream.cpp
+@@ -90,6 +90,16 @@
+   size_t bits_left = num_bits;
+   size_t out_offset_bytes = 0;
+ 
++  if (rel_offset_bits && num_bits < 8 - rel_offset_bits) {
++    // They end within the first byte.
++    const size_t shift = 8 - rel_offset_bits - num_bits;
++    const u8 mask = static_cast<u8>(((1u << num_bits) - 1) << shift);
++    const u8 bits = static_cast<u8>(Peek(num_bits) << shift);
++    dest_buffer[0] = static_cast<u8>((dest_buffer[0] & ~mask) | bits);
++    Advance(num_bits);
++    return rel_offset_bits;
++  }
++
+   if (rel_offset_bits) {
+     u64 bits = Peek(8 - rel_offset_bits);
+     u8 clear_mask = ~((static_cast<u8>(1) << rel_offset_bits) - 1);
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstring>
+ 
+@@ -700,6 +701,37 @@
+   if (bits_to_copy == 0) {
+     REXAPU_ERROR("XMAContext {}: There are no bits to copy!", GetID());
+     SwapInputBuffer(data);
++    return;
++  }
++
++  // Data that is no frame can have any length here. A frame is longer than its header and ends in the
++  // packet after its own at the latest, so what does not is skipped up to the next packet.
++  if (packet_info.current_frame_size <= kBitsPerFrameHeader ||
++      relative_offset - kBitsPerPacketHeader + packet_info.current_frame_size >
++          (kBitsPerPacket - kBitsPerPacketHeader) * 2) {
++    static std::atomic<u32> count{0};
++    if (count++ < 20) {
++      REXAPU_WARN(
++          "XMAContext {}: Skipped data that is no frame, {} bits at read offset {}, packet {} of {} "
++          "of buffer {} (valid {} {}, at {:08X} {:08X}), header {:02X}{:02X}{:02X}{:02X}, frame {} "
++          "of {}, loop {} from {} to {}, after {}",
++          GetID(), packet_info.current_frame_size,
++          static_cast<u32>(data->input_buffer_read_offset), packet_index,
++          current_input_packet_count, static_cast<u32>(data->current_buffer),
++          static_cast<u32>(data->input_buffer_0_valid),
++          static_cast<u32>(data->input_buffer_1_valid),
++          static_cast<u32>(data->input_buffer_0_ptr), static_cast<u32>(data->input_buffer_1_ptr),
++          packet[0], packet[1], packet[2], packet[3], packet_info.current_frame,
++          packet_info.frame_count, static_cast<u32>(data->loop_count),
++          static_cast<u32>(data->loop_start), static_cast<u32>(data->loop_end),
++          carry_valid_ ? "a frame" : "nothing");
++    }
++    const u32 next_input_offset = GetNextPacketReadOffset(current_input_buffer, next_packet_index,
++                                                          current_input_packet_count);
++    if (next_input_offset == kBitsPerPacketHeader) {
++      SwapInputBuffer(data);
++    }
++    data->input_buffer_read_offset = next_input_offset;
+     return;
+   }
+ 
+--- a/tests/unit/base/stream_test.cpp
++++ b/tests/unit/base/stream_test.cpp
+@@ -329,3 +329,30 @@
+   stream.Read(32);
+   CHECK(stream.GetBitsRemaining() == 16);
+ }
++
++REX_TEST_CASE("BitStream copies any number of bits from any place in a byte",
++              "[base][stream][bitstream]") {
++  std::array<u8, 16> buffer{};
++  for (size_t i = 0; i < buffer.size(); ++i) {
++    buffer[i] = static_cast<u8>(i * 73 + 41);
++  }
++  const auto bit = [](const std::array<u8, 16>& bytes, size_t i) {
++    return bytes[i / 8] >> (7 - i % 8) & 1;
++  };
++  for (size_t start = 0; start < 8; ++start) {
++    for (size_t count = 1; count < 40; ++count) {
++      INFO(count << " bits from " << start);
++      std::array<u8, 16> copy{};
++      BitStream stream(buffer.data(), buffer.size() * 8);
++      stream.SetOffset(start);
++      CHECK(stream.Copy(copy.data(), count) == start);
++      CHECK(stream.GetOffsetBits() == start + count);
++      bool same = true;
++      for (size_t i = 0; i < copy.size() * 8; ++i) {
++        const bool copied = i >= start && i < start + count;
++        same &= bit(copy, i) == (copied ? bit(buffer, i) : 0);
++      }
++      CHECK(same);
++    }
++  }
++}
+--- a/tests/unit/kernel/xma_decoder_test.cpp
++++ b/tests/unit/kernel/xma_decoder_test.cpp
+@@ -905,4 +905,24 @@
+   CHECK(stream.Data().input_buffer_0_valid == 0);
+   CHECK(stream.Data().input_buffer_1_valid == 0);
+   CHECK(stream.Data().output_buffer_write_offset == 12);
++}
++
++REX_TEST_CASE("An XMA stream goes on after data that is no frame", "[kernel][xma]") {
++  // Shorter than the rest of the byte it starts in, no longer than its header, and longer than two
++  // packets.
++  for (const auto& [start, size] : {std::pair{35u, 3u}, std::pair{32u, 15u}, {16000u, 32766u}}) {
++    INFO(size << " bits at " << start);
++    rex::test::KernelFixture fixture;
++    StreamFixture stream(StateOf(fixture.GetRuntime()).GetAddressSpace());
++    WriteBits(stream.Input(0), 6, start - XMAContext::kBitsPerPacketHeader, 15);
++    WriteBits(stream.Input(0), start, size, XMAContext::kBitsPerFrameHeader);
++    WriteSilentFrames(stream.Input(1), 3);
++    stream.Change([](XMA_CONTEXT_DATA& data) { data.input_buffer_1_valid = 1; });
++
++    stream.Kick();
++    CHECK(stream.Data().error_status == 0);
++    CHECK(stream.Data().input_buffer_0_valid == 0);
++    CHECK(stream.Data().input_buffer_1_valid == 0);
++    CHECK(stream.Data().output_buffer_write_offset == 8);
++  }
+ }
