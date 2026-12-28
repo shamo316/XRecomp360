@@ -1,0 +1,55 @@
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -59,12 +59,8 @@ thread_local std::unique_ptr<rex::platform::Thread> t_exiting_thread;
+ // The console stops counting suspensions at 127 and leaves the count there.
+ constexpr u8 kMaxSuspendCount = 0x7F;
+ 
+-/** Frees a KAPC from the kernel pool, or from the system heap for an APC that EnqueueAPC made. */
+-void FreeAPC(GuestAddressSpace* memory, u32 address) {
+-  if (!memory->GetPool().Free(address)) {
+-    memory->SystemHeapFree(address);
+-  }
+-}
++constexpr u32 kAPCTag = 0x70617845;  // Exap
++constexpr u32 kSystemPool = 2;
+ 
+ }  // namespace
+ 
+@@ -745,7 +741,9 @@ void KernelThread::LeaveCriticalRegion() {
+ }
+ 
+ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2) {
+-  u32 apc_ptr = GetAddressSpace()->SystemHeapAlloc(XAPC::kSize);
++  // From the pool, not from the system heap: that would change the protection of a page twice for each
++  // APC, with the lock of the whole memory held, and some titles queue tens of thousands a second.
++  u32 apc_ptr = GetAddressSpace()->GetPool().Allocate(XAPC::kSize, kAPCTag, kSystemPool);
+   if (!apc_ptr) {
+     REXSYS_WARN("EnqueueAPC: allocation failed (thid={}, normal={:08X})", thread_id_,
+                 normal_routine);
+@@ -763,7 +761,7 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1,
+   PPCContext* queue_ctx = caller->GetContext();
+ 
+   if (!kernel::xboxkrnl::KeInsertQueueApc(*GetAddressSpace(), apc, arg1, arg2, 0, queue_ctx)) {
+-    GetAddressSpace()->SystemHeapFree(apc_ptr);
++    GetAddressSpace()->GetPool().Free(apc_ptr);
+     REXSYS_ERROR(
+         "EnqueueAPC: queue rejected (thid={}, normal={:08X}, ctx={:08X}, arg1={:08X}, "
+         "arg2={:08X})",
+@@ -837,7 +835,7 @@ void KernelThread::DeliverAPCs() {
+                      static_cast<u32>(apc->kernel_routine));
+       }
+     } else {
+-      FreeAPC(mem, apc_ptr);
++      mem->GetPool().Free(apc_ptr);
+     }
+ 
+     u32 normal_routine = args->normal_routine;
+@@ -899,7 +897,7 @@ void KernelThread::RundownAPCs() {
+       }
+ 
+       if (needs_freeing) {
+-        FreeAPC(mem, apc_ptr);
++        mem->GetPool().Free(apc_ptr);
+       }
+ 
+       old_irql = kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);

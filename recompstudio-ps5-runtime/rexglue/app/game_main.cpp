@@ -6,6 +6,7 @@
 
 #include "console_drivers.h"
 #include "console_screen.h"
+#include "graphics_lines.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shader_copies.h"
 #include "shell.h"
@@ -78,6 +79,9 @@ void SayPauses() {
 void SayPictures() {
   auto& counts = rex::gpu::vulkan::picture_counts;
   SayPauses();
+  static GraphicsLines graphics_lines;  // only the thread that writes these lines uses it
+  Say("%s", graphics_lines.Place().c_str());
+  Say("%s", graphics_lines.Textures().c_str());
   unsigned n[6], all = 0;
   for (size_t i = 0; i < counts.times.size(); ++i) all += n[i] = counts.times[i].exchange(0);
   Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
@@ -112,6 +116,7 @@ void SayPictures() {
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
                                     "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
+                                    "--gpu.vulkan.graphics_threads_first=true",  // a game's thread that never waits took half of their core
                                     "--gpu.vulkan.recording_thread=true",  // the driver's part of a draw on another core
                                     "--gpu.vulkan.quick_pipelines=true",  // the driver needs half the time without its optimizations, and a picture waits for it
                                     "--gpu.vulkan.pipeline_halves=true",  // vertex and pixel shader at the same time, and each only once
