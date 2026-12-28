@@ -382,7 +382,8 @@ void RunAll(int argc, char** argv) {
     });
     {
       const auto guard = rex::GetLogger().AddSink(watcher);
-      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true"});
+      code = RunReXGlue(folder, "debug", {"--gpu.xenos.readback_resolve=auto", "--gpu.vulkan.quick_pipelines=true", "--gpu.vulkan.pipeline_halves=true",
+                                             "--gpu.vulkan.find_shaders_early=true", "--gpu.vulkan.driver_results_folder=" DATA_FOLDER "/driver-results"});
     }
     ended = true;
     picture_check.join();
@@ -394,6 +395,8 @@ void RunAll(int argc, char** argv) {
     Check(watcher.drawings, "it showed 600 pictures drawn with Xbox 360 shaders, %.1f a second", watcher.seconds > 0 ? 600 / watcher.seconds : 0.0);
     const auto& counts = rex::gpu::vulkan::picture_counts;
     Check(counts.shaders_made > 0 && counts.shaders_improved > 0, "it made %u shaders quickly, and optimized ones took the place of %u", counts.shaders_made.load(), counts.shaders_improved.load());
+    std::error_code results_error;
+    Check(std::filesystem::file_size(DATA_FOLDER "/driver-results/4D5307E7.driver", results_error) > 40 && !results_error, "it kept what the driver made of the shaders for the next start");
     Check(counts.halves_made > 0, "it made %u halves of shaders, and knew %u already", counts.halves_made.load(), counts.halves_known.load());
     Check(watcher.corner == 0xff202040, "ReXGlue noticed that the program reads a drawing, and gave it back (%08x)", watcher.corner.load());
     CheckSoundAndPad();

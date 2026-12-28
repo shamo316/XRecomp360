@@ -33,6 +33,7 @@ class ShaderCopies {
       for (const auto& folder : {used_, kept_}) {
         for (const auto& path : Files(folder)) std::filesystem::remove(path, error);
       }
+      std::filesystem::remove(kept_ / (title_ + "driver"), error);  // what the driver made of the list, written by ReXGlue
       std::filesystem::remove(mark, error);
       report_("Shaders: the last starts with the list from before did not get far, so it begins new");
       return;

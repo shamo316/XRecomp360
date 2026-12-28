@@ -49,8 +49,10 @@ int main() {
     Make().Begin();
     Check(Read(used) == "one and two", "a new installation gets the list");
   }
+  Write(root / "kept/4D5307E6.driver", "made of it");
   Make().Begin();
   Check(!fs::exists(used) && !fs::exists(kept), "a list that ends every start is dropped");
+  Check(!fs::exists(root / "kept/4D5307E6.driver"), "and what the driver made of it");
   Write(kept, "new");
   for (int i = 0; i < 5; ++i) {
     ShaderCopies copies = Make();
