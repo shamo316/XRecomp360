@@ -349,6 +349,7 @@ Two games have icons made for them by hand, see below. For every other game the 
 - Some games keep all their pictures upside down. There the letters are looked for upside down, and the new icons are drawn that way too. An upside-down A looks like a V, so this takes A and Y, or all four.
 - In a larger picture that holds many things (up to 2048 pixels wide), it looks for the four buttons as a set: round, of one size, each standing alone, and each with the right letter. In the usual green, red, blue and yellow the letters may be harder to see, because the colours have to agree with them. Only the buttons change, everything around them stays.
 - Some games put letters and buttons into such a picture when they need them, so that it never holds all four. There two are enough, in their usual colours and with clear letters, when no other sign of that size has such a colour. If the picture is not compressed, its size and format are kept in `ps5-buttons.txt`, and a single button is enough from then on.
+- A font can hold each button several times, once for each of its sizes and styles. In their usual colours up to four of each are taken, and when three of the letters are certain, the fourth only has to fit best. A compressed picture may have any width and height for this, because the graphics processor never draws into one (`rexglue-0.16.1.z-zzzzzzzzzz-button-fonts.patch`). Call of Duty: Modern Warfare 2 has such a font. Up to version 0.5.8 it was skipped.
 - Not found: a single button in a picture of a new kind, buttons that touch something else, buttons drawn as shapes or written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
 Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. On a console, version 0.4.4 left the Xbox buttons in Assassin's Creed II, because they are upside down. The repair for that, and the other games below, were not seen on a console yet.
@@ -363,10 +364,14 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Halo 3 | Among the letters of its font, in a picture that grows while the game runs. Cross and circle in the menus. The white sign for Start stayed |
 | Gears of War | One larger picture with the four buttons, with black letters. Cross, circle and triangle in the menus and in the pause menu. The hints during play are changed too: the triangle for looking at something was seen on the screen, the ovals were not |
 | Rainbow Six: Vegas | One larger picture with the four buttons. Cross and circle in the menus and in the pause menu of the first mission |
+| Call of Duty: Modern Warfare 2 | In its font of 512x1356 points, each button twice in two sizes, 16 in all. Cross in the main menu, in the campaign menu and in its question. The hints during play were not reached |
+| Skyrim, Mass Effect | Nothing changed, the Xbox buttons stayed. The cause is not known yet |
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
 
 In 2,586 pictures (small pictures of Blacklist and drawn letters and digits), each of the 62 buttons was recognised as the right letter. In 1,000 larger pictures made for the test from other signs, letters and digits, 600 of them in the four button colours, no set was found by mistake, neither upright nor upside down. Of 300 with real sets, 283 were found.
+
+The rule for fonts was compared with the one before it on 1,235 pictures saved from games, and the only difference was the font of Call of Duty. In pictures made for the test with eight signs, each colour twice, 384 of 392 real sets were found. Of 1,206 with wrong signs, 55 were taken by mistake, nearly all of them with three right letters and one wrong sign. 48 of the 55 come from letters that the older rule accepts as well.
 
 **The switch.** "Show PS5 buttons in place of A, B, X and Y" on the Make .pkg page is on for every game. Turned off, it writes `gpu.xenos.ps5_button_icons=false` to `settings.txt`, and the next `.pkg` shows the Xbox buttons. It also turns off the icons made by hand for Batman and Blacklist. For those two the search is never used. A program that was built before this was added has to be built again.
 
