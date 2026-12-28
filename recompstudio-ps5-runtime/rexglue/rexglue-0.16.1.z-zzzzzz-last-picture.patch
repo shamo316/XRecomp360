@@ -1,0 +1,129 @@
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -11,7 +11,10 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstring>
++#include <mutex>
+ #include <string>
++#include <vector>
+ 
+ #include <rex/kernel/types/memory.h>
+ #include <rex/memory/mapped_ptr.h>
+@@ -327,24 +330,94 @@
+ u32 VdIsHSIOTrainingSucceeded_entry() {
+   return 1;
+ }
++
++/** The picture that a title leaves on the display while it starts itself or another title again. */
++struct X_PERSISTED_DISPLAY {
++  be_u32 address; /**< A block from MmAllocatePhysicalMemoryEx, 0 for no picture. */
++  be_u16 width;
++  be_u16 height;
++  be_u32 format;
++};
++static_assert(sizeof(X_PERSISTED_DISPLAY) == 12);
+ 
+ /**
+- * Allocates a block that the guest passes to MmFreePhysicalMemory(1, *unk1_ptr).
+- *
+- * @param unk0 Unused.
+- * @param unk1_ptr Receives the block address.
+- * @return Always 1.
++ * The picture is kept outside the memory of the title, which is new for each start. The next title
++ * gets a block with the same contents when it asks for the picture.
+  */
+-u32 VdPersistDisplay_entry([[maybe_unused]] u32 unk0, MappedU32 unk1_ptr) {
+-  if (unk1_ptr) {
+-    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(true, 16 * 1024);
+-    u32 unk1_value;
+-    heap->Alloc(64, 32, kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit,
+-                kernel::kMemoryProtectNoAccess, false, &unk1_value);
+-    *unk1_ptr = unk1_value;
++struct PersistedDisplay {
++  std::mutex mutex;
++  X_PERSISTED_DISPLAY info{}; /**< The address is 0 while the picture has no block. */
++  std::vector<u8> contents;   /**< Empty when there is no picture. */
++};
++
++PersistedDisplay& GetPersistedDisplay() {
++  static PersistedDisplay display;
++  return display;
++}
++
++/** Forgets the block of the title that ran before, but keeps the picture it left. */
++void DetachPersistedDisplay() {
++  PersistedDisplay& display = GetPersistedDisplay();
++  std::lock_guard lock(display.mutex);
++  display.info.address = 0;
++}
++
++/** Puts the picture of the title that ran before into the memory of the running title. */
++bool AttachPersistedDisplay(PersistedDisplay& display) {
++  auto* memory = kernel::GetCurrentState().GetAddressSpace();
++  const u32 size = static_cast<u32>(display.contents.size());
++  const u32 address = memory->AllocPhysical(
++      size, kernel::kPageSize4KiB,
++      kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite | kernel::kMemoryProtectWriteCombine,
++      0, 0xFFFFFFFFu, kernel::kPageSize4KiB);
++  if (!address) {
++    REXKRNL_WARN("No memory for the {} KB picture of the title that ran before", size / 1024);
++    return false;
+   }
++  std::memcpy(memory->TranslateVirtual<u8*>(address), display.contents.data(), size);
++  display.info.address = address;
++  REXKRNL_INFO("The title gets the {}x{} picture of the title that ran before, at {:08X}",
++               static_cast<u32>(display.info.width), static_cast<u32>(display.info.height),
++               address);
++  return true;
++}
+ 
+-  return 1;
++/**
++ * Takes or replaces the picture that stays on the display from one title to the next.
++ *
++ * @param next_ptr The picture for the next title, whose address is 0 for none. May be null.
++ * @param previous_ptr Receives the picture until now, whose block the caller then owns and frees.
++ * The picture is given only once, so that the block is not freed twice. May be null.
++ * @return 1 when there was a picture, otherwise 0.
++ */
++u32 VdPersistDisplay_entry(GuestPtrT<X_PERSISTED_DISPLAY> next_ptr,
++                           GuestPtrT<X_PERSISTED_DISPLAY> previous_ptr) {
++  const X_PERSISTED_DISPLAY next = next_ptr ? *next_ptr : X_PERSISTED_DISPLAY{};
++  PersistedDisplay& display = GetPersistedDisplay();
++  std::lock_guard lock(display.mutex);
++  bool had_picture = !display.contents.empty();
++  if (previous_ptr) {
++    if (had_picture && !display.info.address) {
++      had_picture = AttachPersistedDisplay(display);
++    }
++    *previous_ptr = had_picture ? display.info : X_PERSISTED_DISPLAY{};
++  }
++  if (next_ptr || previous_ptr) {
++    display.info = next;
++    display.contents = {};
++  }
++  if (const u32 address = next.address) {
++    auto* memory = kernel::GetCurrentState().GetAddressSpace();
++    auto* heap = memory->LookupHeap(address);
++    u32 size = 0;
++    if (heap && heap->QuerySize(address, &size) && size) {
++      const u8* contents = memory->TranslateVirtual<u8*>(address);
++      display.contents.assign(contents, contents + size);
++      REXKRNL_INFO("The title leaves a {}x{} picture of {} KB for the next title",
++                   static_cast<u32>(next.width), static_cast<u32>(next.height), size / 1024);
++    }
++  }
++  return had_picture ? 1 : 0;
+ }
+ 
+ u32 VdRetrainEDRAMWorker_entry([[maybe_unused]] u32 unk0) {
+@@ -438,6 +511,7 @@
+ 
+ void RegisterVideoExports(ModuleObject& module, TitleRuntime& runtime) {
+   auto memory = StateOf(runtime).GetAddressSpace();
++  DetachPersistedDisplay();
+ 
+   // Titles only write the global D3D device pointer.
+   u32 p_vd_global_device = memory->SystemHeapAlloc(4, 32, kernel::kSystemHeapPhysical);
