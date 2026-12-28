@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes releases/XRecomp360-V<version>.dmg and releases/appcast.xml from the committed code. It publishes nothing. usage: tools/release.sh [commit]
+# Makes releases/XRecomp360-v<version>-MacOS.dmg and releases/appcast.xml from the committed code. It publishes nothing. usage: tools/release.sh [commit]
 # appcast.xml is the signed list that the app reads to find updates. Each GitHub release needs both files, and the tag V<version>.
 # What is new comes from releases/V<version>-notes.md, which has to be there before. The signing key is in the Keychain of the release Mac,
 # made with Sparkle's generate_keys --account XRecomp360. macOS asks once whether generate_appcast may use it.
@@ -46,7 +46,7 @@ codesign --verify --deep --strict "$APP"
 
 if [ -n "$PS5_TOOLS" ]; then tools/check-version.sh "$APP" "$PS5_TOOLS"; else echo "NOT CHECKED with a made-up game. PS5_TOOLS=<folder with the PS5 tools> does that"; fi
 
-mkdir -p "$ROOT/releases"; DMG=$ROOT/releases/XRecomp360-V$VERSION.dmg; [ ! -e "$DMG" ] || { echo "$DMG is there already"; exit 1; }
+mkdir -p "$ROOT/releases"; NAME=XRecomp360-v$VERSION-MacOS; DMG=$ROOT/releases/$NAME.dmg; [ ! -e "$DMG" ] || { echo "$DMG is there already"; exit 1; }
 mkdir "$WORK/stage"; ditto --norsrc --noextattr --noqtn "$APP" "$WORK/stage/XRecomp360.app"; ln -s /Applications "$WORK/stage/Applications"
 hdiutil create -quiet -srcfolder "$WORK/stage" -volname XRecomp360 -fs HFS+ -format UDZO "$WORK/app.dmg"
 
@@ -61,7 +61,7 @@ echo "In the disk image: $(ls -A "$WORK/disk" | tr '\n' ' ')"
 hdiutil detach -quiet "$WORK/disk"
 
 echo "Signing the update. macOS may ask whether generate_appcast may use the key"
-mkdir "$WORK/feed"; cp "$WORK/app.dmg" "$WORK/feed/XRecomp360-V$VERSION.dmg"; cp "$NOTES" "$WORK/feed/XRecomp360-V$VERSION.md"
+mkdir "$WORK/feed"; cp "$WORK/app.dmg" "$WORK/feed/$NAME.dmg"; cp "$NOTES" "$WORK/feed/$NAME.md"
 "$SPARKLE/generate_appcast" --account XRecomp360 --embed-release-notes --maximum-deltas 0 --download-url-prefix "${FEED%/latest/download/appcast.xml}/download/V$VERSION/" "$WORK/feed"
 grep -q "sparkle:edSignature=" "$WORK/feed/appcast.xml" && grep -q "sparkle-signatures:" "$WORK/feed/appcast.xml" || { echo "The update is not signed"; exit 1; }
 if grep -aiF -f "$WORK/words" "$WORK/feed/appcast.xml"; then echo "The list of updates holds private words, so there is no release"; exit 1; fi
