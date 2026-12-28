@@ -226,6 +226,14 @@ On a Mac with Apple silicon some people in Splinter Cell: Blacklist are drawn st
 
 **What limits the speed.** Every 10 seconds `game.log` says how long the graphics thread computed, how long it had no work, how long it waited for the graphics processor, and how many draws a picture has. When it computes nearly all the time, ReXGlue's graphics thread is the limit. When it waits for the graphics processor, that one is, and when it has no work for long, the game's own threads are.
 
+**Less work for each draw.** In Red Dead Redemption on a PS5 (version 0.5.7) most scenes had 30 pictures a second, and those with more than about 4,000 draws had fewer: a draw cost the graphics thread about 6.5 microseconds. Three pieces of that work were done again without need, in every game:
+
+- The search for button icons read the same small pictures again whenever a game loaded them again, about 15 per picture and 1.6 ms. Now it first makes a checksum of the bytes in memory and stops when it read the same bytes before (`rexglue/rexglue-0.16.1.z-zzzzzzz-known-pictures.patch`). New bytes at the same place are read as before.
+- Each draw looked at the clock twice, for a number in `game.log` that only new shaders need. The logs of six games show the two steps with this look at 1 microsecond each on a PS5, much more of a draw than on a Mac, so the clock is probably slow there. That is not proved. Now only new shaders look (`rexglue/rexglue-0.16.1.z-zzzzzzz-less-per-draw.patch`), and `game.log` says at the start what a look costs: "A look at the clock takes … ns".
+- The settings of a texture's filter were worked out again for each draw. The last ones of each place are kept now, in the same patch. In Red Dead Redemption that spares 84 of 100.
+
+On a Mac, the title scene of Red Dead Redemption with about 3,960 draws needs about 7 % less time of the graphics thread. The button icons are found as before in Gears of War, Bayonetta and Forza Horizon. Not run on a PS5 yet.
+
 **What the threads do.** The program looks at every thread about 100 times a second, at uneven intervals, and writes what it saw every 10 seconds (`rexglue-0.16.1.z-zzzzz-log.patch` and `rexglue/app/what_runs.h`). A thread only marks when it starts and ends a wait, so the game does not wait for the log. The shares are samples, so small ones are rough. The lines are:
 
 - "Graphics steps": what the graphics thread was busy with or waited for, such as textures, pipelines, memory, or the lock of the memory.
