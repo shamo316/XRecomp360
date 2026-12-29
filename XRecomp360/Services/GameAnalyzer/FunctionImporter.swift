@@ -112,7 +112,11 @@ public enum FunctionImporter {
         var empty: Set<UInt32> = []
         /// Functions that the code calls and that were not written. The program cannot be linked with one of them.
         var absent: Set<UInt32> = []
+        /// Functions with an instruction that ReXGlue could not translate, and the names of these instructions.
         var untranslated = 0
+        var unknownInstructions: Set<String> = []
+        /// Functions with a branch to a place where ReXGlue found no code. The game stops at one of them, or goes on in the wrong place.
+        var lost: [UInt32] = []
         /// Where all functions start, in order.
         var starts: [UInt32] = []
     }
@@ -129,11 +133,14 @@ public enum FunctionImporter {
         result.absent = Set(addresses.filter { !$0.key.hasPrefix("__imp__") && !names.contains($0.key) }.values)
         for body in written {
             if !body.untranslated.isEmpty { result.untranslated += 1 }
+            result.unknownInstructions.formUnion(body.untranslated)
             guard let address = addresses[body.name] else { continue }
+            if body.losesItsWay { result.lost.append(address) }
             if body.instructions == 0 { result.empty.insert(address) }
             if !body.missingLabels.isEmpty { result.broken.append((address, body.missingLabels)) }
         }
         result.broken.sort { $0.address < $1.address }
+        result.lost.sort()
         return result
     }
 
@@ -181,6 +188,8 @@ public enum FunctionImporter {
         var unresolved: [String] = []
         var untranslated: [String] = []
         var digest = ""
+        /// It has a branch to a place where ReXGlue found no code.
+        var losesItsWay = false
         /// Places it jumps to that are not in its body.
         var missingLabels: [UInt32] = []
     }
@@ -189,6 +198,7 @@ public enum FunctionImporter {
     static func scan(_ data: Data, file: String, prefix: String = "") throws -> [ScannedFunction] {
         let define = Array("DEFINE_REX_FUNC(".utf8), instruction = Array("\t// ".utf8), notTranslated = Array("\t// UNIMPLEMENTED: ".utf8), call = Array("(ctx, base)".utf8)
         let fatal = Array("REXCPU_FATAL(\"Unresolved call ".utf8), unknown = Array("REX_UNIMPLEMENTED(".utf8)
+        let lostBranch = Array("REXCPU_FATAL(\"Unresolved branch ".utf8), outside = Array(" outside function */".utf8)
         let jump = Array("goto loc_".utf8), label = Array("loc_".utf8)
         var result: [ScannedFunction] = []
         try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
@@ -239,6 +249,9 @@ public enum FunctionImporter {
                     if nameStart < callEnd { current!.calls.insert(name(text(nameStart, callEnd), without: prefix)) }
                 } else if find(position, end, fatal) != nil {
                     if let match = text(position, end).firstMatch(of: /to (0x[0-9A-F]+)/) { current!.unresolved.append(String(match.1)) }
+                    current!.losesItsWay = true
+                } else if find(position, end, lostBranch) != nil || find(position, end, outside) != nil {
+                    current!.losesItsWay = true
                 } else if find(position, end, unknown) != nil {
                     if let match = text(position, end).firstMatch(of: /"([^"]+)"/) { current!.untranslated.append(String(match.1)) }
                 }

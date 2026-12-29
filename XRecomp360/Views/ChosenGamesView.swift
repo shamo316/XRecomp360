@@ -57,7 +57,7 @@ struct ChosenGamesView: View {
             }
         }
         addOns(item)
-        Toggle("Show PS5 buttons in place of A, B, X and Y", isOn: Binding(get: { item.switches.showsPS5Buttons }, set: { change(item, \.showsPS5Buttons, $0) }))
+        Toggle("Show PS5 buttons in place of Xbox buttons", isOn: Binding(get: { item.switches.showsPS5Buttons }, set: { change(item, \.showsPS5Buttons, $0) }))
             .accessibilityIdentifier("queue.buttons")
         Toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", isOn: Binding(get: { item.switches.holdsAt30 }, set: { change(item, \.holdsAt30, $0) }))
             .accessibilityIdentifier("queue.hold30")

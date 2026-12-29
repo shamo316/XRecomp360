@@ -14,6 +14,7 @@
 
 #include <rex/kernel/fault_counts.h>
 #include <rex/kernel/sleep_counts.h>
+#include <rex/kernel/title_sound.h>
 
 #include <algorithm>
 
@@ -291,7 +292,10 @@ void RunGame(const char* argument) {
   if (!std::erase_if(settings, [&](const std::string& word) { return word.starts_with(results); })) settings.push_back(results + kept_shaders.string());
   ChooseButtonIcons(settings);
   LetScreenSetPace();
-  KeepCacheInFile(FindTitleId(folder));
+  const uint32_t title = FindTitleId(folder);
+  KeepCacheInFile(title);
+  // Need for Speed: Carbon hangs at the start of each race without this, see github.com/rexglue/rexglue-sdk/issues/771.
+  rex::kernel::empty_sound_buffer_ends = title == 0x454107EC;
   int code = -1;
   {
     const SaveKeeper keeper(folder);

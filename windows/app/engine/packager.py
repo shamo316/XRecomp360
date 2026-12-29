@@ -418,7 +418,7 @@ class Packager:
                 if not is_new and not drop_pointers():
                     raise self.failed("“Generate code” failed", [f"{hexa(e['address'])}: {e['text']}" for e in errors[:3]])
                 continue
-            is_right, untranslated = True, 0
+            is_right, untranslated, unknown, lost = True, 0, set(), []
             self.event("activity", {"text": "Checking the code"})
             for m in self.modules:
                 known, folder = p.hints(m["name"]), os.path.join(p.rex, "generated", m["name"])
@@ -435,6 +435,8 @@ class Packager:
                     remove(folder)  # made with the wrong hints, so nobody should build it
                     raise AppError("The code calls places that hold no code", f"There is nothing to translate at {listed(map(hexa, wrong))}{where(m)}.", "The game file may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
                 untranslated += check.untranslated
+                unknown |= check.unknown
+                lost += check.lost
                 if not check.broken:
                     if not use["pointers"]:
                         continue
@@ -457,7 +459,9 @@ class Packager:
                 for repair in repairs:
                     self.note("fixed", repair)
                 if untranslated:
-                    self.note("warning", f"ReXGlue could not translate every instruction in {count(untranslated, 'function')}. The game stops if it reaches one of them.")
+                    self.note("warning", f"ReXGlue could not translate every instruction in {count(untranslated, 'function')} ({listed(sorted(unknown))}). The game stops if it reaches one of them.")
+                if lost:
+                    self.note("warning", f"In {count(len(lost), 'function')}, a jump leads to a place where ReXGlue found no code: {listed(map(hexa, lost))}. The game can stop there.")
                 return
         raise AppError("The code could not be repaired", "ReXGlue still reports new problems after many rounds.", "Check that the game file is complete.")
 

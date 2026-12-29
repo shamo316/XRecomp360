@@ -1,0 +1,1679 @@
+--- a/include/rex/kernel/object/file_object.h
++++ b/include/rex/kernel/object/file_object.h
+@@ -16,6 +16,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <optional>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -200,6 +201,10 @@
+   REX_KERNEL_API X_STATUS ReadScatter(TitleRuntime& runtime, u32 segments_address, u32 length,
+                                       u64 byte_offset, u32* out_bytes_read, u32 apc_context);
+ 
++  /** Writes the page sized segments of a guest segment array, the counterpart of ReadScatter. */
++  REX_KERNEL_API X_STATUS WriteGather(TitleRuntime& runtime, u32 segments_address, u32 length,
++                                      u64 byte_offset, u32* out_bytes_written, u32 apc_context);
++
+   /**
+    * Reads into guest memory and notifies the IO completion ports of the file.
+    *
+@@ -298,6 +303,8 @@
+   X_STATUS ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
+                         u64 byte_offset, u32* out_bytes_read, u32 apc_context,
+                         bool notify_completion);
++  X_STATUS WriteInternal(TitleRuntime& runtime, std::span<const u8> data, u64 byte_offset,
++                         u32* out_bytes_written, u32 apc_context);
+ 
+   u64 position_ = 0; /**< Current byte offset used by reads and writes that pass no offset. */
+ };
+--- a/include/rex/kernel/object/kernel_object.h
++++ b/include/rex/kernel/object/kernel_object.h
+@@ -60,6 +60,7 @@
+   std::string name;              /**< Empty for an unnamed object. */
+   std::vector<X_HANDLE> handles; /**< One entry per open, in the order opened. */
+   bool header_hold = false;      /**< Held by ResolveObject until ForgetAddress, like a handle. */
++  std::atomic<bool> header_marked{false}; /**< The guest header holds the mark of this object. */
+   u32 pointer_refs = 0;          /**< Pointer references, which keep the object without a handle. */
+   u32 guest_ptr = 0;             /**< Address of the object body, 0 without a guest block. */
+   bool owns_guest_block = false; /**< True when the destructor frees the block at guest_ptr. */
+--- a/include/rex/kernel/title_sound.h
++++ b/include/rex/kernel/title_sound.h
+@@ -0,0 +1,26 @@
++/**
++ * @file        rex/kernel/title_sound.h
++ * @brief       Sound rules that single titles need
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/kernel/export.h>
++
++namespace rex::kernel {
++
++/**
++ * Takes the output buffer from a decoder that wrote nothing and has nothing left, as before 0.15.
++ * Need for Speed: Carbon waits for that before each race. For other titles it means a full buffer.
++ */
++inline REX_KERNEL_API std::atomic<bool> empty_sound_buffer_ends = false;
++
++}  // namespace rex::kernel
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -26,9 +26,12 @@
+ #include <rex/kernel/object/file_object.h>
+ #include <rex/platform/sync.h>
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cstring>
+ #include <span>
++#include <vector>
+ #include "kernel/categories.h"
+ #include "kernel/title_state.h"
+ 
+@@ -69,11 +72,19 @@
+ 
+ }  // namespace
+ 
++/**
++ * Reports whether an offset stands for the current position: no offset, or the value
++ * FILE_USE_FILE_POINTER_POSITION. 0 is the start of the file.
++ */
++static bool IsCurrentPosition(u64 byte_offset) {
++  return byte_offset == ~u64{0} || byte_offset == ~u64{1};
++}
++
+ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
+                                   u64 byte_offset, u32* out_bytes_read, u32 apc_context,
+                                   bool notify_completion) {
+   auto* memory = StateOf(runtime).GetAddressSpace();
+-  if (byte_offset == static_cast<u64>(-1)) {
++  if (IsCurrentPosition(byte_offset)) {
+     byte_offset = position_;
+   }
+ 
+@@ -123,10 +134,7 @@
+               buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
+             }
+ 
+-            if (byte_offset) {
+-              position_ = byte_offset;
+-            }
+-            position_ += bytes_read;
++            position_ = byte_offset + bytes_read;
+           }
+         }
+       }
+@@ -247,9 +255,7 @@
+     u32 bytes_read = 0;
+     result = ReadInternal(
+         runtime, read_buffer, read_length,
+-        byte_offset ? ((byte_offset != ~u64{0} && byte_offset != ~u64{1}) ? byte_offset + read_total
+-                                                                          : byte_offset)
+-                    : -1,
++        IsCurrentPosition(byte_offset) ? byte_offset : byte_offset + read_total,
+         &bytes_read, apc_context, false);
+ 
+     if (result != X_STATUS_SUCCESS) {
+@@ -276,26 +282,46 @@
+   return result;
+ }
+ 
++X_STATUS FileObject::WriteGather(TitleRuntime& runtime, u32 segments_address, u32 length,
++                                 u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
++  const auto* segments = reinterpret_cast<const be_u32*>(
++      StateOf(runtime).GetAddressSpace()->TranslateVirtual(segments_address));
++  std::vector<u8> data(length);
++  for (u32 at = 0; at < length; at += kPageSize4KiB) {
++    std::memcpy(data.data() + at,
++                StateOf(runtime).GetAddressSpace()->TranslateVirtual(segments[at / kPageSize4KiB]),
++                std::min<u32>(length - at, kPageSize4KiB));
++  }
++  std::lock_guard<std::mutex> lock(file_lock);
++  return WriteInternal(runtime, data, byte_offset, out_bytes_written, apc_context);
++}
++
+ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
+                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
+   std::lock_guard<std::mutex> lock(file_lock);
+-  if (byte_offset == static_cast<u64>(-1)) {
+-    byte_offset = position_;
+-  }
+-
+-  size_t bytes_written = 0;
+-  X_STATUS result = X_STATUS_SUCCESS;
+   // The system cannot read a page that is watched for reads, so each page is read here first.
+   for (u64 at = buffer_address, end = at + buffer_length; at < end; at = (at | 0xFFF) + 1) {
+     static_cast<void>(*static_cast<const volatile u8*>(
+         StateOf(runtime).GetAddressSpace()->TranslateVirtual(static_cast<u32>(at))));
+   }
+-  const ThreadActivity::Scope activity(Doing::kFile);
+-  const auto write_from = std::chrono::steady_clock::now();
+-  auto written = file->Write(
++  return WriteInternal(
++      runtime,
+       std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
+                           buffer_length),
+-      byte_offset);
++      byte_offset, out_bytes_written, apc_context);
++}
++
++X_STATUS FileObject::WriteInternal(TitleRuntime& runtime, std::span<const u8> data,
++                                   u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
++  if (IsCurrentPosition(byte_offset)) {
++    byte_offset = position_;
++  }
++
++  size_t bytes_written = 0;
++  X_STATUS result = X_STATUS_SUCCESS;
++  const ThreadActivity::Scope activity(Doing::kFile);
++  const auto write_from = std::chrono::steady_clock::now();
++  auto written = file->Write(data, byte_offset);
+   if (written) {
+     bytes_written = *written;
+     filesystem::file_counts.Add(filesystem::file_counts.stored_bytes, bytes_written, write_from);
+@@ -304,7 +330,7 @@
+     result = ToXStatus(written.error());
+   }
+   if (XSUCCEEDED(result)) {
+-    position_ += bytes_written;
++    position_ = byte_offset + bytes_written;
+   }
+ 
+   IONotification notify;
+--- a/src/kernel/object_table.cpp
++++ b/src/kernel/object_table.cpp
+@@ -54,6 +54,27 @@
+   }
+ }
+ 
++/**
++ * Written over the empty wait list of a guest header when an object is used. A title that writes
++ * the header again without a kernel call, as with a static initializer on the stack, removes the
++ * mark, and the header then needs a new object with its new state.
++ */
++constexpr u32 kHeaderMark = 0x52584F42;
++
++void MarkHeader(KernelObject& object, X_DISPATCH_HEADER& header, u32 address) {
++  header.wait_list_flink = kHeaderMark;
++  header.wait_list_blink = kHeaderMark ^ address;
++  object.header_marked.store(true, std::memory_order_release);
++}
++
++/** Reports whether an object that is not in a block of its own still belongs to the header. */
++bool BelongsToHeader(const KernelObject& object, const X_DISPATCH_HEADER& header, u32 address) {
++  return TypeMatchesHeader(object.GetType(), header.type) &&
++         (!object.header_marked.load(std::memory_order_acquire) ||
++          (header.wait_list_flink == kHeaderMark &&
++           header.wait_list_blink == (kHeaderMark ^ address)));
++}
++
+ std::unique_ptr<KernelObject> MakeGuestObject(u32 address, i32 as_type, X_DISPATCH_HEADER* header,
+                                               void* native_ptr) {
+   switch (as_type) {
+@@ -481,14 +502,20 @@
+       const bool current = object->owns_guest_block
+                                ? object->reinit_requests.load(std::memory_order_acquire) ==
+                                      object->reinit_done.load(std::memory_order_acquire)
+-                               : TypeMatchesHeader(object->GetType(), header->type);
++                               : BelongsToHeader(*object, *header, address);
+       if (current) {
++        if (object->header_hold && as_type == -1 &&
++            !object->header_marked.load(std::memory_order_acquire)) {
++          MarkHeader(*object, *header, address);
++        }
+         object->pins.Pin();
+         return ObjectPin(object, 0);
+       }
+     }
+   }
+   std::lock_guard lock(identity_mutex_);
++  // A call that initializes the header leaves the list as the console does, the next one marks it
++  const bool is_use = as_type == -1;
+   if (as_type == -1) {
+     as_type = header->type;
+   }
+@@ -498,7 +525,7 @@
+     std::shared_lock table_lock(mutex_);
+     if (auto block = block_objects_.find(address); block != block_objects_.end()) {
+       if (block->second->owns_guest_block ||
+-          TypeMatchesHeader(block->second->GetType(), header->type)) {
++          BelongsToHeader(*block->second, *header, address)) {
+         block->second->pins.Pin();
+         hit = block->second;
+       } else {
+@@ -524,6 +551,9 @@
+   std::unique_ptr<KernelObject> object = MakeGuestObject(address, as_type, header, native_ptr);
+   if (!object) {
+     return {};
++  }
++  if (is_use) {
++    MarkHeader(*object, *header, address);
+   }
+   std::unique_lock table_lock(mutex_);
+   KernelObject* raw = Register(std::move(object), AddOptions{{}, ObjectBlock{address}});
+--- a/src/kernel/xam/xam_forwards.cpp
++++ b/src/kernel/xam/xam_forwards.cpp
+@@ -188,6 +188,45 @@
+ REX_XAM_FORWARD(__imp__XamShowNuiTroubleshooterUI)
+ REX_XAM_FORWARD(__imp__XamShowPartyUI)
+ REX_XAM_FORWARD(__imp__XamShowSigninUI)
++REX_XAM_FORWARD(__imp__XamShowAchievementsUI)
++REX_XAM_FORWARD(__imp__XamShowAvatarAwardGamesUI)
++REX_XAM_FORWARD(__imp__XamShowAvatarAwardsUI)
++REX_XAM_FORWARD(__imp__XamShowChangeGamerTileUI)
++REX_XAM_FORWARD(__imp__XamShowComplaintUI)
++REX_XAM_FORWARD(__imp__XamShowCreateProfileUI)
++REX_XAM_FORWARD(__imp__XamShowCustomMessageComposeUI)
++REX_XAM_FORWARD(__imp__XamShowEditProfileUI)
++REX_XAM_FORWARD(__imp__XamShowFriendRequestUI)
++REX_XAM_FORWARD(__imp__XamShowFriendsUI)
++REX_XAM_FORWARD(__imp__XamShowGameInviteUI)
++REX_XAM_FORWARD(__imp__XamShowGameVoiceChannelUI)
++REX_XAM_FORWARD(__imp__XamShowGamerCardUI)
++REX_XAM_FORWARD(__imp__XamShowGamerCardUIForXUID)
++REX_XAM_FORWARD(__imp__XamShowGamesUI)
++REX_XAM_FORWARD(__imp__XamShowGoldUpgradeUI)
++REX_XAM_FORWARD(__imp__XamShowGuideUI)
++REX_XAM_FORWARD(__imp__XamShowJoinSessionInProgressUI)
++REX_XAM_FORWARD(__imp__XamShowLiveSignupUI)
++REX_XAM_FORWARD(__imp__XamShowLiveUpsellUI)
++REX_XAM_FORWARD(__imp__XamShowMarketplaceUI)
++REX_XAM_FORWARD(__imp__XamShowMarketplaceUIEx)
++REX_XAM_FORWARD(__imp__XamShowMessageComposeUI)
++REX_XAM_FORWARD(__imp__XamShowMessagesUI)
++REX_XAM_FORWARD(__imp__XamShowMultiplayerUpgradeUI)
++REX_XAM_FORWARD(__imp__XamShowPartyInviteUI)
++REX_XAM_FORWARD(__imp__XamShowPersonalizationUI)
++REX_XAM_FORWARD(__imp__XamShowPlayerReviewUI)
++REX_XAM_FORWARD(__imp__XamShowPlayersUI)
++REX_XAM_FORWARD(__imp__XamShowQuickChatUI)
++REX_XAM_FORWARD(__imp__XamShowRecentMessageUI)
++REX_XAM_FORWARD(__imp__XamShowReputationUI)
++REX_XAM_FORWARD(__imp__XamShowMarketplaceDownloadItemsUI)
++REX_XAM_FORWARD(__imp__XamShowSigninUIEx)
++REX_XAM_FORWARD(__imp__XamShowSigninUIp)
++REX_XAM_FORWARD(__imp__XamReadTile)
++REX_XAM_FORWARD(__imp__XNetLogonGetMachineID)
++REX_XAM_FORWARD(__imp__NetDll_XNetCreateKey)
++REX_XAM_FORWARD(__imp__XamUserGetOnlineLanguageFromXUID)
+ REX_XAM_FORWARD(__imp__XamSwapCancel)
+ REX_XAM_FORWARD(__imp__XamSwapDisc)
+ REX_XAM_FORWARD(__imp__XamTaskCloseHandle)
+--- a/src/kernel/xam/xam_stub.cpp
++++ b/src/kernel/xam/xam_stub.cpp
+@@ -235,7 +235,6 @@
+ REX_EXPORT_STUB(__imp__XNetLogonGetFlowToken);
+ REX_EXPORT_STUB(__imp__XNetLogonGetLastUPnPStatus);
+ REX_EXPORT_STUB(__imp__XNetLogonGetLoggedOnUsers);
+-REX_EXPORT_STUB(__imp__XNetLogonGetMachineID);
+ REX_EXPORT_STUB(__imp__XNetLogonGetNatType);
+ REX_EXPORT_STUB(__imp__XNetLogonGetServiceInfo);
+ REX_EXPORT_STUB(__imp__XNetLogonGetServiceNetworkID);
+@@ -675,7 +674,6 @@
+ REX_EXPORT_STUB(__imp__XamReadImage);
+ REX_EXPORT_STUB(__imp__XamReadString);
+ REX_EXPORT_STUB(__imp__XamReadStrings);
+-REX_EXPORT_STUB(__imp__XamReadTile);
+ REX_EXPORT_STUB(__imp__XamReadTileEx);
+ REX_EXPORT_STUB(__imp__XamReadTileToTextureEx);
+ REX_EXPORT_STUB(__imp__XamRegisterSMCNotification);
+@@ -1146,9 +1144,9 @@
+ REX_EXPORT_STUB(__imp__NetDll_UpnpSearchCreate);
+ REX_EXPORT_STUB(__imp__NetDll_UpnpSearchGetDevices);
+ REX_EXPORT_STUB(__imp__NetDll_UpnpStartup);
+-REX_EXPORT_STUB(__imp__NetDll_WSAEventSelect);
+-REX_EXPORT_STUB(__imp__NetDll_WSARecv);
+-REX_EXPORT_STUB(__imp__NetDll_WSASend);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_WSAEventSelect, 0xFFFFFFFF);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_WSARecv, 0xFFFFFFFF);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_WSASend, 0xFFFFFFFF);
+ REX_EXPORT_STUB(__imp__NetDll_WSAStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpCloseHandle);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpConnect);
+@@ -1175,24 +1173,23 @@
+ REX_EXPORT_STUB(__imp__NetDll_XHttpStartup);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpWriteData);
+ REX_EXPORT_STUB(__imp__NetDll_XNetConnect);
+-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
+-REX_EXPORT_STUB(__imp__NetDll_XNetGetConnectStatus);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetGetConnectStatus, 3);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
+ REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetRegisterKey, 0);
+ REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
+ REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetUnregisterInAddr, 0);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetUnregisterKey, 0);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
+@@ -1241,7 +1238,7 @@
+ REX_EXPORT_STUB(__imp__NetDll_XnpToolSetCallbacks);
+ REX_EXPORT_STUB(__imp__NetDll_XnpUnregisterKeyForCallerType);
+ REX_EXPORT_STUB(__imp__NetDll_XnpUpdateConfigParams);
+-REX_EXPORT_STUB(__imp__NetDll_getpeername);
++REX_EXPORT_STUB_RETURN(__imp__NetDll_getpeername, 0xFFFFFFFF);
+ REX_EXPORT_STUB(__imp__XNotifyBroadcast);
+ REX_EXPORT_STUB(__imp__XNotifyQueueUI);
+ REX_EXPORT_STUB(__imp__XNotifyQueueUIEx);
+@@ -1350,24 +1347,16 @@
+ REX_EXPORT_STUB(__imp__XamNavigateBack);
+ REX_EXPORT_STUB(__imp__XamOverrideHudOpenType);
+ REX_EXPORT_STUB(__imp__XamShowAchievementDetailsUI);
+-REX_EXPORT_STUB(__imp__XamShowAchievementsUI);
+ REX_EXPORT_STUB(__imp__XamShowAchievementsUIEx);
+ REX_EXPORT_STUB(__imp__XamShowAndWaitForMessageBoxEx);
+-REX_EXPORT_STUB(__imp__XamShowAvatarAwardGamesUI);
+-REX_EXPORT_STUB(__imp__XamShowAvatarAwardsUI);
+ REX_EXPORT_STUB(__imp__XamShowAvatarMiniCreatorUI);
+ REX_EXPORT_STUB(__imp__XamShowBadDiscErrorUI);
+ REX_EXPORT_STUB(__imp__XamShowBeaconsUI);
+ REX_EXPORT_STUB(__imp__XamShowBrandedKeyboardUI);
+-REX_EXPORT_STUB(__imp__XamShowChangeGamerTileUI);
+-REX_EXPORT_STUB(__imp__XamShowComplaintUI);
+-REX_EXPORT_STUB(__imp__XamShowCreateProfileUI);
+ REX_EXPORT_STUB(__imp__XamShowCreateProfileUIEx);
+ REX_EXPORT_STUB(__imp__XamShowCsvTransitionUI);
+-REX_EXPORT_STUB(__imp__XamShowCustomMessageComposeUI);
+ REX_EXPORT_STUB(__imp__XamShowCustomPlayerListUI);
+ REX_EXPORT_STUB(__imp__XamShowDirectAcquireUI);
+-REX_EXPORT_STUB(__imp__XamShowEditProfileUI);
+ REX_EXPORT_STUB(__imp__XamShowFirstRunWelcomeUI);
+ REX_EXPORT_STUB(__imp__XamShowFitnessBodyProfileUI);
+ REX_EXPORT_STUB(__imp__XamShowFitnessClearUI);
+@@ -1375,38 +1364,20 @@
+ REX_EXPORT_STUB(__imp__XamShowFitnessWarnAboutTimeUI);
+ REX_EXPORT_STUB(__imp__XamShowFofUI);
+ REX_EXPORT_STUB(__imp__XamShowForcedNameChangeUI);
+-REX_EXPORT_STUB(__imp__XamShowFriendRequestUI);
+-REX_EXPORT_STUB(__imp__XamShowFriendsUI);
+ REX_EXPORT_STUB(__imp__XamShowFriendsUIp);
+-REX_EXPORT_STUB(__imp__XamShowGameInviteUI);
+-REX_EXPORT_STUB(__imp__XamShowGameVoiceChannelUI);
+-REX_EXPORT_STUB(__imp__XamShowGamerCardUI);
+-REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUID);
+ REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUIDp);
+-REX_EXPORT_STUB(__imp__XamShowGamesUI);
+ REX_EXPORT_STUB(__imp__XamShowGenericOnlineAppUI);
+-REX_EXPORT_STUB(__imp__XamShowGoldUpgradeUI);
+ REX_EXPORT_STUB(__imp__XamShowGraduateUserUI);
+-REX_EXPORT_STUB(__imp__XamShowGuideUI);
+ REX_EXPORT_STUB(__imp__XamShowJoinPartyUI);
+ REX_EXPORT_STUB(__imp__XamShowJoinSessionByIdInProgressUI);
+-REX_EXPORT_STUB(__imp__XamShowJoinSessionInProgressUI);
+ REX_EXPORT_STUB(__imp__XamShowKeyboardUIMessenger);
+-REX_EXPORT_STUB(__imp__XamShowLiveSignupUI);
+-REX_EXPORT_STUB(__imp__XamShowLiveUpsellUI);
+ REX_EXPORT_STUB(__imp__XamShowLiveUpsellUIEx);
+-REX_EXPORT_STUB(__imp__XamShowMarketplaceDownloadItemsUI);
+ REX_EXPORT_STUB(__imp__XamShowMarketplaceGetOrderReceipts);
+ REX_EXPORT_STUB(__imp__XamShowMarketplacePurchaseOrderUI);
+ REX_EXPORT_STUB(__imp__XamShowMarketplacePurchaseOrderUIEx);
+-REX_EXPORT_STUB(__imp__XamShowMarketplaceUI);
+-REX_EXPORT_STUB(__imp__XamShowMarketplaceUIEx);
+ REX_EXPORT_STUB(__imp__XamShowMessageBox);
+-REX_EXPORT_STUB(__imp__XamShowMessageComposeUI);
+-REX_EXPORT_STUB(__imp__XamShowMessagesUI);
+ REX_EXPORT_STUB(__imp__XamShowMessagesUIEx);
+ REX_EXPORT_STUB(__imp__XamShowMessengerUI);
+-REX_EXPORT_STUB(__imp__XamShowMultiplayerUpgradeUI);
+ REX_EXPORT_STUB(__imp__XamShowNetworkStorageSyncUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiAchievementsUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiCommunitySessionsUI);
+@@ -1432,23 +1403,14 @@
+ REX_EXPORT_STUB(__imp__XamShowOptionalMediaUpdateRequiredUIEx);
+ REX_EXPORT_STUB(__imp__XamShowOptionsUI);
+ REX_EXPORT_STUB(__imp__XamShowPamUI);
+-REX_EXPORT_STUB(__imp__XamShowPartyInviteUI);
+ REX_EXPORT_STUB(__imp__XamShowPartyJoinInProgressUI);
+ REX_EXPORT_STUB(__imp__XamShowPasscodeVerifyUI);
+ REX_EXPORT_STUB(__imp__XamShowPasscodeVerifyUIEx);
+ REX_EXPORT_STUB(__imp__XamShowPaymentOptionsUI);
+-REX_EXPORT_STUB(__imp__XamShowPersonalizationUI);
+-REX_EXPORT_STUB(__imp__XamShowPlayerReviewUI);
+-REX_EXPORT_STUB(__imp__XamShowPlayersUI);
+ REX_EXPORT_STUB(__imp__XamShowPrivateChatInviteUI);
+-REX_EXPORT_STUB(__imp__XamShowQuickChatUI);
+ REX_EXPORT_STUB(__imp__XamShowQuickChatUIp);
+ REX_EXPORT_STUB(__imp__XamShowQuickLaunchUI);
+-REX_EXPORT_STUB(__imp__XamShowRecentMessageUI);
+ REX_EXPORT_STUB(__imp__XamShowRecentMessageUIEx);
+-REX_EXPORT_STUB(__imp__XamShowReputationUI);
+-REX_EXPORT_STUB(__imp__XamShowSigninUIEx);
+-REX_EXPORT_STUB(__imp__XamShowSigninUIp);
+ REX_EXPORT_STUB(__imp__XamShowSignupCreditCardUI);
+ REX_EXPORT_STUB(__imp__XamShowSocialPostUI);
+ REX_EXPORT_STUB(__imp__XamShowStorePickerUI);
+@@ -1470,12 +1432,11 @@
+ REX_EXPORT_STUB(__imp__XamUserFlushLogonQueue);
+ REX_EXPORT_STUB(__imp__XamUserGetAge);
+ REX_EXPORT_STUB_RETURN(__imp__XamUserGetAgeGroup, rex::kernel::X_ERROR_FUNCTION_FAILED);
+-REX_EXPORT_STUB(__imp__XamUserGetCachedUserFlags);
++REX_EXPORT_STUB_RETURN(__imp__XamUserGetCachedUserFlags, 0);
+ REX_EXPORT_STUB(__imp__XamUserGetDeviceId);
+ REX_EXPORT_STUB(__imp__XamUserGetIndexFromXUID);
+-REX_EXPORT_STUB(__imp__XamUserGetMembershipTierFromXUID);
+-REX_EXPORT_STUB(__imp__XamUserGetOnlineCountryFromXUID);
+-REX_EXPORT_STUB(__imp__XamUserGetOnlineLanguageFromXUID);
++REX_EXPORT_STUB_RETURN(__imp__XamUserGetMembershipTierFromXUID, 0);
++REX_EXPORT_STUB_RETURN(__imp__XamUserGetOnlineCountryFromXUID, 103);
+ REX_EXPORT_STUB(__imp__XamUserGetOnlineXUIDFromOfflineXUID);
+ REX_EXPORT_STUB(__imp__XamUserGetReportingInfo);
+ REX_EXPORT_STUB(__imp__XamUserGetRequestedUserIndexMask);
+@@ -1487,7 +1448,7 @@
+ REX_EXPORT_STUB(__imp__XamUserGetUsersMissingAvatars);
+ REX_EXPORT_STUB(__imp__XamUserGetXUIDForTFA);
+ REX_EXPORT_STUB(__imp__XamUserInvalidateProfileSetting);
+-REX_EXPORT_STUB(__imp__XamUserIsGuest);
++REX_EXPORT_STUB_RETURN(__imp__XamUserIsGuest, 0);
+ REX_EXPORT_STUB(__imp__XamUserIsLogonPreviewModeEnabled);
+ REX_EXPORT_STUB(__imp__XamUserIsParentalControlled);
+ REX_EXPORT_STUB(__imp__XamUserIsPartial);
+--- a/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_crypt.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bit>
+ #include <cstring>
+ #include <vector>
+ 
+@@ -287,6 +288,7 @@
+ namespace {
+ 
+ using Number = std::vector<u64>;
++using U128 = unsigned __int128;
+ 
+ constexpr u32 kBignumMaxDigits = 0x40;
+ 
+@@ -342,7 +344,6 @@
+  */
+ Number MontgomeryMultiply(const Number& first, const Number& second, const Number& modulus,
+                           u64 inverse) {
+-  using U128 = unsigned __int128;
+   const size_t size = modulus.size();
+   const u64 negated_inverse = 0 - inverse;
+   Number accumulator(size + 2, 0);
+@@ -411,6 +412,27 @@
+   return remainder;
+ }
+ 
++/**
++ * Returns first * second modulo the nonzero modulus.
++ *
++ * @param first The first factor.
++ * @param second The second factor.
++ * @param modulus The nonzero modulus.
++ */
++Number MultiplyModulo(const Number& first, const Number& second, const Number& modulus) {
++  Number product(first.size() + second.size(), 0);
++  for (size_t i = 0; i < second.size(); ++i) {
++    u64 carry = 0;
++    for (size_t j = 0; j < first.size(); ++j) {
++      const U128 sum = U128{product[i + j]} + U128{first[j]} * second[i] + carry;
++      product[i + j] = static_cast<u64>(sum);
++      carry = static_cast<u64>(sum >> 64);
++    }
++    product[i + first.size()] = carry;
++  }
++  return ReduceNumber(product, modulus);
++}
++
+ /** Modular arithmetic for an odd modulus in Montgomery form. */
+ class Montgomery {
+  public:
+@@ -453,6 +475,35 @@
+   return rsa.size >= kRsaMinDigits && rsa.size <= kBignumMaxDigits;
+ }
+ 
++constexpr u32 kSigDigits = 0x20;
++
++bool IsSigKey(const XECRYPT_RSA& rsa) {
++  const u32 exponent = rsa.public_exponent;
++  return rsa.size == kSigDigits && (exponent == 3 || exponent == 0x10001);
++}
++
++/**
++ * Returns block * R^(exponent - 1) mod modulus, with R = 2^2048 and block the formatted signature
++ * block of the hash and salt.
++ *
++ * @param hash The 20 byte SHA1 hash.
++ * @param salt The 10 byte salt.
++ * @param modulus The nonzero modulus of kSigDigits quadwords.
++ * @param exponent The public exponent, 3 or 65537.
++ */
++Number FactoredSigBlock(MappedVoid hash, MappedVoid salt, const Number& modulus, u32 exponent) {
++  EXCRYPT_SIG block;
++  ExCryptBnQwBeSigFormat(&block, hash.As<const u8*>(), salt.As<const u8*>());
++  Number radix(kSigDigits + 1, 0);
++  radix.back() = 1;
++  Number factor = ReduceNumber(radix, modulus);
++  for (int i = std::countr_zero(exponent - 1); i > 0; --i) {
++    factor = MultiplyModulo(factor, factor, modulus);
++  }
++  return MultiplyModulo(LoadNumber(reinterpret_cast<const be_u64*>(&block), kSigDigits), factor,
++                        modulus);
++}
++
+ }  // namespace
+ 
+ /**
+@@ -699,42 +750,46 @@
+   ExCryptBnQwBeSigFormat(sig.As<EXCRYPT_SIG*>(), hash.As<const u8*>(), salt.As<const u8*>());
+ }
+ 
+-constexpr u32 kSigDigits = 0x20;
+-
+ /**
+- * Signs the formatted block of a SHA1 hash and a 10 byte salt with an RSA private key.
++ * Computes block * R^(e - 1) mod n, with R = 2^2048, block the formatted signature block of a SHA1
++ * hash and a 10 byte salt, n the modulus and e the public exponent. XeCryptBnQwNeRsaPrvCrypt of
++ * the result is the signature.
+  *
+- * @param sig Receives the 256 byte signature, left untouched on failure.
++ * @param sig Receives the 256 byte result, left untouched on failure.
+  * @param hash The 20 byte SHA1 hash.
+  * @param salt The 10 byte salt.
+- * @param rsa The private key, a header followed by the modulus and the CRT numbers.
+- * @return 1 on success, 0 when the key is not 32 quadwords or the private operation fails.
++ * @param rsa A public or private key, of which the header and the modulus are read.
++ * @return 1 on success, 0 when the key is not 32 quadwords with a nonzero modulus and an exponent
++ * of 3 or 65537.
+  */
+ u32 XeCryptBnQwBeSigCreate_entry(MappedVoid sig, MappedVoid hash, MappedVoid salt,
+                                  GuestPtrT<XECRYPT_RSA> rsa) {
+-  if (rsa->size != kSigDigits) {
++  if (!IsSigKey(*rsa)) {
+     return 0;
+   }
+-  EXCRYPT_SIG block;
+-  ExCryptBnQwBeSigFormat(&block, hash.As<const u8*>(), salt.As<const u8*>());
+-  return XeCryptBnQwNeRsaPrvCrypt_entry(MappedU64::FromHost(reinterpret_cast<be_u64*>(&block)),
+-                                        MappedU64::FromHost(sig.As<be_u64*>()), rsa);
++  const Number modulus = LoadNumber(reinterpret_cast<const be_u64*>(&rsa[1]), kSigDigits);
++  if (std::ranges::all_of(modulus, [](u64 digit) { return digit == 0; })) {
++    return 0;
++  }
++  StoreNumber(FactoredSigBlock(hash, salt, modulus, rsa->public_exponent), sig.As<be_u64*>());
++  return 1;
+ }
+ 
+ /**
+- * Verifies a signature against the formatted block of a SHA1 hash and a 10 byte salt.
++ * Verifies a signature of a SHA1 hash and a 10 byte salt. The signature matches when
++ * sig^e mod n equals block * R^(e - 1) mod n, with R = 2^2048, block the formatted signature
++ * block, n the modulus and e the public exponent.
+  *
+  * @param sig The 256 byte signature.
+  * @param hash The 20 byte SHA1 hash.
+  * @param salt The 10 byte salt.
+  * @param rsa The public key, a header followed by the modulus.
+  * @return 1 when the signature matches, 0 when the key is not 32 quadwords with an exponent of 3
+- * or 65537, the public operation fails or the blocks differ.
++ * or 65537, the public operation fails or the numbers differ.
+  */
+ u32 XeCryptBnQwBeSigVerify_entry(MappedVoid sig, MappedVoid hash, MappedVoid salt,
+                                  GuestPtrT<XECRYPT_RSA> rsa) {
+-  const u32 exponent = rsa->public_exponent;
+-  if (rsa->size != kSigDigits || (exponent != 3 && exponent != 0x10001)) {
++  if (!IsSigKey(*rsa)) {
+     return 0;
+   }
+   EXCRYPT_SIG recovered;
+@@ -743,9 +798,11 @@
+                                       rsa)) {
+     return 0;
+   }
+-  EXCRYPT_SIG expected;
+-  ExCryptBnQwBeSigFormat(&expected, hash.As<const u8*>(), salt.As<const u8*>());
+-  return std::memcmp(&recovered, &expected, sizeof(expected)) == 0 ? 1 : 0;
++  const Number modulus = LoadNumber(reinterpret_cast<const be_u64*>(&rsa[1]), kSigDigits);
++  return LoadNumber(reinterpret_cast<const be_u64*>(&recovered), kSigDigits) ==
++                 FactoredSigBlock(hash, salt, modulus, rsa->public_exponent)
++             ? 1
++             : 0;
+ }
+ 
+ void XeCryptRandom_entry(MappedVoid buf, u32 buf_size) {
+--- a/src/kernel/xboxkrnl/xboxkrnl_hal.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_hal.cpp
+@@ -36,7 +36,8 @@
+ 
+ REX_EXPORT(__imp__HalReturnToFirmware, rex::kernel::xboxkrnl::HalReturnToFirmware_entry)
+ 
+-REX_EXPORT_STUB(__imp__HalGetCurrentAVPack);
++// The same HDMI value as XGetAVPack
++REX_EXPORT_STUB_RETURN(__imp__HalGetCurrentAVPack, 6);
+ REX_EXPORT_STUB(__imp__HalGpioControl);
+ REX_EXPORT_STUB(__imp__HalOpenCloseODDTray);
+ REX_EXPORT_STUB(__imp__HalReadWritePCISpace);
+--- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
+@@ -456,6 +456,70 @@
+   return result;
+ }
+ 
++u32 NtWriteFileGather_entry(u32 file_handle, u32 event_handle, u32 apc_routine, MappedVoid apc_context,
++                      GuestPtrT<X_IO_STATUS_BLOCK> io_status_block, MappedU32 segment_array,
++                      u32 length, MappedU64 byte_offset_ptr) {
++  X_STATUS result = X_STATUS_SUCCESS;
++  bool pending = false;
++
++  bool signal_event = false;
++  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
++  if (event_handle && !ev) {
++    result = X_STATUS_INVALID_HANDLE;
++  }
++
++  auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
++  if (!file) {
++    result = X_STATUS_INVALID_HANDLE;
++  } else if (!GrantsAccess(*file,
++                           filesystem::Access::kWriteData | filesystem::Access::kAppendData)) {
++    result = X_STATUS_ACCESS_DENIED;
++  }
++
++  if (XSUCCEEDED(result)) {
++    u32 bytes_written = 0;
++    result = file->WriteGather(kernel::GetCurrent(), segment_array.GetGuestAddress(), length,
++                         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_written,
++                         apc_context.GetGuestAddress());
++    pending = CompletesPending(*file, result);
++
++    if (!IsErrorStatus(result) || pending) {
++      if (io_status_block) {
++        io_status_block->status = result;
++        io_status_block->information = bytes_written;
++      }
++
++      QueueCompletionAPC(apc_routine, apc_context.GetGuestAddress(),
++                         io_status_block.GetGuestAddress());
++
++      // Signal the event only after the info is written.
++      signal_event = true;
++    }
++  }
++
++  if (ev && signal_event) {
++    ev->Set();
++  }
++
++  if (pending) {
++    return X_STATUS_PENDING;
++  }
++
++  return result;
++}
++
++u32 NtCancelIoFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block) {
++  // Every read and write is done when its call returns, so none is left to cancel
++  if (!kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle)) {
++    return X_STATUS_INVALID_HANDLE;
++  }
++  if (io_status_block) {
++    io_status_block->status = X_STATUS_SUCCESS;
++    io_status_block->information = 0;
++  }
++  return X_STATUS_SUCCESS;
++}
++
+ u32 NtCreateIoCompletion_entry(MappedU32 handle_out, [[maybe_unused]] u32 desired_access,
+                                [[maybe_unused]] MappedVoid object_attrs,
+                                u32 num_concurrent_threads) {
+@@ -1178,6 +1242,8 @@
+ REX_EXPORT(__imp__NtReadFile, rex::kernel::xboxkrnl::NtReadFile_entry)
+ REX_EXPORT(__imp__NtReadFileScatter, rex::kernel::xboxkrnl::NtReadFileScatter_entry)
+ REX_EXPORT(__imp__NtWriteFile, rex::kernel::xboxkrnl::NtWriteFile_entry)
++REX_EXPORT(__imp__NtWriteFileGather, rex::kernel::xboxkrnl::NtWriteFileGather_entry)
++REX_EXPORT(__imp__NtCancelIoFile, rex::kernel::xboxkrnl::NtCancelIoFile_entry)
+ REX_EXPORT(__imp__NtCreateIoCompletion, rex::kernel::xboxkrnl::NtCreateIoCompletion_entry)
+ REX_EXPORT(__imp__NtSetIoCompletion, rex::kernel::xboxkrnl::NtSetIoCompletion_entry)
+ REX_EXPORT(__imp__NtRemoveIoCompletion, rex::kernel::xboxkrnl::NtRemoveIoCompletion_entry)
+@@ -1223,10 +1289,8 @@
+ REX_EXPORT_STUB(__imp__IoSynchronousFsdRequest);
+ REX_EXPORT_STUB(__imp__NtDeleteFile);
+ REX_EXPORT_STUB(__imp__NtSetSystemTime);
+-REX_EXPORT_STUB(__imp__NtWriteFileGather);
+ REX_EXPORT_STUB(__imp__IoAcquireCancelSpinLock);
+ REX_EXPORT_STUB(__imp__IoReleaseCancelSpinLock);
+-REX_EXPORT_STUB(__imp__NtCancelIoFile);
+ REX_EXPORT_STUB(__imp__NtCancelIoFileEx);
+ REX_EXPORT_STUB(__imp__SvodCreateDevice);
+ 
+--- a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+@@ -724,10 +724,47 @@
+   REX_KERNEL_STUB("RtlUnwind");
+ }
+ 
++/** Swaps the case of the Latin, Greek and Cyrillic letters that differ by a fixed distance. */
++static u32 ShiftCase(u32 c, bool up) {
++  struct Range {
++    u32 first, last, distance;
++  };
++  static constexpr Range kLower[] = {{'a', 'z', 0x20},       {0xE0, 0xF6, 0x20},
++                                     {0xF8, 0xFE, 0x20},     {0x3B1, 0x3C1, 0x20},
++                                     {0x3C3, 0x3CB, 0x20},   {0x430, 0x44F, 0x20},
++                                     {0x450, 0x45F, 0x50},   {0xFF41, 0xFF5A, 0x20}};
++  for (const Range& range : kLower) {
++    const u32 lower = up ? c : c + range.distance;
++    if (lower >= range.first && lower <= range.last) {
++      return up ? c - range.distance : lower;
++    }
++  }
++  // Latin Extended-A holds pairs of an upper and a lower letter
++  const bool upper_is_even = (c >= 0x100 && c <= 0x12F) || (c >= 0x132 && c <= 0x137) ||
++                             (c >= 0x14A && c <= 0x177);
++  const bool upper_is_odd = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
++  if (upper_is_even || upper_is_odd) {
++    const bool is_upper = ((c & 1) == 0) == upper_is_even;
++    return up == is_upper ? c : (up ? c - 1 : c + 1);
++  }
++  return c;
++}
++
++u32 RtlUpcaseUnicodeChar_entry(u32 character) {
++  return ShiftCase(character & 0xFFFF, true);
++}
++
++u32 RtlDowncaseUnicodeChar_entry(u32 character) {
++  return ShiftCase(character & 0xFFFF, false);
++}
++
+ void __C_specific_handler_entry() {
+   REX_KERNEL_STUB("__C_specific_handler");
+ }
+ 
++REX_EXPORT(__imp__RtlUpcaseUnicodeChar, rex::kernel::xboxkrnl::RtlUpcaseUnicodeChar_entry)
++REX_EXPORT(__imp__RtlDowncaseUnicodeChar, rex::kernel::xboxkrnl::RtlDowncaseUnicodeChar_entry)
++
+ REX_EXPORT_STUB(__imp__RtlAppendStringToString);
+ REX_EXPORT_STUB(__imp__RtlAppendUnicodeStringToString);
+ REX_EXPORT_STUB(__imp__RtlAppendUnicodeToString);
+@@ -735,14 +772,12 @@
+ REX_EXPORT_STUB(__imp__RtlCompareUnicodeStringN);
+ REX_EXPORT_STUB(__imp__RtlCompareUtf8ToUnicode);
+ REX_EXPORT_STUB(__imp__RtlCreateUnicodeString);
+-REX_EXPORT_STUB(__imp__RtlDowncaseUnicodeChar);
+ REX_EXPORT_STUB(__imp__RtlGetCallersAddress);
+ REX_EXPORT_STUB(__imp__RtlGetStackLimits);
+ REX_EXPORT_STUB(__imp__RtlLookupFunctionEntry);
+ REX_EXPORT_STUB(__imp__RtlUnicodeToUtf8);
+ REX_EXPORT_STUB(__imp__RtlUnicodeToUtf8Size);
+ REX_EXPORT_STUB(__imp__RtlUnwind2);
+-REX_EXPORT_STUB(__imp__RtlUpcaseUnicodeChar);
+ REX_EXPORT_STUB(__imp__RtlVirtualUnwind);
+ REX_EXPORT_STUB(__imp__RtlImageDirectoryEntryToData);
+ REX_EXPORT_STUB(__imp__RtlCaptureStackBackTrace);
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -452,6 +452,10 @@
+       existing && existing->manual_reset == (event_type == 0)) {
+     event_ptr->header.type = static_cast<u8>(event_type);
+     event_ptr->header.signal_state = initial_state;
++    if (auto object = table.GetByAddress(event_ptr.GetGuestAddress());
++        object && object.GetKernelObject().header_marked.exchange(false)) {
++      InitializeWaitList(event_ptr->header, event_ptr.GetGuestAddress());
++    }
+     initial_state ? existing->Set() : existing->Reset();
+     return;
+   }
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -22,6 +22,7 @@
+ #include "kernel/xma/decoder.h"
+ #include "kernel/xma/packet.h"
+ #include <rex/platform/perf.h>
++#include <rex/kernel/title_sound.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/platform.h>
+ #include <rex/memory/stream.h>
+@@ -175,7 +176,7 @@
+ 
+   data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
+ 
+-  if (wrote_any && output_rb.IsEmpty()) {
++  if ((wrote_any || empty_sound_buffer_ends) && output_rb.IsEmpty()) {
+     data.output_buffer_valid = 0;
+   }
+ 
+--- a/src/xam/socket_object.cpp
++++ b/src/xam/socket_object.cpp
+@@ -361,7 +361,17 @@
+ 
+ namespace {
+ 
+-enum class OptionType : u8 { kInt, kBool, kLinger, kDontLinger, kTimeout, kExclusive, kNoDelay };
++enum class OptionType : u8 {
++  kInt,
++  kBool,
++  kLinger,
++  kDontLinger,
++  kTimeout,
++  kExclusive,
++  kNoDelay,
++  kFlag5801,
++  kFlag5802,
++};
+ 
+ struct OptionRule {
+   u32 level;
+@@ -398,6 +408,8 @@
+     {kGuestSolSocket, 0x1005, OptionType::kTimeout, false, SOL_SOCKET, SO_SNDTIMEO},
+     {kGuestSolSocket, 0x1006, OptionType::kTimeout, false, SOL_SOCKET, SO_RCVTIMEO},
+     {kGuestSolSocket, 0x1008, OptionType::kInt, true, SOL_SOCKET, SO_TYPE},
++    {kGuestSolSocket, 0x5801, OptionType::kFlag5801, false, SOL_SOCKET, 0},
++    {kGuestSolSocket, 0x5802, OptionType::kFlag5802, false, SOL_SOCKET, 0},
+     {kGuestProtocolTCP, 0x0001, OptionType::kNoDelay, false, IPPROTO_TCP, TCP_NODELAY},
+ };
+ 
+@@ -443,7 +455,10 @@
+ 
+ kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_ptr, u32 optlen) {
+   if (level == kGuestSolSocket && (optname == 0x5801 || optname == 0x5802)) {
+-    secure = false;
++    if (optval_ptr && optlen >= kGuestOptionSize) {
++      bool& flag = optname == 0x5801 ? option_5801_set : option_5802_set;
++      flag = memory::load<be_u32>(static_cast<const u8*>(optval_ptr)) != 0;
++    }
+     return kernel::X_STATUS_SUCCESS;
+   }
+ 
+@@ -479,6 +494,8 @@
+       break;
+     }
+     case OptionType::kNoDelay:
++    case OptionType::kFlag5801:
++    case OptionType::kFlag5802:
+       break;
+     case OptionType::kLinger:
+     case OptionType::kDontLinger: {
+@@ -545,6 +562,12 @@
+   switch (rule->type) {
+     case OptionType::kNoDelay:
+       word = 1;
++      break;
++    case OptionType::kFlag5801:
++      word = option_5801_set ? 1 : 0;
++      break;
++    case OptionType::kFlag5802:
++      word = option_5802_set ? 1 : 0;
+       break;
+     case OptionType::kInt:
+     case OptionType::kBool: {
+--- a/src/xam/socket_object.h
++++ b/src/xam/socket_object.h
+@@ -145,8 +145,10 @@
+   SocketAddressFamily af;
+   SocketType type;
+   SocketProtocol proto;
+-  /** Cleared when the title sets the option that disables the secure transport. */
+-  bool secure = true;
++  /** True when the last value the title set for option 0x5801 was not 0. */
++  bool option_5801_set = false;
++  /** True when the last value the title set for option 0x5802 was not 0. */
++  bool option_5802_set = false;
+   /** True after the title enabled non blocking mode, so calls return instead of waiting. */
+   bool nonblocking = false;
+   /** Event that Prepare binds to the native socket for readiness waits. */
+--- a/src/xam/xam_net.cpp
++++ b/src/xam/xam_net.cpp
+@@ -12,6 +12,8 @@
+ #include <algorithm>
+ #include <bit>
+ #include <cstring>
++#include <chrono>
++#include <atomic>
+ #include <limits>
+ #include <span>
+ #include <utility>
+@@ -268,9 +270,35 @@
+   }
+ }
+ 
+-u32 NetDll_XNetRandom_entry([[maybe_unused]] u32 caller, MappedVoid buffer_ptr, u32 length) {
+-  std::memset(buffer_ptr, 0xBB, length);
++/** Fills the 8 byte id and the 16 byte key of a session, which the calls that take them accept. */
++u32 NetDll_XNetCreateKey_entry([[maybe_unused]] u32 caller, MappedVoid key_id,
++                               MappedVoid exchange_key) {
++  if (key_id && exchange_key) {
++    std::memset(key_id, 0xBE, 8);
++    std::memset(exchange_key, 0xBE, 16);
++  }
++  return 0;
++}
+ 
++u32 XNetLogonGetMachineID_entry(MappedU64 machine_id_ptr) {
++  if (machine_id_ptr) {
++    *machine_id_ptr = 0;
++  }
++  constexpr u32 kNotLoggedOn = 0x80151802;
++  return kNotLoggedOn;
++}
++
++u32 NetDll_XNetRandom_entry([[maybe_unused]] u32 caller, MappedVoid buffer_ptr, u32 length) {
++  // A title draws until a value differs from the last one, so the bytes have to change
++  static std::atomic<u64> state{
++      static_cast<u64>(std::chrono::system_clock::now().time_since_epoch().count())};
++  auto* bytes = reinterpret_cast<u8*>(buffer_ptr.GetHostPtr());
++  for (u32 i = 0; bytes && i < length; ++i) {
++    u64 z = state.fetch_add(0x9E3779B97F4A7C15ull, std::memory_order_relaxed);
++    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
++    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
++    bytes[i] = static_cast<u8>((z ^ (z >> 31)) >> 24);
++  }
+   return 0;
+ }
+ 
+@@ -1254,6 +1282,8 @@
+ REX_XAM_BODY(__imp__NetDll_XNetStartup, rex::xam::NetDll_XNetStartup_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetCleanup, rex::xam::NetDll_XNetCleanup_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetGetOpt, rex::xam::NetDll_XNetGetOpt_entry)
++REX_XAM_BODY(__imp__NetDll_XNetCreateKey, rex::xam::NetDll_XNetCreateKey_entry)
++REX_XAM_BODY(__imp__XNetLogonGetMachineID, rex::xam::XNetLogonGetMachineID_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetRandom, rex::xam::NetDll_XNetRandom_entry)
+ REX_XAM_BODY(__imp__NetDll_WSAStartup, rex::xam::NetDll_WSAStartup_entry)
+ REX_XAM_BODY(__imp__NetDll_WSACleanup, rex::xam::NetDll_WSACleanup_entry)
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -395,6 +395,29 @@
+   return kernel::X_ERROR_FUNCTION_FAILED;
+ }
+ 
++/**
++ * Stands for a page of the console's own guide. The title sees it open and close, as after a press
++ * of B, so that a title that pauses for it goes on.
++ */
++u32 XamShowGuidePageUI_entry([[maybe_unused]] u32 user_index) {
++  return XAMDispatchHeadless([]() -> kernel::X_RESULT { return kernel::X_ERROR_SUCCESS; }, 0);
++}
++
++u32 XamShowMarketplaceDownloadItemsUI_entry([[maybe_unused]] u32 user_index,
++                                            [[maybe_unused]] u32 ui_type,
++                                            [[maybe_unused]] MappedVoid offers,
++                                            [[maybe_unused]] u32 offer_count, MappedU32 result_ptr,
++                                            MappedVoid overlapped) {
++  return XAMDispatchHeadless(
++      [result_ptr]() -> kernel::X_RESULT {
++        if (result_ptr) {
++          *result_ptr = kernel::X_ERROR_SUCCESS;
++        }
++        return kernel::X_ERROR_SUCCESS;
++      },
++      overlapped.GetGuestAddress());
++}
++
+ }  // namespace xam
+ }  // namespace rex
+ 
+@@ -406,3 +429,37 @@
+ REX_XAM_BODY(__imp__XamShowPartyUI, rex::xam::XamShowPartyUI_entry)
+ REX_XAM_BODY(__imp__XamShowCommunitySessionsUI, rex::xam::XamShowCommunitySessionsUI_entry)
+ REX_XAM_BODY(__imp__XamShowMessageBoxUIEx, rex::xam::XamShowMessageBoxUIEx_entry)
++REX_XAM_BODY(__imp__XamShowAchievementsUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowAvatarAwardGamesUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowAvatarAwardsUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowChangeGamerTileUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowComplaintUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowCreateProfileUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowCustomMessageComposeUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowEditProfileUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowFriendRequestUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowFriendsUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGameInviteUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGameVoiceChannelUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGamerCardUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGamerCardUIForXUID, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGamesUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGoldUpgradeUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowGuideUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowJoinSessionInProgressUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowLiveSignupUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowLiveUpsellUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMarketplaceUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMarketplaceUIEx, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMessageComposeUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMessagesUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMultiplayerUpgradeUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowPartyInviteUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowPersonalizationUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowPlayerReviewUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowPlayersUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowQuickChatUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowRecentMessageUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowReputationUI, rex::xam::XamShowGuidePageUI_entry)
++REX_XAM_BODY(__imp__XamShowMarketplaceDownloadItemsUI,
++             rex::xam::XamShowMarketplaceDownloadItemsUI_entry)
+--- a/src/xam/xam_user.cpp
++++ b/src/xam/xam_user.cpp
+@@ -439,6 +439,36 @@
+   return kernel::X_ERROR_SUCCESS;
+ }
+ 
++u32 XamShowSigninUIEx_entry(u32 users_needed, u32 flags, MappedVoid overlapped) {
++  const u32 result = XamShowSigninUI_entry(users_needed, flags);
++  if (!overlapped) {
++    return result;
++  }
++  CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(), {.result = result});
++  return kernel::X_ERROR_IO_PENDING;
++}
++
++u32 XamShowSigninUIp_entry([[maybe_unused]] u32 user_index, u32 users_needed, u32 flags) {
++  return XamShowSigninUI_entry(users_needed, flags);
++}
++
++/** Answers that there is no such picture, as the profile has none. */
++u32 XamReadTile_entry([[maybe_unused]] u32 tile_type, [[maybe_unused]] u32 title_id,
++                      [[maybe_unused]] u64 item_id, [[maybe_unused]] u32 user_index,
++                      [[maybe_unused]] MappedVoid output, [[maybe_unused]] MappedU32 size_ptr,
++                      MappedVoid overlapped) {
++  if (!overlapped) {
++    return kernel::X_ERROR_FILE_NOT_FOUND;
++  }
++  CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(),
++                                                {.result = kernel::X_ERROR_FILE_NOT_FOUND});
++  return kernel::X_ERROR_IO_PENDING;
++}
++
++u32 XamUserGetOnlineLanguageFromXUID_entry([[maybe_unused]] u64 xuid) {
++  return static_cast<u32>(CurrentXAM().GetUserLanguage());
++}
++
+ struct X_ACHIEVEMENT_UNLOCK_TIME {
+   be_u32 unk_0;
+   be_u32 unk_4;
+@@ -799,6 +829,11 @@
+ REX_XAM_BODY(__imp__XamUserGetMembershipTier, rex::xam::XamUserGetMembershipTier_entry)
+ REX_XAM_BODY(__imp__XamUserAreUsersFriends, rex::xam::XamUserAreUsersFriends_entry)
+ REX_XAM_BODY(__imp__XamShowSigninUI, rex::xam::XamShowSigninUI_entry)
++REX_XAM_BODY(__imp__XamShowSigninUIEx, rex::xam::XamShowSigninUIEx_entry)
++REX_XAM_BODY(__imp__XamShowSigninUIp, rex::xam::XamShowSigninUIp_entry)
++REX_XAM_BODY(__imp__XamReadTile, rex::xam::XamReadTile_entry)
++REX_XAM_BODY(__imp__XamUserGetOnlineLanguageFromXUID,
++             rex::xam::XamUserGetOnlineLanguageFromXUID_entry)
+ REX_XAM_BODY(__imp__XamUserCreateAchievementEnumerator,
+              rex::xam::XamUserCreateAchievementEnumerator_entry)
+ REX_XAM_BODY(__imp__XamUserCreateStatsEnumerator, rex::xam::XamUserCreateStatsEnumerator_entry)
+--- a/tests/unit/kernel/crypt_sig_test.cpp
++++ b/tests/unit/kernel/crypt_sig_test.cpp
+@@ -104,7 +104,7 @@
+     0x95, 0x9D, 0xAD, 0x4E, 0xBE, 0x14, 0xA8, 0x31, 0x56, 0x47, 0x9C, 0xEE, 0x11, 0xC1, 0x4D, 0xF4,
+     0x95, 0xEF, 0x5C, 0x81, 0x8E, 0x16, 0xC6, 0x03, 0xEB, 0x12, 0x47, 0x81, 0x27, 0x31, 0x74, 0x34,
+     0xCB, 0xCC, 0x23, 0x62, 0x07, 0x7B, 0x5A, 0x44, 0x29, 0x36, 0x03, 0xD8, 0x65, 0x99, 0x86, 0xA5};
+-constexpr u8 kSigExpected[] = {
++constexpr u8 kBareBlockSig[] = {
+     0xF0, 0x2D, 0xE7, 0x19, 0xE3, 0x96, 0x28, 0x30, 0x4A, 0xC8, 0xE2, 0xE4, 0x4E, 0x55, 0xBC, 0xB6,
+     0xDD, 0x4D, 0xE1, 0x63, 0x7D, 0x21, 0x33, 0xA0, 0xFA, 0x74, 0xFA, 0xD0, 0x82, 0xA0, 0x58, 0x50,
+     0xAF, 0x88, 0xD1, 0x62, 0xC6, 0x2C, 0xBA, 0x44, 0xA0, 0xA5, 0xFD, 0xA3, 0x40, 0xB8, 0xEE, 0x27,
+@@ -121,6 +121,23 @@
+     0xBA, 0x5F, 0xBC, 0xF4, 0xFA, 0x0A, 0x43, 0x6F, 0x16, 0x15, 0x8A, 0xCF, 0x5D, 0xBE, 0x60, 0x95,
+     0x38, 0x5F, 0x92, 0xF4, 0xD1, 0x04, 0x27, 0x8C, 0xF1, 0x50, 0x49, 0x31, 0x0F, 0x00, 0x52, 0xE6,
+     0x0F, 0x90, 0xEF, 0x94, 0x3E, 0x00, 0x99, 0x84, 0x09, 0xE6, 0x5A, 0xC5, 0x0C, 0xB8, 0xBD, 0x87};
++constexpr u8 kSigExpected[] = {
++    0x14, 0x84, 0xC0, 0x45, 0x44, 0x1A, 0xC2, 0xB7, 0x13, 0x60, 0x11, 0x5F, 0x46, 0xAA, 0x16, 0x6E,
++    0x3B, 0x99, 0x5A, 0x11, 0x75, 0x8A, 0xDD, 0xA9, 0x72, 0x79, 0xD3, 0xE3, 0x67, 0x00, 0x29, 0x51,
++    0xEA, 0xC1, 0x6A, 0x82, 0x5D, 0x5A, 0x50, 0x74, 0x93, 0x70, 0x22, 0xEC, 0x6E, 0xB2, 0xA2, 0x60,
++    0xE1, 0x3A, 0x4A, 0x49, 0xD2, 0x80, 0x5A, 0x73, 0x0E, 0x0D, 0x1A, 0x0C, 0x22, 0x3B, 0x9D, 0x58,
++    0xCE, 0x1D, 0xAE, 0x0B, 0x9A, 0xA2, 0xFD, 0x74, 0x9D, 0x60, 0x1E, 0x8E, 0x7D, 0xC7, 0xC7, 0x12,
++    0xB8, 0xEE, 0xE9, 0xE6, 0xC6, 0x8C, 0x15, 0x5D, 0x2B, 0x2F, 0x4C, 0x3B, 0x2A, 0xE6, 0xEC, 0x1A,
++    0x6D, 0x32, 0x21, 0xC6, 0xFF, 0xC4, 0xEA, 0x88, 0xF8, 0x7B, 0x5C, 0x65, 0x36, 0xA3, 0x77, 0x01,
++    0x36, 0x86, 0xF5, 0xE4, 0x8B, 0xB0, 0xE7, 0x5B, 0xEE, 0xB8, 0x8A, 0xC5, 0xE6, 0xD9, 0x72, 0xFB,
++    0xCE, 0xA7, 0x77, 0x6E, 0x46, 0xA2, 0x7A, 0x8F, 0x97, 0xF1, 0xF7, 0x0E, 0x12, 0xDB, 0x02, 0x4C,
++    0x29, 0xD3, 0x2F, 0xFF, 0xDD, 0xF9, 0xBE, 0x0B, 0x08, 0xDB, 0x1A, 0x18, 0xCE, 0xA0, 0xA2, 0x87,
++    0x6E, 0x51, 0x93, 0x73, 0xED, 0x7B, 0xC0, 0xD6, 0xD4, 0xA5, 0xA4, 0xDC, 0xEC, 0x1B, 0xAA, 0xC3,
++    0xB6, 0xBE, 0x48, 0x2B, 0x22, 0xE3, 0x1D, 0xDB, 0xF6, 0x15, 0x2F, 0x09, 0xE0, 0x04, 0xA6, 0xB5,
++    0x02, 0x65, 0x00, 0xC9, 0x66, 0x7D, 0x2B, 0x6B, 0xBA, 0x0F, 0x52, 0xD7, 0xE2, 0xCA, 0xB9, 0x87,
++    0x17, 0x40, 0xD9, 0xE9, 0xE9, 0x29, 0xF4, 0x91, 0xF8, 0x91, 0xC2, 0xB8, 0xE9, 0x05, 0x79, 0xA1,
++    0xC5, 0x8F, 0xF3, 0x91, 0x8C, 0x4E, 0xE9, 0xF3, 0x79, 0xDD, 0x24, 0x74, 0xCB, 0x7B, 0x14, 0xF1,
++    0x64, 0xDF, 0x77, 0xC9, 0xFB, 0x12, 0x98, 0x03, 0x35, 0x9D, 0x0B, 0x7D, 0xB9, 0x5B, 0x5C, 0x82};
+ constexpr u8 kSigPubKeyExp3[] = {
+     0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0xF4, 0x00, 0xC2, 0x9C, 0xD3, 0xA6, 0xBC, 0xED, 0xFD, 0x5E, 0x17, 0x93, 0x6A, 0x64, 0x59, 0x4C,
+@@ -197,7 +214,7 @@
+     0xED, 0xF1, 0x56, 0x36, 0x81, 0xED, 0xC2, 0x8E, 0x00, 0x1B, 0x76, 0x9F, 0x7D, 0x3B, 0xBA, 0x1C,
+     0xDB, 0xBC, 0x0C, 0xC0, 0x2A, 0x9C, 0x1E, 0x0B, 0xE7, 0x68, 0x4B, 0x24, 0xBB, 0xD8, 0xD0, 0x71,
+     0x6A, 0x72, 0xDC, 0x88, 0x3D, 0x5F, 0x0B, 0x46, 0xA9, 0x06, 0x07, 0x1A, 0x13, 0xF6, 0x0B, 0xB5};
+-constexpr u8 kSigExpectedExp3[] = {
++constexpr u8 kBareBlockSigExp3[] = {
+     0x35, 0xA0, 0xA2, 0xEC, 0x16, 0x05, 0xFA, 0x7E, 0xEC, 0x9A, 0xF0, 0xE2, 0x45, 0x48, 0x7B, 0x4E,
+     0x86, 0xDD, 0x11, 0x3D, 0x25, 0x47, 0xE3, 0x54, 0x65, 0x4A, 0xA4, 0xB2, 0xC2, 0x75, 0xEE, 0x4F,
+     0x2D, 0xB3, 0x04, 0x61, 0xD1, 0x5C, 0xE3, 0xD1, 0xAF, 0xD1, 0x27, 0x9D, 0x68, 0xDC, 0xBC, 0xB3,
+@@ -214,6 +231,57 @@
+     0x15, 0xB8, 0x53, 0xF0, 0xBF, 0x6B, 0x5A, 0x16, 0x3C, 0x39, 0x94, 0xEF, 0xEC, 0x23, 0xC6, 0xEF,
+     0x13, 0xA9, 0xD9, 0x43, 0x6B, 0x01, 0x3E, 0xE8, 0x3F, 0xAA, 0x3C, 0xEE, 0x9F, 0xDB, 0xED, 0x62,
+     0x4A, 0xDE, 0x2A, 0xCB, 0xF0, 0x3F, 0x78, 0x4A, 0x18, 0x31, 0x6B, 0x88, 0x44, 0xF7, 0x9E, 0x73};
++constexpr u8 kSigExpectedExp3[] = {
++    0xE6, 0x77, 0x84, 0x8A, 0x29, 0xED, 0xE7, 0x45, 0xD5, 0x3A, 0x56, 0xFD, 0x69, 0x6F, 0x2B, 0x53,
++    0x8E, 0x67, 0x4C, 0x6F, 0xDD, 0xE2, 0x13, 0xE3, 0x5D, 0xBE, 0x6A, 0x41, 0x5F, 0xD8, 0x09, 0x65,
++    0xBF, 0x46, 0x45, 0x6F, 0x15, 0x41, 0xCB, 0x1B, 0xB3, 0x06, 0x12, 0x98, 0xA6, 0x1E, 0x79, 0xCC,
++    0x1B, 0x55, 0x14, 0xD1, 0x53, 0xA4, 0x2A, 0x60, 0x55, 0x88, 0x9B, 0x41, 0x47, 0x54, 0x06, 0x8A,
++    0x04, 0xBC, 0x2D, 0x76, 0xA3, 0x95, 0xDF, 0xD3, 0xCB, 0x0F, 0x61, 0xDC, 0xE0, 0xC3, 0xD6, 0x20,
++    0x0C, 0x85, 0x91, 0x88, 0x02, 0xFC, 0x8B, 0x89, 0xF9, 0x6F, 0x11, 0xF4, 0xEB, 0x60, 0xD0, 0xCB,
++    0xF0, 0x28, 0x2C, 0x43, 0x51, 0xF9, 0x5D, 0xE7, 0x2A, 0x6D, 0x4F, 0xAF, 0xB3, 0x07, 0x40, 0xAD,
++    0x2D, 0x30, 0x33, 0x34, 0x08, 0x62, 0xA7, 0xDB, 0x46, 0xC6, 0x6C, 0xE3, 0xB2, 0x20, 0x33, 0x4D,
++    0x5B, 0x73, 0x27, 0x33, 0xE5, 0x67, 0xB6, 0xF0, 0x1D, 0x6C, 0xAE, 0x6E, 0x9A, 0x46, 0x07, 0x11,
++    0x86, 0x02, 0x5A, 0x2F, 0xBA, 0x50, 0x68, 0x0D, 0xFB, 0xBF, 0x65, 0x71, 0x68, 0x11, 0x96, 0xE0,
++    0x54, 0x58, 0x93, 0xC1, 0x62, 0x9C, 0x10, 0x87, 0xA9, 0x86, 0x55, 0x88, 0xFB, 0x6F, 0x15, 0xFC,
++    0x9D, 0x65, 0x97, 0x43, 0x4D, 0x50, 0xAE, 0xD0, 0x85, 0x02, 0x51, 0xE8, 0x84, 0x7B, 0xEC, 0x87,
++    0x7F, 0x1E, 0x60, 0xF1, 0x4D, 0x2E, 0xE2, 0x18, 0xB1, 0x21, 0x6C, 0x4A, 0x88, 0xE5, 0x20, 0xFC,
++    0xCB, 0xE1, 0xC9, 0x62, 0xDC, 0xC8, 0xC7, 0x45, 0x7F, 0x6E, 0x4C, 0x1B, 0x37, 0x6E, 0x55, 0xB9,
++    0x69, 0x4A, 0x7B, 0x76, 0x13, 0x7C, 0x56, 0xE3, 0x55, 0x20, 0xED, 0x2F, 0x73, 0xB5, 0xC0, 0xAD,
++    0x96, 0xDD, 0xCA, 0xAB, 0xB0, 0x76, 0x99, 0x08, 0x1E, 0x66, 0xF4, 0x46, 0x09, 0xAB, 0x18, 0xDC};
++constexpr u8 kSigExpectedEven[] = {
++    0x33, 0xF1, 0x04, 0x09, 0x21, 0xB4, 0x19, 0x20, 0xBB, 0x17, 0x58, 0x2C, 0xA2, 0xC7, 0xCE, 0x64,
++    0x40, 0x8E, 0xFC, 0x3F, 0x67, 0xA4, 0xC6, 0x29, 0xB3, 0x52, 0x60, 0x8A, 0x8B, 0xC4, 0x0B, 0xB6,
++    0xC6, 0x19, 0x45, 0x93, 0xF1, 0x13, 0x74, 0xFE, 0xD1, 0xA7, 0x34, 0xF7, 0x57, 0xA1, 0xCD, 0x26,
++    0xAD, 0xF6, 0x8F, 0xB1, 0xEB, 0x89, 0x45, 0xF1, 0xA9, 0xB9, 0x37, 0xC6, 0x15, 0x16, 0xE3, 0x71,
++    0xEE, 0xB7, 0x78, 0xFE, 0x92, 0x7F, 0xA7, 0x97, 0x85, 0x58, 0x3F, 0x75, 0x48, 0xA8, 0x6C, 0x36,
++    0x05, 0xAE, 0xEA, 0x29, 0xB5, 0x5A, 0x78, 0x89, 0x09, 0x7A, 0x2D, 0x51, 0xAC, 0x17, 0x88, 0xBD,
++    0xC3, 0x0F, 0x3E, 0xB0, 0x03, 0x22, 0x8E, 0xE6, 0x67, 0xBF, 0xAE, 0xFD, 0x04, 0xCB, 0xEE, 0x60,
++    0xDF, 0xD0, 0x60, 0x26, 0x88, 0x66, 0x78, 0x01, 0x8D, 0xDA, 0x4F, 0xDF, 0x45, 0x55, 0x80, 0x97,
++    0x2D, 0x3F, 0x3D, 0x25, 0x09, 0xC8, 0x6F, 0x05, 0xB0, 0x1C, 0x67, 0x52, 0x76, 0x42, 0xCA, 0x3F,
++    0x39, 0x36, 0xFA, 0x33, 0x61, 0x07, 0x06, 0x7F, 0x5A, 0x4E, 0xD6, 0xA7, 0x94, 0x3F, 0x0F, 0x9D,
++    0xE3, 0xA5, 0xED, 0x4A, 0x35, 0x6D, 0xE8, 0xFC, 0x54, 0xE1, 0xEF, 0x84, 0xAB, 0x5E, 0x7B, 0x92,
++    0x86, 0xEB, 0x27, 0xA1, 0x4D, 0xDD, 0xD6, 0xC4, 0x11, 0x9A, 0xF9, 0xF9, 0xC8, 0xA4, 0xEC, 0xD4,
++    0x9F, 0x11, 0x9F, 0xB1, 0x95, 0x81, 0x24, 0x90, 0xF9, 0x56, 0xB5, 0x23, 0x01, 0x64, 0x6D, 0x32,
++    0xE2, 0x02, 0xC5, 0xD4, 0x7D, 0x39, 0xD9, 0x69, 0x26, 0x2F, 0x3C, 0x49, 0x20, 0xB5, 0x2B, 0xBB,
++    0xA8, 0x8A, 0x09, 0x65, 0x2B, 0x88, 0xCD, 0x63, 0x38, 0x66, 0x4E, 0x2B, 0xDC, 0xBE, 0x60, 0x2B,
++    0xB8, 0x5D, 0x71, 0xE0, 0x79, 0xEF, 0xB1, 0x68, 0x77, 0x30, 0x5E, 0x62, 0xA3, 0x34, 0x22, 0xEC};
++constexpr u8 kSigExpectedEvenExp3[] = {
++    0x5C, 0x20, 0x8F, 0xC3, 0x5E, 0xF9, 0x33, 0x3C, 0xAA, 0xB2, 0x65, 0x60, 0x5A, 0x54, 0x28, 0x13,
++    0xA1, 0x75, 0x0D, 0xCE, 0x91, 0xEA, 0x20, 0x72, 0x19, 0x58, 0xE4, 0xFA, 0xCE, 0xE7, 0x41, 0x77,
++    0x93, 0xB3, 0xE0, 0x07, 0xD2, 0x28, 0x6B, 0x8D, 0x49, 0x34, 0x3C, 0xF0, 0xD7, 0xD7, 0x4F, 0xC1,
++    0x03, 0xA1, 0xF8, 0x00, 0x7D, 0x05, 0x93, 0xD1, 0x56, 0xD8, 0xFC, 0x01, 0x7D, 0x7D, 0xD5, 0x25,
++    0xEB, 0x0C, 0x06, 0xB9, 0x7A, 0xBC, 0x9D, 0xB7, 0x81, 0xF1, 0x98, 0x10, 0x70, 0xCE, 0x33, 0xE1,
++    0x45, 0x78, 0x47, 0x80, 0x7E, 0xB7, 0x3A, 0xDB, 0x15, 0x66, 0x3D, 0xDC, 0x0C, 0xCE, 0xE5, 0x62,
++    0x8F, 0xE9, 0xB1, 0x8C, 0xA4, 0x38, 0xC2, 0x3B, 0xDB, 0xBF, 0xDE, 0xCE, 0x80, 0x95, 0x39, 0x58,
++    0xA3, 0x54, 0x7C, 0x69, 0x81, 0x8F, 0xCE, 0xF4, 0x20, 0x60, 0x90, 0xC6, 0x68, 0xE8, 0x85, 0x1E,
++    0xB8, 0x12, 0x8E, 0x18, 0xC2, 0x54, 0xCB, 0xC8, 0x8A, 0xC6, 0x18, 0xD3, 0xA2, 0xAD, 0x8D, 0x15,
++    0xA6, 0xDB, 0x71, 0x75, 0xC8, 0x6E, 0xED, 0x28, 0x7E, 0x73, 0xC4, 0xAF, 0x55, 0x03, 0x52, 0x21,
++    0xD8, 0x7D, 0x06, 0xA0, 0x2D, 0x79, 0x77, 0x0C, 0x62, 0x3E, 0x76, 0xB0, 0x6F, 0x31, 0x74, 0xFE,
++    0x13, 0x71, 0x39, 0x9E, 0xCB, 0xC1, 0xF3, 0x67, 0x25, 0xA9, 0x45, 0xCB, 0x51, 0xBA, 0x0F, 0x7E,
++    0x52, 0xA4, 0x20, 0xC5, 0x4F, 0x5F, 0xCF, 0xAC, 0x30, 0xBD, 0x55, 0xEF, 0x89, 0xB2, 0x05, 0x76,
++    0x05, 0x8F, 0x8E, 0x8A, 0x09, 0xD6, 0x36, 0x70, 0xBA, 0x7B, 0x52, 0x8B, 0x98, 0x2F, 0x88, 0xC3,
++    0x9C, 0x35, 0x5D, 0x54, 0xD4, 0x61, 0xD8, 0xAC, 0x2A, 0xD6, 0xA0, 0x71, 0x5B, 0xA0, 0x83, 0xEE,
++    0x5B, 0xB5, 0x2C, 0x0F, 0x2C, 0x33, 0x9A, 0x27, 0xA4, 0xE7, 0x78, 0xB6, 0xBE, 0x6D, 0xCC, 0x8A};
+ 
+ std::vector<u8> Bytes(std::span<const u8> data) {
+   return std::vector<u8>(data.begin(), data.end());
+@@ -225,90 +293,125 @@
+                                              CopyToGuest(c, salt), CopyToGuest(c, key)});
+ }
+ 
++u32 Create(Caller& c, u32 sig, const std::vector<u8>& key) {
++  return c.Kernel("XeCryptBnQwBeSigCreate",
++                  {sig, CopyToGuest(c, kSigHash), CopyToGuest(c, kSigSalt), CopyToGuest(c, key)});
++}
++
++void CheckSignedChain(Caller& c, const std::vector<u8>& prv, const std::vector<u8>& pub) {
++  const u32 block = c.Alloc(0x100);
++  REQUIRE(Create(c, block, prv) == 1);
++  const u32 sig = c.Alloc(0x100);
++  REQUIRE(c.Kernel("XeCryptBnQwNeRsaPrvCrypt", {block, sig, CopyToGuest(c, prv)}) == 1);
++  const std::vector<u8> signature = ReadBytes(c, sig, 0x100);
++
++  const u32 hash = CopyToGuest(c, kSigHash);
++  const u32 salt = CopyToGuest(c, kSigSalt);
++  const u32 key = CopyToGuest(c, pub);
++  CHECK(c.Kernel("XeCryptBnQwBeSigVerify", {sig, hash, salt, key}) == 1);
++  CHECK(ReadBytes(c, sig, 0x100) == signature);
++
++  for (const u32 bit : {u32{0}, u32{7}, u32{800}, u32{1500}, u32{2047}}) {
++    INFO(bit);
++    std::vector<u8> flipped = signature;
++    flipped[bit / 8] ^= static_cast<u8>(1u << (bit % 8));
++    CHECK(Verify(c, flipped, kSigHash, kSigSalt, pub) == 0);
++  }
++  std::vector<u8> changed_hash = Bytes(kSigHash);
++  changed_hash[3] ^= 0x10;
++  CHECK(Verify(c, signature, changed_hash, kSigSalt, pub) == 0);
++  std::vector<u8> changed_salt = Bytes(kSigSalt);
++  changed_salt[9] ^= 0x01;
++  CHECK(Verify(c, signature, kSigHash, changed_salt, pub) == 0);
++}
++
++void CheckRejectedKey(Caller& c, const std::vector<u8>& key) {
++  const std::vector<u8> pattern(0x100, 0xA5);
++  const u32 sig = CopyToGuest(c, pattern);
++  CHECK(Create(c, sig, key) == 0);
++  CHECK(ReadBytes(c, sig, 0x100) == pattern);
++  CHECK(Verify(c, Bytes(kBareBlockSig), kSigHash, kSigSalt, key) == 0);
++}
++
+ }  // namespace
+ 
+-REX_TEST_CASE("XeCryptBnQwBeSigCreate signs the formatted block with the private key",
++REX_TEST_CASE("XeCryptBnQwBeSigCreate writes the block times the Montgomery factor",
+               "[kernel][crypt]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
+     const u32 sig = c.Alloc(0x100);
+-    CHECK(
+-        c.Kernel("XeCryptBnQwBeSigCreate", {sig, CopyToGuest(c, kSigHash), CopyToGuest(c, kSigSalt),
+-                                            CopyToGuest(c, kSigPrvKey)}) == 1);
++    CHECK(Create(c, sig, Bytes(kSigPrvKey)) == 1);
+     CHECK(ReadBytes(c, sig, 0x100) == Bytes(kSigExpected));
++    const u32 sig_exp3 = c.Alloc(0x100);
++    CHECK(Create(c, sig_exp3, Bytes(kSigPrvKeyExp3)) == 1);
++    CHECK(ReadBytes(c, sig_exp3, 0x100) == Bytes(kSigExpectedExp3));
+   });
+ }
+ 
+-REX_TEST_CASE("XeCryptBnQwBeSigVerify accepts what XeCryptBnQwBeSigCreate produces",
+-              "[kernel][crypt]") {
++REX_TEST_CASE("XeCryptBnQwBeSigCreate takes a public key", "[kernel][crypt]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
+     const u32 sig = c.Alloc(0x100);
+-    REQUIRE(
+-        c.Kernel("XeCryptBnQwBeSigCreate", {sig, CopyToGuest(c, kSigHash), CopyToGuest(c, kSigSalt),
+-                                            CopyToGuest(c, kSigPrvKey)}) == 1);
+-    const std::vector<u8> signature = ReadBytes(c, sig, 0x100);
+-    const std::vector<u8> pub = Bytes(kSigPubKey);
+-    CHECK(Verify(c, signature, kSigHash, kSigSalt, pub) == 1);
++    CHECK(Create(c, sig, Bytes(kSigPubKey)) == 1);
++    CHECK(ReadBytes(c, sig, 0x100) == Bytes(kSigExpected));
++    const u32 sig_exp3 = c.Alloc(0x100);
++    CHECK(Create(c, sig_exp3, Bytes(kSigPubKeyExp3)) == 1);
++    CHECK(ReadBytes(c, sig_exp3, 0x100) == Bytes(kSigExpectedExp3));
+   });
+ }
+ 
+-REX_TEST_CASE("XeCryptBnQwBeSigCreate and XeCryptBnQwBeSigVerify work with an exponent of 3",
+-              "[kernel][crypt]") {
++REX_TEST_CASE("XeCryptBnQwBeSigCreate takes an even modulus", "[kernel][crypt]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
++    std::vector<u8> key = Bytes(kSigPubKey);
++    key[23] &= 0xFE;
+     const u32 sig = c.Alloc(0x100);
+-    REQUIRE(
+-        c.Kernel("XeCryptBnQwBeSigCreate", {sig, CopyToGuest(c, kSigHash), CopyToGuest(c, kSigSalt),
+-                                            CopyToGuest(c, kSigPrvKeyExp3)}) == 1);
+-    const std::vector<u8> signature = ReadBytes(c, sig, 0x100);
+-    CHECK(signature == Bytes(kSigExpectedExp3));
+-    const std::vector<u8> pub = Bytes(kSigPubKeyExp3);
+-    CHECK(Verify(c, signature, kSigHash, kSigSalt, pub) == 1);
+-    std::vector<u8> flipped = signature;
+-    flipped[100] ^= 0x04;
+-    CHECK(Verify(c, flipped, kSigHash, kSigSalt, pub) == 0);
+-    CHECK(Verify(c, Bytes(kSigExpected), kSigHash, kSigSalt, pub) == 0);
++    CHECK(Create(c, sig, key) == 1);
++    CHECK(ReadBytes(c, sig, 0x100) == Bytes(kSigExpectedEven));
++    std::vector<u8> key_exp3 = Bytes(kSigPubKeyExp3);
++    key_exp3[23] &= 0xFE;
++    const u32 sig_exp3 = c.Alloc(0x100);
++    CHECK(Create(c, sig_exp3, key_exp3) == 1);
++    CHECK(ReadBytes(c, sig_exp3, 0x100) == Bytes(kSigExpectedEvenExp3));
+   });
+ }
+ 
+-REX_TEST_CASE("XeCryptBnQwBeSigVerify rejects a single changed bit", "[kernel][crypt]") {
++REX_TEST_CASE("XeCryptBnQwBeSigVerify accepts the private operation on the created block",
++              "[kernel][crypt]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
+-    const std::vector<u8> signature = Bytes(kSigExpected);
+-    const std::vector<u8> pub = Bytes(kSigPubKey);
+-    for (const u32 bit : {u32{0}, u32{7}, u32{800}, u32{1500}, u32{2047}}) {
+-      INFO(bit);
+-      std::vector<u8> flipped = signature;
+-      flipped[bit / 8] ^= static_cast<u8>(1u << (bit % 8));
+-      CHECK(Verify(c, flipped, kSigHash, kSigSalt, pub) == 0);
+-    }
+-    std::vector<u8> hash = Bytes(kSigHash);
+-    hash[3] ^= 0x10;
+-    CHECK(Verify(c, signature, hash, kSigSalt, pub) == 0);
+-    std::vector<u8> salt = Bytes(kSigSalt);
+-    salt[9] ^= 0x01;
+-    CHECK(Verify(c, signature, kSigHash, salt, pub) == 0);
++    CheckSignedChain(c, Bytes(kSigPrvKey), Bytes(kSigPubKey));
++    CheckSignedChain(c, Bytes(kSigPrvKeyExp3), Bytes(kSigPubKeyExp3));
+   });
+ }
+ 
++REX_TEST_CASE("XeCryptBnQwBeSigVerify rejects a signature of the bare block", "[kernel][crypt]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    CHECK(Verify(c, Bytes(kBareBlockSig), kSigHash, kSigSalt, Bytes(kSigPubKey)) == 0);
++    CHECK(Verify(c, Bytes(kBareBlockSigExp3), kSigHash, kSigSalt, Bytes(kSigPubKeyExp3)) == 0);
++  });
++}
++
+ REX_TEST_CASE("XeCryptBnQwBeSigVerify and XeCryptBnQwBeSigCreate reject unsupported keys",
+               "[kernel][crypt]") {
+   KernelFixture fixture;
+   fixture.RunOnGuestThread([](Caller& c) {
+-    const std::vector<u8> signature = Bytes(kSigExpected);
+-    std::vector<u8> pub = Bytes(kSigPubKey);
+-    pub[7] = 5;
+-    CHECK(Verify(c, signature, kSigHash, kSigSalt, pub) == 0);
+-    pub = Bytes(kSigPubKey);
+-    pub[3] = 0x10;
+-    CHECK(Verify(c, signature, kSigHash, kSigSalt, pub) == 0);
+-
+-    std::vector<u8> prv = Bytes(kSigPrvKey);
+-    prv[3] = 0x10;
+-    const u32 sig = c.Alloc(0x100);
+-    CHECK(c.Kernel("XeCryptBnQwBeSigCreate", {sig, CopyToGuest(c, kSigHash),
+-                                              CopyToGuest(c, kSigSalt), CopyToGuest(c, prv)}) == 0);
+-    CHECK(ReadBytes(c, sig, 0x100) == std::vector<u8>(0x100, 0));
++    for (const u8 exponent : {u8{17}, u8{0}}) {
++      INFO(u32{exponent});
++      std::vector<u8> key = Bytes(kSigPubKey);
++      key[5] = 0;
++      key[7] = exponent;
++      CheckRejectedKey(c, key);
++    }
++    std::vector<u8> small = Bytes(kSigPubKey);
++    small[3] = 0x10;
++    CheckRejectedKey(c, small);
++    std::vector<u8> even = Bytes(kSigPubKey);
++    even[23] &= 0xFE;
++    CHECK(Verify(c, Bytes(kBareBlockSig), kSigHash, kSigSalt, even) == 0);
++    std::vector<u8> zero = Bytes(kSigPubKey);
++    std::fill(zero.begin() + 16, zero.end(), u8{0});
++    CheckRejectedKey(c, zero);
+   });
+ }
+--- a/tests/unit/kernel/files_test.cpp
++++ b/tests/unit/kernel/files_test.cpp
+@@ -1778,6 +1778,67 @@
+   });
+ }
+ 
++REX_TEST_CASE("files: a gathered write stores the pages of its segments", "[kernel][files]") {
++  KernelFixture fixture(
++      [](const std::filesystem::path& root) { WriteScratch(root, "gather.bin", 16); });
++  MountScratch(fixture);
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 handle = OpenScratch(c, "scratch:\\gather.bin", 0x20);
++    const u32 block = PrefilledBlock(c);
++    const u32 first = c.Alloc(0x1000);
++    const u32 second = c.Alloc(0x1000);
++    const u32 segments = c.Alloc(8);
++    c.Store32(segments, second);
++    c.Store32(segments + 4, first);
++    c.Store32(first, 0x11111111);
++    c.Store32(second, 0x22222222);
++    c.Store32(second + 0xFFC, 0x33333333);
++    CHECK(c.Kernel("NtWriteFileGather",
++                   {handle, 0, 0, 0, block, segments, 0x1004, c.AllocQuad(0)}) == 0);
++    CHECK(c.Load32(block + 4) == 0x1004);
++    const u32 buffer = c.Alloc(0x1004);
++    CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 0x1004, c.AllocQuad(0)}) == 0);
++    CHECK(c.Load32(buffer) == 0x22222222);
++    CHECK(c.Load32(buffer + 0xFFC) == 0x33333333);
++    CHECK(c.Load32(buffer + 0x1000) == 0x11111111);
++    CHECK(c.Kernel("NtClose", {handle}) == 0);
++  });
++}
++
++REX_TEST_CASE("files: offset 0 is the start of the file and moves the position",
++              "[kernel][files]") {
++  KernelFixture fixture([](const std::filesystem::path& root) {
++    std::filesystem::create_directories(root / "scratch");
++    std::ofstream out(root / "scratch" / "zero.bin", std::ios::binary);
++    const char bytes[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
++    out.write(bytes, sizeof(bytes));
++  });
++  MountScratch(fixture);
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 handle = OpenScratch(c, "scratch:\\zero.bin", 0x20);
++    const u32 block = PrefilledBlock(c);
++    const u32 buffer = c.Alloc(4);
++    const u32 segments = c.Alloc(8);
++    c.Store32(segments, buffer);
++    const auto read = [&](u32 offset) {
++      CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 4, offset}) == 0);
++      return c.Load32(buffer);
++    };
++    CHECK(read(c.AllocQuad(4)) == 0x04050607);
++    CHECK(c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, block, segments, 4, c.AllocQuad(0)}) ==
++          0);
++    CHECK(c.Load32(buffer) == 0x00010203);
++    CHECK(read(0) == 0x04050607);
++    CHECK(read(c.AllocQuad(0)) == 0x00010203);
++    CHECK(read(c.AllocQuad(-2)) == 0x04050607);
++    c.Store32(buffer, 0xAABBCCDD);
++    CHECK(c.Kernel("NtWriteFile", {handle, 0, 0, 0, block, buffer, 4, c.AllocQuad(0)}) == 0);
++    CHECK(read(0) == 0x04050607);
++    CHECK(read(c.AllocQuad(0)) == 0xAABBCCDD);
++    CHECK(c.Kernel("NtClose", {handle}) == 0);
++  });
++}
++
+ REX_TEST_CASE("files: an unbuffered async read still queues its APC", "[kernel][files][apc]") {
+   KernelFixture fixture(
+       [](const std::filesystem::path& root) { WriteScratch(root, "ua.bin", 1024); });
+--- a/tests/unit/kernel/net_test.cpp
++++ b/tests/unit/kernel/net_test.cpp
+@@ -1327,6 +1327,16 @@
+   return result;
+ }
+ 
++u32 ReadFlagOption(Caller& c, u32 socket, u32 name) {
++  const u32 option = c.Alloc(4);
++  const u32 option_length = c.Alloc(4);
++  c.Store32(option, 0xFFFFFFFF);
++  c.Store32(option_length, 8);
++  REQUIRE(c.XAM("NetDll_getsockopt", {0, socket, kSolSocket, name, option, option_length}) == 0);
++  CHECK(c.Load32(option_length) == 4);
++  return c.Load32(option);
++}
++
+ }  // namespace
+ 
+ REX_TEST_CASE("net: getsockname reports the bound port of a datagram socket with INADDR_ANY",
+@@ -1558,6 +1568,40 @@
+     constexpr u32 kWSAEFAULT = 0x271E;
+     CHECK(GetOption(c, stream, kSolSocket, kSoRcvBuf, &value, 2) == kSocketError);
+     CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEFAULT);
++
++    CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
++    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
++  });
++}
++
++REX_TEST_CASE("net: options 0x5801 and 0x5802 read 1 after a set of a nonzero value",
++              "[kernel][net][sockopt]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
++    const u32 stream = c.XAM("NetDll_socket", {0, 2, 1, 6});
++    REQUIRE(stream != kSocketError);
++
++    constexpr u32 kWSAEFAULT = 0x271E;
++    for (const u32 name : {u32{0x5801}, u32{0x5802}}) {
++      INFO(name);
++      const u32 other = name ^ 0x0003;
++      CHECK(ReadFlagOption(c, stream, name) == 0);
++      for (const u32 set : {u32{1234}, u32{2}}) {
++        REQUIRE(SetOption(c, stream, kSolSocket, name, set) == 0);
++        CHECK(ReadFlagOption(c, stream, name) == 1);
++      }
++      CHECK(ReadFlagOption(c, stream, other) == 0);
++      CHECK(SetOption(c, stream, kSolSocket, name, 0, 2) == 0);
++      CHECK(ReadFlagOption(c, stream, name) == 1);
++
++      u32 value = 0;
++      CHECK(GetOption(c, stream, kSolSocket, name, &value, 2) == kSocketError);
++      CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEFAULT);
++
++      REQUIRE(SetOption(c, stream, kSolSocket, name, 0) == 0);
++      CHECK(ReadFlagOption(c, stream, name) == 0);
++    }
+ 
+     CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
+     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+--- a/tests/unit/kernel/rtl_string_test.cpp
++++ b/tests/unit/kernel/rtl_string_test.cpp
+@@ -460,3 +460,24 @@
+     }
+   });
+ }
++
++REX_TEST_CASE("rtl strings: a Unicode character changes its case", "[kernel][rtl]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    constexpr u32 kPairs[][2] = {{'A', 'a'},       {'Z', 'z'},       {0xC4, 0xE4},
++                                 {0x391, 0x3B1},   {0x410, 0x430},   {0x401, 0x451},
++                                 {0x100, 0x101},   {0x139, 0x13A},   {0xFF21, 0xFF41}};
++    for (const auto& [upper, lower] : kPairs) {
++      CAPTURE(upper);
++      CHECK(c.Kernel("RtlUpcaseUnicodeChar", {lower}) == upper);
++      CHECK(c.Kernel("RtlUpcaseUnicodeChar", {upper}) == upper);
++      CHECK(c.Kernel("RtlDowncaseUnicodeChar", {upper}) == lower);
++      CHECK(c.Kernel("RtlDowncaseUnicodeChar", {lower}) == lower);
++    }
++    for (const u32 other : {u32{'1'}, u32{'_'}, 0xD7u, 0xF7u, 0x3C2u, 0x3042u}) {
++      CAPTURE(other);
++      CHECK(c.Kernel("RtlUpcaseUnicodeChar", {other}) == other);
++      CHECK(c.Kernel("RtlDowncaseUnicodeChar", {other}) == other);
++    }
++  });
++}
+--- a/tests/unit/kernel/sync_test.cpp
++++ b/tests/unit/kernel/sync_test.cpp
+@@ -966,6 +966,27 @@
+   });
+ }
+ 
++REX_TEST_CASE("events: a header the title writes again gets a new state", "[kernel][events]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    const u32 event = c.Alloc(0x10);
++    const auto initialize = [&](u32 signaled) {
++      c.Store32(event, 0);
++      c.Store32(event + 4, signaled);
++      c.Store32(event + 8, event + 8);
++      c.Store32(event + 12, event + 8);
++    };
++    initialize(0);
++    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, Poll(c)}) == kTimeout);
++    c.Kernel("KeSetEvent", {event, 0, 0});
++    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, Poll(c)}) == 0);
++    initialize(0);
++    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, Poll(c)}) == kTimeout);
++    initialize(1);
++    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, Poll(c)}) == 0);
++  });
++}
++
+ REX_TEST_CASE("events: a block re-initialized as a semaphore can be waited on",
+               "[kernel][events]") {
+   KernelFixture fixture;
+--- a/tests/unit/kernel/xma_decoder_test.cpp
++++ b/tests/unit/kernel/xma_decoder_test.cpp
+@@ -26,6 +26,7 @@
+ #include <rex/logging/logger.h>
+ #include <rex/ppc/mmio.h>
+ #include <rex/kernel/title_runtime.h>
++#include <rex/kernel/title_sound.h>
+ 
+ #include "../kernel/kernel_fixture.h"
+ #include "kernel/title_state.h"
+@@ -599,6 +600,49 @@
+   const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+   CHECK(after.output_buffer_write_offset == 0);
+   CHECK(after.output_buffer_valid == 1);
++}
++
++REX_TEST_CASE("A title can ask for an empty output buffer to end when nothing is written",
++              "[kernel]") {
++  rex::kernel::empty_sound_buffer_ends = true;
++  rex::test::KernelFixture fixture;
++  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
++  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
++  const rex::u32 in_addr = AllocPhysicalZero(memory, 2048);
++  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
++  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
++  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
++  REQUIRE(in_phys != UINT32_MAX);
++  REQUIRE(out_phys != UINT32_MAX);
++
++  // A packet with skip_count 0xFF holds no decodable frame.
++  auto* pkt = memory->TranslateVirtual<rex::u8*>(in_addr);
++  pkt[3] = 0xFF;
++
++  auto ctx = std::make_unique<rex::kernel::XMAContext>();
++  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
++  ctx->SetAllocated(true);
++
++  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
++  init.input_buffer_0_ptr = in_phys;
++  init.input_buffer_0_packet_count = 1;
++  init.input_buffer_0_valid = 1;
++  init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
++  init.output_buffer_ptr = out_phys;
++  init.output_buffer_block_count = 8;
++  init.output_buffer_read_offset = 0;
++  init.output_buffer_write_offset = 0;
++  init.output_buffer_valid = 1;
++  init.subframe_decode_count = 1;
++  init.Store(memory->TranslateVirtual(ctx_addr));
++
++  ctx->Enable();
++  REQUIRE(ctx->Work());
++
++  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
++  CHECK(after.output_buffer_write_offset == 0);
++  rex::kernel::empty_sound_buffer_ends = false;
++  CHECK(after.output_buffer_valid == 0);
+ }
+ 
+ REX_TEST_CASE("XMAContext::Work clears output_buffer_valid when writes fill and wrap the ring",
+--- a/tests/unit/ui/xam_prompt_test.cpp
++++ b/tests/unit/ui/xam_prompt_test.cpp
+@@ -201,6 +201,25 @@
+   });
+ }
+ 
++REX_TEST_CASE("A page of the console guide opens and closes", "[ui][xam]") {
++  rex::test::KernelFixture fixture;
++  fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
++    CHECK(caller.XAM("XamShowGamerCardUIForXUID", {1, 2}) == 0);
++    CHECK(caller.XAM("XamShowFriendsUI", {1}) == 0);
++    const rex::u32 overlapped = caller.Alloc(0x1C);
++    const rex::u32 result_ptr = caller.Alloc(4);
++    caller.Store32(result_ptr, 0xDEADBEEF);
++    CHECK(caller.XAM("XamShowMarketplaceDownloadItemsUI",
++                     {0, 0, caller.Alloc(8), 1, result_ptr, overlapped}) ==
++          rex::kernel::X_ERROR_IO_PENDING);
++    for (int i = 0; i < 200 && caller.Load32(overlapped) == rex::kernel::X_ERROR_IO_PENDING; ++i) {
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++    CHECK(caller.Load32(overlapped) == 0);
++    CHECK(caller.Load32(result_ptr) == 0);
++  });
++}
++
+ REX_TEST_CASE("XamShowKeyboardUI without a ui copies the default text", "[ui][xam]") {
+   rex::test::KernelFixture fixture;
+   fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
