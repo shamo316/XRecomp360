@@ -22,7 +22,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **One button:** choose a game and press Start. The app recompiles it, builds the PS5 program, packs it and checks the `.pkg`.
 - **Queue:** choose many games at once. They are made one after another, and a game that fails does not stop the others.
 - **Fixes come by themselves:** the app adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. For about 100 games it knows a reported problem, and sets what helps or warns.
-- **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, where the app can find their button pictures. A switch turns it off.
+- **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, and L1, R1, L2 and R2 in place of LB, RB, LT and RT, where the app can find their button pictures. A switch turns it off.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
@@ -82,7 +82,7 @@ The app looks for a new version when it opens and shows a banner with **Update a
 
 The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page of the Mac app. Each game on a console needs its own app id. A game made on both a Mac and a PC gets two, so the PS5 shows it twice, with separate saves. Stay with one computer for each game.
 
-Games that keep A, B, X and Y as small pictures, together in a larger one, or in Flash menus show cross, circle, square and triangle instead. Other games look as before. The switch **Show PS5 buttons in place of A, B, X and Y**, which each chosen game has on the Make .pkg page, turns this off.
+Games that keep A, B, X and Y as small pictures, together in a larger one, or in Flash menus show cross, circle, square and triangle instead, and L1, R1, L2 and R2 where LB, RB, LT and RT stand beside them. Other games look as before. The switch **Show PS5 buttons in place of A, B, X and Y**, which each chosen game has on the Make .pkg page, turns this off.
 
 If a game runs too fast on the PS5, choose it again, turn on **Hold at 30 pictures a second** on the Make .pkg page and press Start. If it stopped, **Repair from game.log…** can add a function that ReXGlue had missed, or a setting that helps.
 

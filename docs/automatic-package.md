@@ -401,7 +401,13 @@ Two games have icons made for them by hand, see below. For every other game the 
   - A movie often holds the PlayStation buttons as well, each under a name such as `360_A` and `PS3_A`. They get each other's name, so the game asks for its A and gets the cross. This is done for A, B, X and Y only.
   - In a movie without them, each round shape is drawn small and compared with the letters. When letter and usual colour agree, a cross, circle, square or triangle is written in its place (`movie_shapes.cpp`).
 - These three points are in `rexglue-0.16.1.z-zzzzzzzzzzzz-movie-buttons.patch`.
-- Not found: a single button in a picture of a new kind, buttons that touch something else outside of such a grid, tilted or grey ones in movies, buttons written as text, LB, RB, LT, RT, Start and Back, and pictures in films. Such a game looks as before, or has some new and some old icons.
+- LB, RB, LT and RT become L1, R1, L2 and R2 (`rexglue-0.16.1.z-zzzzzzzzzzzzzz-button-signs.patch`, `button_label.h`). The program reads the two letters on each plate, bright, dark, or as holes. A sign counts only when the other side, of the same size, is there too, and next to A, B, X and Y of the same game:
+  - in a larger picture that holds the buttons. In a font, where each sign fills a cell of a grid, a sign may touch the one in the row below.
+  - as a small picture of its own, when both sides and at least one of A, B, X and Y were seen.
+  - in a movie, when the sign has a name with "360" or "Xbox" and nothing but LB, RB, LT, RT, Start or Back in it. There the letters are drawn over in the same place and colour. Start becomes three lines, and Back the outline of a touch pad.
+- A button that is only a ring and a letter, with nothing between them, is found as well.
+- When one kind of button is known, a few letters are enough to change a picture. Such a picture could keep the one button that is hard to read. Now its row is looked at as a whole first. Portal 2 kept its red B when it was started a second time.
+- Not found: a single button in a picture of a new kind, buttons that touch something else outside of such a grid, tilted or grey ones in movies, buttons written as text, the arrows of Start and Back in pictures, because they can also mean the next page, the names of the sticks, controllers shown as a whole, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
 Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. On a console, version 0.4.4 left the Xbox buttons in Assassin's Creed II, because they are upside down. The repair for that, and the other games below, were not seen on a console yet.
 
@@ -420,7 +426,19 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Mass Effect | In Flash movies, as shapes. Cross at "Talk" and "Continue", circle at "Resume" and "Back". Help texts still name A, X and Y as words, and a tilted Y and Back in the display during play stay |
 | Red Dead Redemption | A small picture with four touching buttons, and small pictures. Square, triangle and cross in the start menu, cross at "Continue" |
 | The Orange Box | Four touching buttons in a larger picture. Circle and cross in the menu of Half-Life 2 |
-| Need for Speed: Most Wanted | Small pictures without colours. The first menus only have A and B and keep them, until a menu with Y was opened once. Circle, cross and triangle from then on, and from the next start on at once |
+| Need for Speed: Most Wanted | Small pictures without colours. The first menus only have A and B. The program knows these two by a checksum of 8 bytes each, so circle and cross show from the first menu on. Up to version 0.6.0 they waited for a menu with Y |
+
+On 29 December 2026 the search also went through menu pictures taken from the discs of games, on a Mac. The last column says what was then seen in the running game there. No console has shown these yet.
+
+| Game | Result with the pictures from the disc | Seen in the running game |
+|---|---|---|
+| Portal 2, The Orange Box | The font of the buttons: A, B, X, Y, LB, RB, LT and RT. The arrows of Start and Back, LS and RS stay, and so does the picture of the controller in Portal 2 | Cross and circle in the menus, in Portal 2 on the second start too. All eight signs were changed, L1, R1, L2 and R2 were not reached |
+| Resident Evil 5 | The picture with all signs: A, B, X, Y, LB, RB, LT and RT. Start, Back and the sticks stay | Cross and circle in the first questions. All eight were changed |
+| Forza Horizon | 1,061 small pictures: the 17 with A, B, X, Y, LB, RB, LT or RT changed, in three styles, and no other one | Not run |
+| Skyrim | 11 movies: LB, RB, LT, RT, Start and Back | L2 and R2 in the journal |
+| Bayonetta | A sheet of 2048x2048 points with each of the four signs twice | Cross and circle in the menus and in the pause menu. L1, R1, L2 and R2 were changed and not reached |
+
+Among 1,192 pictures saved while other games ran, nothing was taken for LB, RB, LT or RT that is not one.
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
 
