@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -273,7 +274,7 @@ rex::IModule* Get(rex::CreateInterfaceFn create) {
 }
 
 std::atomic<int> exit_reason = -1;  // set when the program ends
-std::filesystem::path program_folder;  // holds the folder game, and disc2 and so on when the game has more discs
+std::filesystem::path program_folder;  // holds the folder game, disc2 and so on when the game has more discs, and addons when it has add-ons
 
 class RecompiledApp : public rex::app::TitleApp {
  public:
@@ -292,7 +293,7 @@ class RecompiledApp : public rex::app::TitleApp {
   }
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     if (auto base = TitleApp::OnTitleLaunch(title); !base) return base;
-    AddContentOfDiscs(title);
+    AddContent(title);
     return rex::Ok();
   }
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
@@ -311,9 +312,20 @@ class RecompiledApp : public rex::app::TitleApp {
   }
 
   /// Some discs hold extra content that the game would copy to the hard drive, which can be larger than the console's space for
-  /// saves. It is registered at its place on the disc instead, so that the game finds it installed.
-  void AddContentOfDiscs(rex::kernel::TitleRuntime& title) {
+  /// saves. It is registered at its place on the disc instead, so that the game finds it installed. The add-ons that the app put into
+  /// the folder addons get the same, as they are: the name of the file is the name under which a game asks for one again.
+  void AddContent(rex::kernel::TitleRuntime& title) {
     std::error_code error;
+    auto& content = title.GetContentManager();
+    std::set<std::string> added;
+    const auto add = [&](const std::filesystem::path& file, const char* kind) {
+      std::error_code ignored;
+      if (!file.filename().string().starts_with(".") && std::filesystem::is_regular_file(file, ignored)) {
+        const auto one = content.InstallContent(file, {.require_running_title = false, .extract = false});
+        if (one) Say("%s is used from there: %s", kind, file.filename().c_str()), added.insert(one->GetFileName());
+        else Say("%s is left out: %s, %s", kind, file.filename().c_str(), one.error().message.c_str());
+      }
+    };
     std::vector<std::filesystem::path> discs = {program_folder / "game"};
     for (int disc = 1; disc <= 9; ++disc) discs.push_back(program_folder / ("disc" + std::to_string(disc)));
     for (const auto& disc : discs) {
@@ -321,13 +333,15 @@ class RecompiledApp : public rex::app::TitleApp {
       if (shared.empty()) continue;
       for (const auto& owner : std::filesystem::directory_iterator(shared, error)) {
         const auto packages = owner.path() / "00000002";  // content for a game, not an update of the console
-        for (const auto& file : std::filesystem::directory_iterator(packages, error)) {
-          if (!file.is_regular_file(error)) continue;
-          const auto added = title.GetContentManager().InstallContent(file.path(), {.require_running_title = false, .extract = false});
-          if (added) Say("Content on the disc is used from there: %s", file.path().filename().c_str());
-          else Say("Content on the disc is left out: %s, %s", file.path().filename().c_str(), added.error().message.c_str());
-        }
+        for (const auto& file : std::filesystem::directory_iterator(packages, error)) add(file.path(), "Content on the disc");
       }
+    }
+    for (const auto& file : std::filesystem::directory_iterator(program_folder / "addons", error)) add(file.path(), "An add-on");
+    // An earlier package of this game can have had more of them. Their entries lie with the saves, and the game would find one that does not open.
+    for (const auto& old : content.ListInstalledPackages(rex::kernel::kRunningTitleID)) {
+      if (!old.in_place || added.contains(old.data.GetFileName())) continue;
+      const bool gone = bool(content.DeleteContent(0, old.data));
+      Say("An add-on is no longer in the package%s: %s", gone ? "" : ", but its entry stays", old.data.GetFileName().c_str());
     }
   }
 };

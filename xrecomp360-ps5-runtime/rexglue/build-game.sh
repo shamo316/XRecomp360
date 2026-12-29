@@ -26,8 +26,8 @@ SET="REXGLUE_VERSION=$VERSION MAIN=game_main.cpp HOOKS=$HOOKS APP_ID=$APP_ID"
 if [ "$6" = test ]; then
   share() { cp -Rl "$1" "$T/$2" 2>/dev/null || { mkdir "$T/$2"; (cd "$1" && find . -type d -exec mkdir -p "$T/$2/{}" \; && find . -type f -exec ln "{}" "$T/$2/{}" \;); }; }
   share "$FILES" game
-  # Other discs lie next to the game's folder, as in the app for the console.
-  for disc in "$(dirname "$FILES")"/disc[1-9]; do [ ! -d "$disc" ] || share "$disc" "$(basename "$disc")"; done
+  # Other discs and add-ons lie next to the game's folder, as in the app for the console.
+  for disc in "$(dirname "$FILES")"/disc[1-9] "$(dirname "$FILES")/addons"; do [ ! -d "$disc" ] || share "$disc" "$(basename "$disc")"; done
   "$VM/vm.sh" x64 env $SET $TEST_SETTINGS sh $P/rexglue/tests/run.sh "$SDK" $P/project/generated/default "$GAME" "/shared/$N/game" /root/ps5gamelinux
 else
   "$VM/vm.sh" x64 env $SET APP_TITLE="$TITLE" APP_VERSION="${APP_VERSION:-unknown}" APP_PLATFORM="${APP_PLATFORM:-Mac}" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh "$SDK" $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan
