@@ -13,6 +13,9 @@ public protocol ProjectStoring: AnalysisStoring {
     func setActiveProject(_ id: UUID?) async throws
     /// Records what a disc says about the game of a project, so that a later project of the same game gets the same app id.
     func rememberGame(_ disc: GameDisc, for id: UUID) async throws
+    /// The version number of the last package with this app id. It stays when the project is removed, because the console may still have the game.
+    func lastNumber(of appID: String) async throws -> String?
+    func keepNumber(_ number: String, of appID: String) async throws
 
     func load(_ id: UUID) async throws -> Project
     func openExisting(at folder: URL) async throws -> Project
@@ -56,6 +59,7 @@ public actor ProjectStore: ProjectStoring {
                 if project.gameSource != nil { try? remember(project, source, isUsed: false) }
                 summary.displayName = project.displayName
                 summary.state = .ready(presence(of: source))
+                summary.made = PS5Output(project).made
             } catch {
                 summary.state = .unavailable(reason: (error as? AppError)?.explanation ?? error.localizedDescription)
             }
@@ -70,6 +74,15 @@ public actor ProjectStore: ProjectStoring {
     public func rememberGame(_ disc: GameDisc, for id: UUID) throws {
         let (project, source) = try database(id).load()
         try remember(project, source, disc: disc)
+    }
+
+    public func lastNumber(of appID: String) throws -> String? { try library().packageNumbers()[appID] }
+
+    public func keepNumber(_ number: String, of appID: String) throws {
+        let library = try library()
+        var all = try library.packageNumbers()
+        all[appID] = GameVersion.higher(all[appID], number)
+        try library.setPackageNumbers(all)
     }
 
     /// Without `isUsed`, a game that is known already keeps its place in the order.

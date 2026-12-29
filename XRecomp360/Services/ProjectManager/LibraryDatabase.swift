@@ -62,14 +62,21 @@ struct LibraryDatabase {
     // MARK: App ids
 
     /// The games of all projects so far, the one used last at the end.
-    func knownGames() throws -> [KnownGame] {
-        guard let text = try connection.query("SELECT value FROM app_state WHERE key = 'known_games';").first?["value"]?.text else { return [] }
-        return (try? JSONDecoder().decode([KnownGame].self, from: Data(text.utf8))) ?? []
+    func knownGames() throws -> [KnownGame] { try state("known_games") ?? [] }
+    func setKnownGames(_ games: [KnownGame]) throws { try setState("known_games", games) }
+
+    /// The version number of the last package of each app id.
+    func packageNumbers() throws -> [String: String] { try state("package_numbers") ?? [:] }
+    func setPackageNumbers(_ numbers: [String: String]) throws { try setState("package_numbers", numbers) }
+
+    private func state<Value: Decodable>(_ key: String) throws -> Value? {
+        guard let text = try connection.query("SELECT value FROM app_state WHERE key = ?;", [.text(key)]).first?["value"]?.text else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: Data(text.utf8))
     }
 
-    func setKnownGames(_ games: [KnownGame]) throws {
-        let text = String(decoding: try JSONEncoder().encode(games), as: UTF8.self)
-        try connection.query("INSERT INTO app_state (key, value) VALUES ('known_games', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value;", [.text(text)])
+    private func setState(_ key: String, _ value: some Encodable) throws {
+        let text = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        try connection.query("INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value;", [.text(key), .text(text)])
     }
 
     // MARK: SDKs

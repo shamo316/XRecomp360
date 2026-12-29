@@ -24,6 +24,7 @@ struct ProjectDetailView: View {
                 if case .unavailable(let reason) = summary.state {
                     WarningPanel(message: "\(reason) If you moved the project, use Open Existing Project to choose its new folder.", isError: true)
                 }
+                if let made = summary.made { MadeWithLine(made: made) }
                 if let project, project.id == summary.id {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 6) {
                         row("Description", project.details.isEmpty ? "None" : project.details)

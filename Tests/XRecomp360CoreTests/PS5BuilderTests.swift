@@ -126,6 +126,76 @@ import Testing
         #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind")
     }
 
+    /// The number of the last package, as it stands in the app folder that was packed.
+    private func number(_ output: PS5Output) throws -> String? {
+        try (JSONSerialization.jsonObject(with: Data(contentsOf: output.app.appending(path: "sce_sys/param.json"))) as? [String: Any])?["contentVersion"] as? String
+    }
+
+    @Test func everyPackageHasAHigherNumber() async throws {
+        let project = try await readyProject(), output = PS5Output(project)
+        var kit = try kit()
+        kit.appVersion = "0.6.1"
+        #expect(kit.environment(ToolFinder())["APP_VERSION"] == "0.6.1", "game.log gets the same version")
+        #expect(output.made == nil, "Nothing was made yet")
+        try await recompiler.unpackForPS5(project, sdk: sdk) { _ in }
+        try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(output.made == nil, "A program alone is no package")
+        for number in ["01.006.100", "01.006.101"] {
+            #expect(try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }.isCleanSuccess)
+            #expect(try self.number(output) == number)
+            #expect(output.made == GameVersion(number: number, app: "0.6.1"))
+        }
+        #expect(try await store.list().first?.made?.number == "01.006.101")
+
+        // A package that is not finished does not count, and the next one gets its number.
+        let script = try String(contentsOf: sandbox.url("backend/make-pkg.sh"), encoding: .utf8)
+        try self.script("backend/make-pkg.sh", "exit 1")
+        #expect(try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }.outcome == .failed)
+        #expect(output.made?.number == "01.006.101")
+        try Data(script.utf8).write(to: sandbox.url("backend/make-pkg.sh"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.url("backend/make-pkg.sh").path)
+
+        // The step alone packs the program of the earlier version, so it is still that version.
+        kit.appVersion = "0.6.2"
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(output.made == GameVersion(number: "01.006.102", app: "0.6.1"))
+        try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(output.made == GameVersion(number: "01.006.200", app: "0.6.2"))
+
+        // The console may still have the game when its project and everything in it is gone.
+        let package = try #require(output.package)
+        try FileManager.default.removeItem(at: output.root.appending(path: "versions.json"))
+        #expect(output.made == .uncounted, "A package without a record is from an earlier version")
+        try FileManager.default.removeItem(at: package)
+        #expect(output.made == nil)
+        try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(try number(output) == "01.006.201", "The library still knows the number")
+    }
+
+    /// The Windows app is checked against the same table.
+    @Test func theNumbersAreThoseOfTheSharedTable() throws {
+        let file = LiveSDK.repository.appending(path: "Tests/game-versions.json")
+        let table = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let numbers = try #require(table["numbers"] as? [[Any]]), texts = try #require(table["texts"] as? [[Any]])
+        #expect(numbers.count > 20 && texts.count > 5)
+        for row in numbers {
+            #expect(GameVersion.next(app: row[0] as? String, after: row[1] as? String).number == row[2] as? String, "\(row)")
+        }
+        for row in texts {
+            let made = GameVersion(number: try #require(row[1] as? String), app: row[0] as? String)
+            let running = try #require(row[2] as? String)
+            #expect(made.text == row[3] as? String && made.hint(running: running) == row[4] as? String, "\(row)")
+        }
+        var last: String?
+        for app in Array(repeating: "0.6.1", count: 250) + ["0.6.0", "unknown", "0.6.2", "0.6.9"] + Array(repeating: "0.6.10", count: 150) + ["0.7.0", "1.0.0"] {
+            let number = GameVersion.next(app: app, after: last).number
+            #expect(number.count == 10 && number > last ?? "", "Numbers of one length sort as text")
+            last = number
+        }
+    }
+
     @Test func theLastStepUnpacksTheGameAgainAndCleansUp() async throws {
         let project = try await readyProject(), kit = try kit(), output = PS5Output(project)
         await #expect(throws: AppError.self, "There is no program yet") { try await recompiler.finishPackage(project, sdk: sdk, kit: kit) { _ in } }

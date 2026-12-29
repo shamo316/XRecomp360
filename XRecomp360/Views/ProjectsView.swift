@@ -56,6 +56,8 @@ struct ProjectsView: View {
             .width(min: 160, ideal: 240)
             TableColumn("Game File", value: \.statusLabel) { StatusBadge(text: $0.statusLabel, tone: $0.statusTone) }
                 .width(min: 120, ideal: 150)
+            TableColumn("Made With", value: \.madeKey) { Text($0.made?.shortText ?? "No .pkg yet").foregroundStyle($0.made == nil ? .secondary : .primary).lineLimit(1).help($0.made?.text ?? "") }
+                .width(min: 130, ideal: 160)
             TableColumn("Last Opened", value: \.lastOpenedKey) { project in
                 Text(project.lastOpenedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
             }

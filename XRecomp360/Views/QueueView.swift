@@ -93,6 +93,7 @@ struct QueueView: View {
                 if let text = text(item.state) {
                     Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
+                if let made = item.made { MadeWithLine(made: made) }
                 ForEach(Array(item.warnings.enumerated()), id: \.offset) { _, warning in
                     Text(warning).font(.callout).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
@@ -161,6 +162,7 @@ struct QueueView: View {
                 StatusBadge(text: "The .pkg is ready", tone: .good).accessibilityIdentifier("ps5.auto.ready")
                 Button("Show in Finder") { model.showInFinder(package) }
             }
+            if recompiler.project?.id == state.projectID, let made = recompiler.ps5State.made { MadeWithLine(made: made) }
             if let size = try? package.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                 Text("\(package.lastPathComponent), \(Int64(size).formatted(.byteCount(style: .file))). Estimated free space needed on the PS5: \(PS5Output.spaceToInstall(Int64(size)).formatted(.byteCount(style: .file))).")
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

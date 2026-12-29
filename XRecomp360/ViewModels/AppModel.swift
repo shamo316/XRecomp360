@@ -511,7 +511,7 @@ final class AppModel {
         try await activate(project)
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }
         let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
-        if let package = end.package { return .init(state: .done(package), warnings: warnings) }
+        if let package = end.package { return .init(state: .done(package), warnings: warnings, made: output.made) }
         return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings, log: recompiler.shown?.logFile)
     }
 

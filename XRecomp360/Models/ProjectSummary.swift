@@ -13,6 +13,8 @@ public struct ProjectSummary: Identifiable, Sendable, Equatable {
     public var folder: URL
     public var lastOpenedAt: Date?
     public var state: State
+    /// The version of its last package. `nil` when there is none.
+    public var made: GameVersion?
 
     public var statusLabel: String {
         switch state {

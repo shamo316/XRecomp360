@@ -51,4 +51,6 @@ extension ProjectSummary {
     /// Sort keys for the table. A project that was never opened sorts first.
     var lastOpenedKey: Date { lastOpenedAt ?? .distantPast }
     var folderPath: String { folder.path }
+    /// The numbers have the same length, so they sort as text.
+    var madeKey: String { made?.number ?? "" }
 }

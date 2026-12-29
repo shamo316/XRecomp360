@@ -4,8 +4,8 @@ import json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(os.environ["XR_APP"], "engine"), HERE]
-import cleanup, codecheck, disc, library, packager  # noqa: E402
-from base import AppError, Job, hexa  # noqa: E402
+import cleanup, codecheck, disc, gameversion, library, packager  # noqa: E402
+from base import AppError, Job, hexa, version  # noqa: E402
 from make_image import make  # noqa: E402
 
 XEX, QUICK = os.path.join(sys.argv[1], "make_synthetic_xex.py"), "quick" in sys.argv
@@ -64,6 +64,13 @@ def listed_in(package):
     found = [os.path.relpath(os.path.join(place, name), back).replace(os.sep, "/") for place, _, names in os.walk(back) for name in names]
     shutil.rmtree(back)
     return found
+
+
+def number_in(package):
+    """The version number that a finished .pkg says, as its own file tells it."""
+    with open(package, "rb") as f:
+        found = set(re.findall(rb'"contentVersion"\s*:\s*"([^"]+)"', f.read()))
+    return found.pop().decode() if len(found) == 1 else found
 
 
 def refused(action):
@@ -221,6 +228,8 @@ def main():
         check(len(inside) == 2, f"both add-ons are in the package: {inside}")
         param = json.load(open(f"{good.app}/sce_sys/param.json"))
         check(param["titleId"] == good.app_id and any(v.get("titleName") == good.name for v in param["localizedParameters"].values() if isinstance(v, dict)), "the title in the app")
+        first_made = gameversion.of(good.app_id)
+        check(first_made == gameversion.following(version(), None) and number_in(result) == first_made["number"] == param["contentVersion"], f"the version number in the package: {number_in(result)}, {gameversion.text(first_made)}")
         check(open(f"{good.app}/settings.txt").read() == "runtime.protect_zero=false\n", "the settings in the app")
         print("     steps:", [value for kind, value in events if kind == "step"], "notes:", notes)
         # Clean up, as on the Settings page. Everything that is not named there has to stay, and the game has to become the same package again.
@@ -244,6 +253,7 @@ def main():
         good = next(p for p in library.projects() if p.id == good.id)
         result, notes, _ = run(good)
         check(sorted(listed_in(result)) == inside, f"the cleaned game is made again, with the same files: {notes}")
+        check(number_in(result) == gameversion.following(version(), first_made["number"])["number"] > first_made["number"], f"the game that was made again has a higher number: {number_in(result)}")
         both = library.create("Two Discs", "image", [discs[0].discs[0], discs[1].discs[0]], {"title_id": "4D5307E6"})
         result, notes, _ = run(both)
         text = open(max((os.path.join(both.logs, n) for n in os.listdir(both.logs)), key=os.path.getmtime)).read()
