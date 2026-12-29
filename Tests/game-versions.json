@@ -1,5 +1,5 @@
 {
-  "about": "What the Mac and the Windows app must both answer. numbers: version of the app, the game's last number, its next one. texts: version that made the game (null for a game from before v0.6.2), its number, the version that runs, the line, the hint.",
+  "about": "What the Mac and the Windows app must both answer. numbers: version of the app, the game's last number, its next one. texts: version that made the game (null for a game from before v0.6.0), its number, the version that runs, the line, the hint.",
   "numbers": [
     ["0.6.1", null, "01.006.100"],
     ["0.6.1", "01.000.000", "01.006.100"],
@@ -9,6 +9,8 @@
     ["0.6.2", "01.006.200", "01.006.201"],
     ["0.6.2", "01.006.199", "01.006.200"],
     ["0.6.2", "01.006.101", "01.006.200"],
+    ["0.6.0", "01.000.000", "01.006.000"],
+    ["0.6.0", "01.006.000", "01.006.001"],
     ["0.6.0", "01.006.101", "01.006.102"],
     ["0.7.0", "01.006.999", "01.007.000"],
     ["0.6.9", "01.006.999", "01.007.000"],
@@ -36,8 +38,8 @@
     ["0.6.2", "01.006.200", "0.6.1", "Made with XRecomp360 v0.6.2 (01.006.200)", null],
     ["0.7", "01.007.000", "0.7.0", "Made with XRecomp360 v0.7 (01.007.000)", null],
     ["0.6.1", "01.006.100", "unknown", "Made with XRecomp360 v0.6.1 (01.006.100)", null],
-    [null, "01.000.000", "0.6.1", "Made before XRecomp360 v0.6.2 (01.000.000)", null],
-    [null, "01.000.000", "0.6.2", "Made before XRecomp360 v0.6.2 (01.000.000)", "You can make it again with the newer v0.6.2."],
-    [null, "01.000.000", "1.0.0", "Made before XRecomp360 v0.6.2 (01.000.000)", "You can make it again with the newer v1.0.0."]
+    [null, "01.000.000", "0.5.9", "Made before XRecomp360 v0.6.0 (01.000.000)", null],
+    [null, "01.000.000", "0.6.0", "Made before XRecomp360 v0.6.0 (01.000.000)", "You can make it again with the newer v0.6.0."],
+    [null, "01.000.000", "1.0.0", "Made before XRecomp360 v0.6.0 (01.000.000)", "You can make it again with the newer v1.0.0."]
   ]
 }

@@ -61,9 +61,9 @@ struct ChosenGamesView: View {
             .accessibilityIdentifier("queue.buttons")
         Toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", isOn: Binding(get: { item.switches.holdsAt30 }, set: { change(item, \.holdsAt30, $0) }))
             .accessibilityIdentifier("queue.hold30")
-        Toggle("Sharper picture, more work for the PS5's graphics", isOn: Binding(get: { item.switches.sharpensPicture }, set: { change(item, \.sharpensPicture, $0) }))
+        Toggle("Sharper picture (experimental), more work for the PS5's graphics", isOn: Binding(get: { item.switches.sharpensPicture }, set: { change(item, \.sharpensPicture, $0) }))
             .accessibilityIdentifier("queue.sharp")
-        Toggle("Smoother edges", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
+        Toggle("Smoother edges (experimental)", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
             .accessibilityIdentifier("queue.edges")
     }
 

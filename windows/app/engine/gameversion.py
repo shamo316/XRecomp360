@@ -4,7 +4,7 @@ import os, re, threading
 
 from base import STATE, read_json, write_json
 
-FIRST_COUNTED = "0.6.2"  # the first version that kept a record for everybody
+FIRST_COUNTED = "0.6.0"  # the first version that kept a record for everybody
 UNCOUNTED = {"number": "01.000.000", "app": None}  # every package had this number before the app counted
 lock = threading.Lock()
 

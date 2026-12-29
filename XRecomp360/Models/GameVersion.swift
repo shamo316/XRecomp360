@@ -16,7 +16,7 @@ public struct GameVersion: Codable, Sendable, Equatable {
     /// Every package had this number before the app counted.
     static let uncounted = GameVersion(number: "01.000.000", app: nil)
     /// The first version that kept a record for everybody.
-    private static let firstCounted = "0.6.2"
+    private static let firstCounted = "0.6.0"
 
     /// The number for the next package of a game. v0.6.1 begins at 01.006.100 and counts up by one each time it makes the same game.
     /// An update for the PS5 must have a higher number than the game it is for, so the number always rises, also when an older app makes the game.
