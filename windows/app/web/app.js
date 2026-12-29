@@ -118,7 +118,7 @@ function newGame(game) {
     game.missing.length ? el("p", { className: "warn", textContent: `This game has ${game.discs} discs. Disc ${game.missing.join(" and ")} is missing. Choose it too, or the game stops when it asks for it.` }) : null, notes(game.notes),
     addOns(game),
     check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
-    check("sharp", "Sharper picture, more work for the PS5's graphics"), check("edges", "Smoother edges, small text gets a little softer"),
+    check("sharp", "Sharper picture, more work for the PS5's graphics"), check("edges", "Smoother edges"),
     el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), removeButton(game)));
 }
 

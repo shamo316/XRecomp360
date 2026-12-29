@@ -208,11 +208,12 @@ XRecomp360 stands on the work of many others. Thank you.
 - [Xenia](https://github.com/xenia-project/xenia) by Ben Vanik and contributors is the emulator that ReXGlue builds on. BSD-3-Clause.
 - [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly are the PS5 buttons shown in games. Licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed for this app.
 - [FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD is the way the switch "Sharper picture" enlarges a game's picture. MIT.
+- FXAA 3.11 by NVIDIA, as Xenia and ReXGlue bring it, is the way the switch "Smoother edges" smooths a game's picture. BSD.
 - [Sparkle](https://github.com/sparkle-project/Sparkle) by Andy Matuschak and contributors updates the app. MIT.
 - [N3 Recompiled](https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp) by Tzeentchnet is the source of known fixes for N3. BSD-3-Clause.
 - [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. Only facts were taken. BSD-3-Clause.
 
-The licence texts of ReXGlue, Xenia (in the one of ReXGlue), the button icons, FidelityFX Super Resolution, Sparkle and N3 Recompiled are in [`XRecomp360/SDKData/licences`](XRecomp360/SDKData/licences) and in the app.
+The licence texts of ReXGlue, Xenia (in the one of ReXGlue), the button icons, FidelityFX Super Resolution, FXAA, Sparkle and N3 Recompiled are in [`XRecomp360/SDKData/licences`](XRecomp360/SDKData/licences) and in the app.
 
 **Downloaded by Set Up**
 
