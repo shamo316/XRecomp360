@@ -11,7 +11,7 @@
   <button data-page="make">Make .pkg</button>
   <button data-page="queue">Queue <span id="count"></span></button>
   <button data-page="logs">Logs</button>
-  <button data-page="setup">Setup <span id="mark"></span></button>
+  <button data-page="setup">Settings <span id="mark"></span></button>
   <p id="about"></p>
 </nav>
 <main>
@@ -20,7 +20,7 @@
   <section id="make">
     <h2>Make .pkg</h2>
     <p>Choose your Xbox 360 games, then press Start. XRecomp360 recompiles each one and makes a .pkg for your PS5.</p>
-    <div id="needs" class="box" hidden><p>The PS5 tools are not set up yet. This is needed once.</p><button id="to-setup" class="main">Open Setup</button></div>
+    <div id="needs" class="box" hidden><p>The PS5 tools are not set up yet. This is needed once.</p><button id="to-setup" class="main">Open Settings</button></div>
     <div id="chooser">
       <div class="row"><button id="choose" class="main">Choose Games…</button><button id="choose-folder">Choose a Folder…</button></div>
       <details><summary>Paste a path instead</summary><textarea id="paths" rows="2" placeholder="D:\Games\Game.iso" aria-label="Paths of games, one in each line"></textarea><button id="add">Add</button></details>
@@ -41,11 +41,15 @@
     <pre id="log" tabindex="0"></pre>
   </section>
   <section id="setup" hidden>
-    <h2>Setup</h2>
+    <h2>Settings</h2>
+    <h3>PS5 tools</h3>
     <div id="setup-box"></div>
     <h3>Folder for finished .pkg files</h3>
     <div class="row"><code id="output"></code><button id="show">Open</button><button id="change">Change…</button></div>
     <p id="free" class="quiet"></p>
+    <h3>Clean up</h3>
+    <p>Finished games leave files here that XRecomp360 only needs while it makes a .pkg. This removes them. Your .pkg files, disc images, add-ons, settings and logs stay, and you can make a game again at any time.</p>
+    <div class="row"><button id="clean">Clean Up…</button></div>
     <div id="updates" hidden>
       <h3>Updates</h3>
       <label><input type="checkbox" id="automatic"> Look for updates when the app opens</label>
@@ -55,5 +59,5 @@
   </section>
 </main>
 <dialog id="message"><h3></h3><p></p><p></p><details><summary>Details</summary><pre></pre></details><form method="dialog"><button class="main">OK</button></form></dialog>
-<dialog id="ask" aria-labelledby="ask-title"><h3 id="ask-title"></h3><p></p><form method="dialog" class="row"><button value="" autofocus>Cancel</button><button value="yes" class="main"></button></form></dialog>
+<dialog id="ask" aria-labelledby="ask-title"><h3 id="ask-title"></h3><p></p><ul hidden></ul><form method="dialog" class="row"><button value="" autofocus>Cancel</button><button value="yes" class="main"></button></form></dialog>
 </html>

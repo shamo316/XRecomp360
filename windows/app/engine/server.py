@@ -3,7 +3,7 @@ window that chooses a file. It answers only this PC, and only with the key that 
 usage: python3 server.py <port> <address to listen on>, with the key in XR_KEY"""
 import glob, http.server, json, mmap, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
 
-import disc, library, packager
+import cleanup, disc, library, packager
 from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, build, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
 
 if NATIVE:
@@ -88,7 +88,7 @@ class App:
     def __init__(self):
         self.change = threading.Condition(threading.RLock())
         self.revision, self.job, self.now, self.lines = 1, None, None, []
-        self.setup_error, self.wants_setup = None, False
+        self.setup_error, self.wants_setup, self.cleaning = None, False, False
         self.requests, self.answers, self.open_request = [], {}, None
         self.windows = {"seen": None, "free": None, "disk": None}
         self.config = read_json(f"{STATE}/settings.json", {})
@@ -159,7 +159,7 @@ class App:
             with self.change:
                 while True:
                     entry = next((e for e in self.queue if e["state"] == "waiting"), None)
-                    if self.wants_setup or entry:
+                    if (self.wants_setup or entry) and not self.cleaning:
                         break
                     self.change.wait()
                 self.job, self.lines = Job(), []
@@ -208,15 +208,15 @@ class App:
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1", "file": p.package_name, "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
-                    "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
+                    "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
 
     def idle(self):
         """Nothing is being made or waits, and no window is open."""
-        return not (self.now or self.wants_setup or self.open_request or any(e["state"] == "waiting" for e in self.queue))
+        return not (self.now or self.wants_setup or self.cleaning or self.open_request or any(e["state"] == "waiting" for e in self.queue))
 
     def add(self, paths):
         if not tools.is_ready():
-            raise AppError("The PS5 tools are not set up yet", "XRecomp360 needs them to read a game.", "Open the Setup page and choose Set Up.")
+            raise AppError("The PS5 tools are not set up yet", "XRecomp360 needs them to read a game.", "Open the Settings page and choose Set Up.")
         added, problems, add_ons = [], [], []
         for given in paths:
             try:
@@ -265,6 +265,40 @@ class App:
             problems.append(AppError("There are no add-ons in this folder", ", ".join(paths), "Choose the add-ons as they were on the hard disk of the Xbox 360."))
         self.changed()
         return {"problems": [error.json() for error in problems]}
+
+    def finished(self):
+        """The games whose checked .pkg is still at its place."""
+        def is_there(entry):
+            try:
+                return entry["state"] == "done" and os.path.getsize(entry["result"]) == entry["size"]
+            except (OSError, KeyError, TypeError):
+                return False
+        return [self.project(entry["id"]) for entry in self.queue if is_there(entry)]
+
+    def clean_up(self, ids):
+        """Without `ids` it tells what can go. With them it removes that. Nothing is made meanwhile, and a game that is started waits until the end."""
+        with self.change:
+            if not self.idle() or self.updates and self.updates.state == "installing":
+                raise AppError("XRecomp360 is working", suggestion="Wait until no game is being made or waits in the queue, then clean up.")
+            self.cleaning = True
+            games = self.finished()
+        problems, freed = [], 0
+        try:
+            if ids is None:
+                found = [{"id": p.id, "name": p.name, "size": cleanup.size(p)} for p in games]
+                return {"games": [game for game in found if game["size"]]}
+            for p in games:
+                if p.id in ids:
+                    try:
+                        freed += cleanup.clean(p)
+                    except OSError as error:
+                        problems.append(AppError(f"“{p.name}” could not be cleaned up", str(error), "Another program may have one of its files open. Close it, then clean up again.").json())
+            print(f"{stamp()} Clean up: {size_text(freed)} of {len(ids)} games", flush=True)
+            return {"freed": freed, "problems": problems}
+        finally:
+            with self.change:
+                self.cleaning = False
+            self.changed()
 
     def add_one(self, path):
         job, kind = Job(), disc.detect(path)
@@ -345,6 +379,10 @@ class App:
             return {}
         if NATIVE and self.updates.state == "installing" and name in ("start", "again", "setup"):
             raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
+        if self.cleaning and name in ("add", "choose", "remove", "learn"):
+            raise AppError("XRecomp360 is cleaning up", suggestion="Try again in a moment.")
+        if name == "clean":
+            return self.clean_up(body.get("ids"))
         if name == "choose":
             chosen = self.ask_windows("files" if body.get("kind") != "folder" else "folder", title="Choose the games")
             return self.add(chosen) if chosen else {}

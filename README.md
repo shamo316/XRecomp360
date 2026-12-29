@@ -67,11 +67,11 @@ You need **Windows 11** with an Intel or AMD processor, 16 GB of memory and abou
 2. Windows warns that it protected your PC, because the app has no signature of a company. Choose **More info**, then **Run anyway**.
 3. Open **XRecomp360** from the Start menu.
 
-It is new in version 0.5.9 and was tested on one PC. It has the pages Make .pkg, Queue, Logs and Setup.
+It is new in version 0.5.9 and was tested on one PC. It has the pages Make .pkg, Queue, Logs and Settings.
 
 ### Updates
 
-The app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates**, or **Setup** on Windows, has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
+The app looks for a new version when it opens and shows a banner with **Update and Restart**. Nothing is installed before you choose it. A running build is finished first. **Settings > Updates**, on Windows the **Settings** page, has a button to check at once and a switch to turn the check off. The app asks GitHub for the list of versions and sends nothing about you or your games.
 
 ## Make a .pkg
 
@@ -166,7 +166,7 @@ The app only reads the original game files. It refuses to put project data or ou
 | Files from before a change for several releases | `backups` in the project folder |
 | Log of each tool run | `logs` in the project folder |
 | Logs | `~/Library/Logs/RecompStudio` |
-| Windows: finished packages | `Documents\XRecomp360`, or the folder chosen in Setup |
+| Windows: finished packages | `Documents\XRecomp360`, or the folder chosen in Settings |
 | Windows: tools, projects and logs | `%LOCALAPPDATA%\XRecomp360`. Uninstalling asks whether they should go too |
 
 ## Folders

@@ -4,7 +4,7 @@ import json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(os.environ["XR_APP"], "engine"), HERE]
-import disc, library, packager  # noqa: E402
+import cleanup, disc, library, packager  # noqa: E402
 from base import AppError, Job, hexa  # noqa: E402
 from make_image import make  # noqa: E402
 
@@ -187,6 +187,27 @@ def main():
         check(param["titleId"] == good.app_id and any(v.get("titleName") == good.name for v in param["localizedParameters"].values() if isinstance(v, dict)), "the title in the app")
         check(open(f"{good.app}/settings.txt").read() == "runtime.protect_zero=false\n", "the settings in the app")
         print("     steps:", [value for kind, value in events if kind == "step"], "notes:", notes)
+        # Clean up, as on the Settings page. Everything that is not named there has to stay, and the game has to become the same package again.
+        def tree(folder):
+            return {os.path.relpath(os.path.join(place, name), folder).replace(os.sep, "/"): os.path.getsize(os.path.join(place, name)) for place, _, names in os.walk(folder) for name in names}
+        older = os.path.join(good.ps5, "build", "symbols", "0000.elf")
+        with open(older, "wb") as f:
+            f.write(b"older")
+        os.utime(older, (1, 1))
+        with open(os.path.join(good.app, "mine.txt"), "w") as f:
+            f.write("a file of the person")
+        before, expected, inside = tree(good.folder), cleanup.size(good), sorted(listed_in(result))
+        freed, after = cleanup.clean(good), tree(good.folder)
+        gone = {path for path in before if path not in after}
+        allowed = ("rexglue/generated/", "rexglue/ps5/build/objects/", "rexglue/ps5/build/symbols/0000.elf", *(f"rexglue/ps5/{good.app_id}/{name}" for name in cleanup.PROGRAM))
+        check(freed == expected == sum(before[path] for path in gone) > 30_000_000, f"clean up frees what it said: {freed} bytes")
+        check(all(path.startswith(allowed) for path in gone) and not any(path.startswith(allowed) for path in after) and all(after[path] == before[path] for path in after), "only the named files are gone")
+        check(sum(path.endswith(".elf") for path in after) == 1 and "project.json" in after and "rexglue/ps5/settings.txt" in after and f"rexglue/ps5/{good.app_id}/mine.txt" in after and os.path.isfile(result), "the newest names, the project, its settings and the .pkg stay")
+        check(cleanup.clean(good) == 0, "a second time there is nothing to do")
+        os.remove(os.path.join(good.app, "mine.txt"))
+        good = next(p for p in library.projects() if p.id == good.id)
+        result, notes, _ = run(good)
+        check(sorted(listed_in(result)) == inside, f"the cleaned game is made again, with the same files: {notes}")
         both = library.create("Two Discs", "image", [discs[0].discs[0], discs[1].discs[0]], {"title_id": "4D5307E6"})
         result, notes, _ = run(both)
         text = open(max((os.path.join(both.logs, n) for n in os.listdir(both.logs)), key=os.path.getmtime)).read()

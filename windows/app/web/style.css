@@ -34,5 +34,5 @@ pre.small { max-height: 180px; }
 ul.notes { padding-left: 18px; margin: 8px 0; font-size: 14px; }
 code { overflow-wrap: anywhere; } table { border-collapse: collapse; font-size: 13px; } td { padding: 5px 14px 5px 0; vertical-align: top; border-top: 1px solid var(--line); }
 dialog { border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px #0006; background: var(--card); color: var(--text); max-width: 560px; padding: 20px 24px; } dialog h3 { margin-top: 0; } dialog::backdrop { background: #0008; } dialog form { text-align: right; margin-top: 14px; }
-#ask { width: min(440px, calc(100vw - 32px)); } #ask h3 { font-size: 18px; overflow-wrap: anywhere; } #ask form { justify-content: flex-end; margin: 20px 0 0; } #ask button { min-width: 96px; }
+#ask { width: min(440px, calc(100vw - 32px)); } #ask h3 { font-size: 18px; overflow-wrap: anywhere; } #ask ul { margin: 10px 0 0; padding-left: 20px; max-height: 240px; overflow: auto; overflow-wrap: anywhere; } #ask form { justify-content: flex-end; margin: 20px 0 0; } #ask button { min-width: 96px; }
 @media (max-width: 640px) { body { display: block; } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); } nav h1, nav p { width: 100%; margin: 0 10px; } main { padding: 18px 16px; } }

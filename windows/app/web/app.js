@@ -31,12 +31,14 @@ function tell(error) {
   if (!box.open) box.showModal();
 }
 
-/** Asks in the app's own look. Escape and Cancel mean no. */
-function ask(title, text, yes) {
+/** Asks in the app's own look, with a list if there is one. Escape and Cancel mean no. */
+function ask(title, text, yes, list = []) {
   const box = $("ask");
   if (box.open) return Promise.resolve(false);
   box.querySelector("h3").textContent = title;
   box.querySelector("p").textContent = text;
+  box.querySelector("ul").hidden = !list.length;
+  box.querySelector("ul").replaceChildren(...list.map(item => el("li", { textContent: item })));
   box.querySelector("button.main").textContent = yes;
   box.showModal();
   return new Promise(done => {
@@ -186,6 +188,7 @@ function show() {
   $("mark").textContent = installing ? "…" : setup.ready ? "✓" : "•";
   $("needs").hidden = setup.ready; $("chooser").hidden = !setup.ready;
   $("choose").disabled = $("choose-folder").disabled = !state.windows;
+  $("clean").disabled = !state.cleanable;
   $("updates").hidden = !state.updates;
   if (state.updates) $("automatic").checked = state.updates.automatic;
   draw("update", state.updates && { ...state.updates, automatic: null }, () => updateBox(state.updates));
@@ -247,6 +250,15 @@ $("choose-folder").onclick = event => add("choose", { kind: "folder" }, event.ta
 $("add").onclick = async event => { const result = await add("add", { paths: $("paths").value }, event.target); if (result && !result.problems.length) $("paths").value = ""; };
 $("start").onclick = async event => { document.activeElement.blur(); if (await act("start", {}, event.target)) open("queue"); };
 $("show").onclick = event => act("show", {}, event.target);
+$("clean").onclick = async event => {
+  const button = event.target, found = await act("clean", {}, button);
+  if (!found) return;
+  const { games } = found, all = games.reduce((sum, game) => sum + game.size, 0);
+  if (!games.length) return tell({ title: "There is nothing to clean up", explanation: "No finished game has files that can go. A game counts as finished while its .pkg is in the folder where XRecomp360 put it.", suggestion: "" });
+  if (!await ask(`Free ${size(all)}?`, "These files go. If you make one of these games again, all of its code is compiled again, which takes longer.", "Clean Up", games.map(game => `${game.name}, ${size(game.size)}`))) return;
+  const done = await act("clean", { ids: games.map(game => game.id) }, button);
+  if (done) tell(done.problems[0] || { title: `${size(done.freed)} are free again`, explanation: "Your .pkg files are untouched.", suggestion: "" });
+};
 $("change").onclick = event => act("output", {}, event.target);
 $("reload").onclick = loadLogs;
 $("check").onclick = event => act("update", { do: "check" }, event.target);

@@ -7,20 +7,23 @@ WHAT YOU NEED
 - Windows 11, 64 bit, with an Intel or AMD processor
 - 16 GB of memory or more
 - About 40 GB of free space on drive C: for a game of one disc. Most of it is free again after the .pkg is made.
-- Add-ons (DLC) that you own can go into the .pkg of their game. Choose the files, or the folder with them, on the row of the game.
 - An internet connection for the setup (about 115 MB)
 It needs no WSL, no virtualization and no restart.
 
 START
 1. Open XRecomp360-v<version>-Win.exe. If Windows says that it protected your PC, choose "More info" and "Run anyway". The app is not signed by a company.
 2. It installs only for you and asks for no administrator. XRecomp360 is then in the Start menu.
-3. In XRecomp360, open Setup and choose Set Up. This takes a few minutes, once.
+3. In XRecomp360, open Settings and choose Set Up. This takes a few minutes, once.
 4. Open Make .pkg, choose a game and press Start.
-Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Setup shows the folder.
+Add-ons (DLC) that you own can go into the .pkg of their game. Choose the files, or the folder with them, on the row of the game before you press Start.
+
+Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Settings shows the folder.
+
+Finished games also leave files that only help to make the .pkg again faster. Clean Up on the Settings page removes them. The .pkg files stay.
 
 UPDATES
 XRecomp360 looks for a new version when it opens and asks before it installs one. Your tools, projects and settings stay.
-It only takes updates that the maker of XRecomp360 signed. Setup has a switch to turn this off.
+It only takes updates that the maker of XRecomp360 signed. Settings has a switch to turn this off.
 
 IF SOMETHING GOES WRONG
 Open Logs and choose Save Problem Report, then send that file. It has no file of a game, and no Windows user name.
