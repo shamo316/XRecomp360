@@ -131,7 +131,13 @@ void SayPictures(WhatRuns& what_runs) {
 
 /// A game can copy gigabytes from its disc to the hard disk of the Xbox 360. In memory they left Skyrim's graphics almost nothing.
 /// /download0 has room for 1 GB, so the file goes next to the copies of the saves. It has no name while the game runs and is gone afterwards.
-void KeepCacheInFile() {
+/// Skyrim copies its whole disc as fast as it can, and the console's drive takes about 1 MB a second after the first gigabyte. The game then
+/// waited for its copy. With a full hard disk it reads from the disc, which is quick here. How other games take a full hard disk is not known.
+void KeepCacheInFile(uint32_t title) {
+  if (title == 0x425307E6) {
+    rex::filesystem::cache_full_at_limit = true;
+    return;
+  }
   const std::filesystem::path place = std::filesystem::path(COPIES_FOLDER).parent_path() / "cache.bin";
   std::error_code error;
   std::filesystem::create_directories(place.parent_path(), error);
@@ -281,7 +287,7 @@ void RunGame(const char* argument) {
   if (!std::erase_if(settings, [&](const std::string& word) { return word.starts_with(results); })) settings.push_back(results + kept_shaders.string());
   ChooseButtonIcons(settings);
   LetScreenSetPace();
-  KeepCacheInFile();
+  KeepCacheInFile(FindTitleId(folder));
   int code = -1;
   {
     const SaveKeeper keeper(folder);
