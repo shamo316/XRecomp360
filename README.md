@@ -155,7 +155,7 @@ The app only reads the original game files. It refuses to put project data or ou
 
 | What | Where |
 |---|---|
-| Projects, unless you choose another folder | `~/RecompStudio Projects` |
+| Projects, unless you choose another folder | `~/XRecomp360 Projects` |
 | Project list, and ReXGlue in `SDKs` | `~/Library/Application Support/RecompStudio` |
 | CMake and Ninja, if the app downloaded them | `Tools` in the same folder |
 | PS5 build tools with their Linux system | `~/Library/XRecomp360`. **Remove…** on the PS5 Builder page deletes it |

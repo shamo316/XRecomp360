@@ -353,7 +353,7 @@ RecompStudio/                      (repository root)
 | App log | `~/Library/Logs/RecompStudio/` |
 | Installed SDKs | `~/Library/Application Support/RecompStudio/SDKs/<version>-<commit>/` |
 | Built `xexinfo` helpers | `~/Library/Application Support/RecompStudio/Helpers/<version>-<hash>/` |
-| One project | A folder the user chooses, by default `~/RecompStudio Projects/<slug>/` |
+| One project | A folder the user chooses, by default `~/XRecomp360 Projects/<slug>/` |
 
 Inside a project folder, using `mygame` as the ReXGlue name:
 

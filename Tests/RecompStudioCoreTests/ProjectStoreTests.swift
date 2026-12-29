@@ -56,6 +56,30 @@ import Testing
         #expect(try await store.list().count == 1)
     }
 
+    @Test func keepsProjectsWhenTheStandardFolderChanges() async throws {
+        let sandbox = try Sandbox(), library = sandbox.url("support/library.sqlite"), logger = AppLogger(folder: sandbox.url("logs"))
+        let old = try sandbox.folder("RecompStudio Projects"), new = sandbox.url("XRecomp360 Projects")
+        let game = try sandbox.game(), before = ProjectStore(libraryURL: library, logger: logger, projectsFolder: { old })
+        let project = try await before.create(sandbox.draft(folder: "RecompStudio Projects/example", game: game))
+        try await before.setActiveProject(project.id)
+
+        let after = ProjectStore(libraryURL: library, logger: logger, projectsFolder: { new })
+        #expect(try await after.activeProjectID() == project.id)
+        #expect(try await after.list().map(\.state) == [.ready(.present)])
+        var opened = try await after.open(project.id)
+        #expect(opened == project)
+        opened.details = "Changed"
+        #expect(try await after.save(opened).folder == project.folder)
+        #expect(!FileManager.default.fileExists(atPath: new.path))
+
+        var draft = sandbox.draft("Second Game")
+        draft.folder = await after.suggestedFolder(for: "example")
+        #expect(draft.folder.path == new.appending(path: "example").path)
+        _ = try await after.create(draft)
+        #expect(try await after.list().count == 2)
+        #expect(try await after.load(project.id).folder == project.folder)
+    }
+
     @Test func refusesACopyOfAListedProject() async throws {
         let store = sandbox.store()
         let project = try await store.create(sandbox.draft())
