@@ -314,12 +314,12 @@
 +    Texture texture;
 +    u64 place = 0, sum = 0;
 +    std::array<bool, 2> known{};
-+    std::vector<Part> parts;
++    std::vector<Part> parts{};
 +    size_t size = 0;
-+    std::vector<int> colours;
-+    std::vector<std::vector<button_icons::Found>> sets;
-+    std::vector<Block> blocks;       // to write
-+    std::vector<PhysicalRange> levels;  // that they are in
++    std::vector<int> colours{};
++    std::vector<std::vector<button_icons::Found>> sets{};
++    std::vector<Block> blocks{};       // to write
++    std::vector<PhysicalRange> levels{};  // that they are in
 +  };
 +  /// Copies the picture. False when a part of its memory cannot be read.
 +  bool CopySheet(Sheet& sheet);
