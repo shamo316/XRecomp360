@@ -286,7 +286,10 @@ class App:
         try:
             if ids is None:
                 found = [{"id": p.id, "name": p.name, "size": cleanup.size(p)} for p in games]
-                return {"games": [game for game in found if game["size"]]}
+                ready = {p.id for p in games}
+                kept = [(self.project(entry["id"]), entry["state"]) for entry in self.queue if entry["id"] not in ready]
+                return {"games": [game for game in found if game["size"]],
+                        "kept": [{"name": p.name, "reason": "its .pkg is no longer where XRecomp360 put it" if state == "done" else "its .pkg is not finished"} for p, state in kept if cleanup.leftovers(p)]}
             for p in games:
                 if p.id in ids:
                     try:
