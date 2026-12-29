@@ -78,7 +78,8 @@ class Project:
             return {}
 
     def set(self, key, value):
-        values = {**self.settings, key: value}
+        """Without a value the line goes."""
+        values = {k: v for k, v in {**self.settings, key: value}.items() if v is not None}
         os.makedirs(self.ps5, exist_ok=True)
         with open(os.path.join(self.ps5, "settings.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.writelines(f"{k}={v}\n" for k, v in sorted(values.items()))

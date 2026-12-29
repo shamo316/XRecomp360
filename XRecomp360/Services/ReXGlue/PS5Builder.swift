@@ -134,6 +134,11 @@ public struct PS5Output: Sendable, Equatable {
     /// The program shows PS5 buttons in place of A, B, X and Y unless this is off.
     public var showsPS5Buttons: Bool { settingValues[Self.buttonsKey] != "false" }
     static let buttonsKey = "gpu.xenos.ps5_button_icons"
+    /// The picture is enlarged for the screen along its edges, and textures stay sharp at a flat angle.
+    public var sharpensPicture: Bool { settingValues[Self.sharpKey] == "true" }
+    static let sharpKey = "gpu.xenos.present_sharp", filterKey = "gpu.anisotropic_override"
+    public var smoothsEdges: Bool { ["fxaa", "fxaa_extreme"].contains(settingValues[Self.edgesKey]) }
+    static let edgesKey = "gpu.xenos.swap_post_effect"
     /// The lines of `settings.txt`: the limit, and settings of ReXGlue.
     var settingValues: [String: String] {
         let lines = ((try? String(contentsOf: settings, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
@@ -601,10 +606,19 @@ extension Recompiler {
 extension PS5Output {
     public func setHoldsAt30(_ on: Bool) throws { try set("hold_at_30", on ? "1" : "0") }
     public func setShowsPS5Buttons(_ on: Bool) throws { try set(Self.buttonsKey, on ? "true" : "false") }
+    /// Off takes the lines away, so that the game runs exactly as without the switch.
+    public func setSharpensPicture(_ on: Bool) throws {
+        try set(Self.sharpKey, on ? "true" : nil)
+        try set(Self.filterKey, on ? "5" : nil)
+    }
+    public func setSmoothsEdges(_ on: Bool) throws { try set(Self.edgesKey, on ? "fxaa" : nil) }
 
-    func set(_ key: String, _ value: String) throws {
+    /// Without a value the line goes.
+    func set(_ key: String, _ value: String?) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let lines = settingValues.merging([key: value]) { $1 }.map { "\($0)=\($1)\n" }.sorted()
+        var values = settingValues
+        values[key] = value
+        let lines = values.map { "\($0)=\($1)\n" }.sorted()
         try Data(lines.joined().utf8).write(to: settings, options: .atomic)
     }
 

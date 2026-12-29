@@ -113,6 +113,17 @@ import Testing
             #expect(output.showsPS5Buttons == on && !output.holdsAt30)
             #expect(try String(contentsOf: settings, encoding: .utf8).contains("gpu.xenos.ps5_button_icons=\(on)\n"))
         }
+        let linesBefore = try String(contentsOf: output.settings, encoding: .utf8)
+        #expect(!output.sharpensPicture && !output.smoothsEdges, "Both are off unless somebody turns them on")
+        try output.setSharpensPicture(true)
+        try output.setSmoothsEdges(true)
+        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+        #expect(output.sharpensPicture && output.smoothsEdges && output.showsPS5Buttons)
+        let lines = try String(contentsOf: settings, encoding: .utf8).split(separator: "\n")
+        #expect(Set(lines).isSuperset(of: ["gpu.xenos.present_sharp=true", "gpu.anisotropic_override=5", "gpu.xenos.swap_post_effect=fxaa"]))
+        try output.setSharpensPicture(false)
+        try output.setSmoothsEdges(false)
+        #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind")
     }
 
     @Test func theLastStepUnpacksTheGameAgainAndCleansUp() async throws {

@@ -86,5 +86,6 @@ struct AddOnTests {
         // As a queue from version 0.5.9 was kept.
         let old = Data(#"[{"discs":[{"count":1,"number":1,"url":"file:///one.iso"}],"goesWithoutDiscs":false,"isChosen":true,"name":"One","switches":{"holdsAt30":false,"showsPS5Buttons":true},"warnings":[]}]"#.utf8)
         #expect(try PackageQueue(kept: old).items.map(\.addOns) == [[]])
+        #expect(try PackageQueue(kept: old).items.map(\.switches) == [.init()], "It had fewer switches")
     }
 }

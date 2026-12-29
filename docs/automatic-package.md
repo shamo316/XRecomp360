@@ -360,6 +360,13 @@ On a Mac the game stopped at the same place as on the PS5, and its sound thread 
 - In version 0.4.0 the access was taken again from every waiting page after each copy of a picture, one system call per page, also when it was taken already. In Splinter Cell: Blacklist these were about 350,000 calls a second on a Mac, which it hardly noticed. Now a page that is closed already is left alone, and pages next to each other are closed with one call: mostly 250 to 1,600 calls a second in the same game.
 - `gpu.xenos.readback_resolve=none`, `fast` or `full` in `settings.txt` replaces it.
 
+**A better picture.** Two switches on the Make .pkg page write to `settings.txt`. Both are off, and off leaves no line, so the game then runs as without them.
+
+- "Sharper picture" writes `gpu.xenos.present_sharp=true` and `gpu.anisotropic_override=5`. Most games draw 1280x720 or less, and the picture is enlarged for the screen. The first line enlarges it along the edges it finds, with the first step (EASU) of AMD's FidelityFX Super Resolution 1.0, in place of blending neighbours (`rexglue/rexglue-0.16.1.z-zzzzzzzzzzzzz-sharp-enlarging.patch`). On one picture, 94 % of the colour values were the same as with AMD's own shader and 99.4 % differed by at most 1 of 255. A Mac's graphics chip needs 0.4 ms for it at 1920x1080. The second line filters textures up to 16 times in place of 4, which shows on roads and floors seen at a flat angle.
+- "Smoother edges" writes `gpu.xenos.swap_post_effect=fxaa`, a filter that ReXGlue brings. It also softens small text.
+
+A program built before version 0.6.1 does not know `present_sharp` and has to be built again. None of this was measured on a console. A higher drawing resolution (`gpu.resolution_scale_x=2` and `gpu.resolution_scale_y=2`) can be tried by hand. It takes about four times the memory and work for the picture, so expect trouble in most games.
+
 **Too fast.** The switch writes `settings.txt` next to the program, and the program then gives each picture at least two refreshes of the screen. **Repair from game.log…** points to the switch when the log has at least three parts of 10 seconds at an even 30 pictures a second and three above 36. That fits a game which holds 30 in its menus and was slowed down by the Xbox 360 in play. It also fits a game with films at 30 and play at 60, so the app never turns the switch on by itself.
 
 ## What it cannot do

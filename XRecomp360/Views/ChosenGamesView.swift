@@ -61,6 +61,10 @@ struct ChosenGamesView: View {
             .accessibilityIdentifier("queue.buttons")
         Toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", isOn: Binding(get: { item.switches.holdsAt30 }, set: { change(item, \.holdsAt30, $0) }))
             .accessibilityIdentifier("queue.hold30")
+        Toggle("Sharper picture, more work for the PS5's graphics", isOn: Binding(get: { item.switches.sharpensPicture }, set: { change(item, \.sharpensPicture, $0) }))
+            .accessibilityIdentifier("queue.sharp")
+        Toggle("Smoother edges, small text gets a little softer", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
+            .accessibilityIdentifier("queue.edges")
     }
 
     /// The add-ons that go into the package. Files and whole folders can be chosen together.

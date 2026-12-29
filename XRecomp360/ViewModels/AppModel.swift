@@ -428,7 +428,7 @@ final class AppModel {
 
     private static func switches(of project: Project) -> PackageQueue.Switches {
         let output = PS5Output(project)
-        return .init(holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons)
+        return .init(holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, sharpensPicture: output.sharpensPicture, smoothsEdges: output.smoothsEdges)
     }
 
     /// Makes a game of the list again, with the switches that its project has now.
@@ -505,6 +505,8 @@ final class AppModel {
         try output.setAddOns(item.addOns)
         if output.holdsAt30 != item.switches.holdsAt30 { try output.setHoldsAt30(item.switches.holdsAt30) }
         if output.showsPS5Buttons != item.switches.showsPS5Buttons { try output.setShowsPS5Buttons(item.switches.showsPS5Buttons) }
+        if output.sharpensPicture != item.switches.sharpensPicture { try output.setSharpensPicture(item.switches.sharpensPicture) }
+        if output.smoothsEdges != item.switches.smoothsEdges { try output.setSmoothsEdges(item.switches.smoothsEdges) }
         await analyzer.stop()
         try await activate(project)
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }

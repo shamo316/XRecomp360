@@ -15,10 +15,23 @@ public struct PackageQueue: Sendable {
     public struct Switches: Codable, Sendable, Equatable {
         public var holdsAt30: Bool
         public var showsPS5Buttons: Bool
+        public var sharpensPicture: Bool
+        public var smoothsEdges: Bool
 
-        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true) {
+        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false) {
             self.holdsAt30 = holdsAt30
             self.showsPS5Buttons = showsPS5Buttons
+            self.sharpensPicture = sharpensPicture
+            self.smoothsEdges = smoothsEdges
+        }
+
+        /// A queue that an older version kept has fewer switches.
+        public init(from decoder: any Decoder) throws {
+            let kept = try decoder.container(keyedBy: CodingKeys.self), usual = Self()
+            holdsAt30 = try kept.decodeIfPresent(Bool.self, forKey: .holdsAt30) ?? usual.holdsAt30
+            showsPS5Buttons = try kept.decodeIfPresent(Bool.self, forKey: .showsPS5Buttons) ?? usual.showsPS5Buttons
+            sharpensPicture = try kept.decodeIfPresent(Bool.self, forKey: .sharpensPicture) ?? usual.sharpensPicture
+            smoothsEdges = try kept.decodeIfPresent(Bool.self, forKey: .smoothsEdges) ?? usual.smoothsEdges
         }
     }
 
