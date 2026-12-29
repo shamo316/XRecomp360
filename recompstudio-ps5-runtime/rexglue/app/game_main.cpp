@@ -197,7 +197,9 @@ void ChooseButtonIcons(std::vector<std::string>& words) {
     words.push_back(name + "false");
   }
   ps5_button_search = on && !ps5_button_icons;
-  Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures");
+  // Titles that draw them in Flash movies often have those of the PS5 too.
+  if (ps5_button_search) words.push_back("--runtime.ps5_movie_buttons=true");
+  Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures and Flash movies");
 }
 
 /// Keeps copies of the saves until the game ends. The game never waits for this, except for putting saves back before it starts.
