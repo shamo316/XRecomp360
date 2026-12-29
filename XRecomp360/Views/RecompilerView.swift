@@ -174,7 +174,7 @@ struct RecompilerView: View {
                     }
                     if recompiler.manifest != nil { Button("Show in Finder") { model.showInFinder(project.rexFolder) } }
                 }
-                step("2. Generated code", describe(.codegen, "Not generated yet"), done: recompiler.hasGeneratedCode) {
+                step("2. Generated code", recompiler.hasGeneratedCode || recompiler.history.first { $0.kind == .codegen }?.outcome != .succeeded ? describe(.codegen, "Not generated yet") : "Removed. Make .pkg or Generate makes it again", done: recompiler.hasGeneratedCode) {
                     let ready = canRun && recompiler.manifest != nil && !recompiler.needsImportPermission
                     Button("Generate") { recompiler.generate() }.accessibilityIdentifier("recompiler.generate").disabled(!ready)
                     more("More ways to generate code") {

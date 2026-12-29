@@ -38,7 +38,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Game Analyzer:** look at the functions, imports and exports of a game, add notes, and write hooks that ReXGlue never overwrites.
 - **Compatibility:** see which console functions a game uses, and what ReXGlue has for each.
 - Build a Mac program from the game, import a ReXGlue project, and save reports as Markdown or CSV.
-- **Free Up Space** removes unpacked games that a finished `.pkg` holds.
+- **Clean Up** in Settings removes what finished games leave on your Mac. Your `.pkg` files stay.
 
 ## How it works
 

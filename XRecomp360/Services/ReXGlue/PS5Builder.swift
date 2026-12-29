@@ -464,6 +464,7 @@ extension Recompiler {
             guard let codegen = try await store.lastSuccessfulCodegen(for: project.id) else {
                 throw AppError(title: "There is no generated code yet", explanation: "Code generation has not succeeded for this project in XRecomp360.", suggestion: "Generate code on the Recompiler page first.")
             }
+            guard Self.hasCode(project) else { throw Self.codeIsGone }
             let output = PS5Output(project)
             let name = (try Self.manifest(of: project)).flatMap { try? RexManifestReader.read($0).name } ?? project.rexName
             guard FileManager.default.fileExists(atPath: project.rexFolder.appending(path: "generated/default/sources.cmake").path) else {

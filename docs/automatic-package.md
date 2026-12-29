@@ -41,8 +41,8 @@ The unpacked game is about as large as the package, and larger than everything e
 | Unpacked game, all discs | 7.3 to 14.5 GB | Removed |
 | Folders of an earlier app id, and what an interrupted step left | Up to the size of the game | Removed |
 | The `.pkg` | 7.2 GB in one project | Stays |
-| Generated code | 270 to 460 MB | Stays. Without it the next build compiles the whole game: 7 to 26 minutes in the tests, against 2 when little changed |
-| PS5 program | 126 to 189 MB | Stays, so that a new name, icon or setting needs no build |
+| Generated code | 270 to 460 MB | Stays until **Clean Up**. Without it the next build compiles the whole game: 7 to 26 minutes in the tests, against 2 when little changed |
+| PS5 program | 126 to 189 MB | Stays until **Clean Up**, so that a new name, icon or setting needs no build |
 | Settings, logs, history | Under 1 MB | Stay |
 
 The compiled code and the program with its symbols, which a crash is looked up in, are in the Linux system and not in the project. The names of the last 100 builds stay there, so a crash of an earlier game can still be looked up.
@@ -53,7 +53,17 @@ The unpacked game stays when:
 - the disc image or game folder is missing or was changed,
 - a file in it was changed or added after the app unpacked it. The app says which one. Moving a project to another disk or Mac changes all files in this sense.
 
-The app follows no links, and never removes a disc image, a package or a file it did not make. **Free Up Space** on the Projects page does the same for all projects in the list, such as those of earlier versions. It shows the sizes and asks first.
+The app follows no links, and never removes a disc image, a package or a file it did not make.
+
+**Clean Up…** in Settings goes further, for all projects in the list. It also removes the generated code and the PS5 program of every finished game, 400 to 650 MB for each in the tests. It shows the games and sizes and asks first. Afterwards a game can still be made again, repaired with a `game.log`, or given another name or icon, but its whole code is built again. The function hints, settings, history and logs are kept for that. A game whose `.pkg` was moved away, for example to a USB drive, is cleaned too, and the question says so.
+
+A game keeps its code and program when:
+
+- its last package failed or was cancelled, or none was made yet,
+- the app worked on it again after the last package,
+- the disc image or game folder is missing or was changed,
+- a file in the code or the program was changed or added at a time when no step of the app ran. The app says which one,
+- the project was imported from ReXGlue, because its code came with it.
 
 ## Several games
 

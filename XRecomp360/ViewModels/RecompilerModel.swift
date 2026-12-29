@@ -140,7 +140,7 @@ final class RecompilerModel {
                 return
             }
             history = try await store.runs(for: project.id, limit: 100)
-            hasGeneratedCode = try await store.lastSuccessfulCodegen(for: project.id) != nil
+            hasGeneratedCode = try await recompiler.hasGeneratedCode(project)
             manifest = try Recompiler.manifest(of: project)
             program = Recompiler.program(of: project)
             readPS5(project)

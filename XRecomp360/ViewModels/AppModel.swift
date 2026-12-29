@@ -29,12 +29,12 @@ final class AppModel {
     @ObservationIgnored private let gameAnalyzer: GameAnalyzer
     @ObservationIgnored private let tools: Recompiler
     @ObservationIgnored private var started = false
-    /// What can be removed from the projects in the list, while the person is asked about it.
-    var cleanup: Cleanup?
 
+    /// What can be removed from the projects in the list.
     struct Cleanup {
-        var projects: [(id: UUID, name: String, bytes: Int64)] = []
-        /// Projects with unpacked game files that stay, and why.
+        /// `isPackageGone` when somebody moved the .pkg away, for example to a USB drive.
+        var projects: [(id: UUID, name: String, bytes: Int64, isPackageGone: Bool)] = []
+        /// Projects with files that stay, and why.
         var kept: [(name: String, reason: String)] = []
         var bytes: Int64 { projects.reduce(0) { $0 + $1.bytes } }
     }
@@ -234,34 +234,40 @@ final class AppModel {
         }
     }
 
-    /// Looks through all projects for unpacked games that a finished package holds, and asks before anything is removed.
-    func findLeftovers() {
-        guard canStartCommand, !blockedByRun() else { return }
+    /// Looks through all projects for what a finished package no longer needs. It changes nothing. `nil` when it could not look.
+    func findLeftovers() async -> Cleanup? {
+        guard canStartCommand, !blockedByRun() else { return nil }
         recompiler.isCleaning = true
-        run("The projects could not be looked through") {
-            defer { self.recompiler.isCleaning = false }
-            var found = Cleanup()
+        defer { recompiler.isCleaning = false }
+        var found: Cleanup?
+        await attempt("The projects could not be looked through") {
+            var all = Cleanup()
             for summary in try await self.store.list() {
-                guard let project = try? await self.store.load(summary.id), let left = try? await self.tools.leftovers(of: project) else { continue }
-                if left.bytes > 0 { found.projects.append((project.id, project.displayName, left.bytes)) }
-                if let reason = left.kept { found.kept.append((project.displayName, reason)) }
+                guard let project = try? await self.store.load(summary.id), let left = try? await self.tools.leftovers(of: project, includingCode: true) else { continue }
+                if left.bytes > 0 { all.projects.append((project.id, project.displayName, left.bytes, PS5Output(project).package == nil)) }
+                if let reason = left.kept { all.kept.append((project.displayName, reason)) }
             }
-            self.cleanup = found
+            found = all
         }
+        return found
     }
 
-    func removeLeftovers(_ cleanup: Cleanup) {
-        guard !blockedByRun() else { return }
+    /// Removes it, and returns the size of what is gone.
+    func removeLeftovers(_ cleanup: Cleanup) async -> Int64 {
+        guard !blockedByRun() else { return 0 }
         recompiler.isCleaning = true
-        run("The leftover files could not be removed") {
-            defer { self.recompiler.isCleaning = false }
+        defer { recompiler.isCleaning = false }
+        var removed: Int64 = 0
+        await attempt("Some files could not be removed") {
             var problem: (any Error)?
             for item in cleanup.projects {
-                do { try await self.tools.removeLeftovers(of: try await self.store.load(item.id)) } catch { problem = error }
+                do { removed += try await self.tools.removeLeftovers(of: try await self.store.load(item.id), includingCode: true).bytes } catch { problem = error }
             }
             await self.recompiler.refresh()
+            if let project = self.dashboard.project { try await self.dashboard.show(project) }
             if let problem { throw problem }
         }
+        return removed
     }
 
     /// Opens a source file in the person's editor.

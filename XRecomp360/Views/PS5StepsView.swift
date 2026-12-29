@@ -89,7 +89,7 @@ struct PS5StepsView: View {
         if !recompiler.hasGame { found.append(Problem(text: "No game executable is chosen.", section: .dashboard)) }
         if recompiler.needsImportPermission { found.append(Problem(text: "This imported project is read only.", section: .recompiler)) }
         if recompiler.sdk == nil { found.append(Problem(text: "The ReXGlue SDK is not set up.", section: .recompiler)) }
-        if recompiler.hasGame, !recompiler.hasGeneratedCode { found.append(Problem(text: "There is no generated code yet. The Make .pkg page makes it.", section: .makePackage)) }
+        if recompiler.hasGame, !recompiler.hasGeneratedCode { found.append(Problem(text: "There is no generated code. The Make .pkg page makes it.", section: .makePackage)) }
         if recompiler.ps5Kit == nil { found.append(Problem(text: recompiler.needsPS5Setup ? "The PS5 build tools are not set up." : "The PS5 build tools are ready to use. The Make .pkg page takes them.", section: .makePackage)) }
         return found
     }

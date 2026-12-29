@@ -137,4 +137,89 @@ import Testing
         try await recompiler.removeLeftovers(of: project)
         #expect(try files.contentsOfDirectory(atPath: output.app.path).sorted() == ["eboot.bin", "sce_sys"])
     }
+
+    // MARK: Clean Up in Settings
+
+    /// A finished project whose files were written while the runs in its history went on.
+    private func finished() async throws -> (Project, PS5Output, URL) {
+        let start = Timestamp.now()
+        let (project, output) = try await project(package: nil), generated = project.rexFolder.appending(path: "generated")
+        for path in ["default/codegen.stamp", "default/sources.cmake", "other/codegen.stamp", "other/b.cpp"] { try write(generated.appending(path: path)) }
+        for path in ["names.bin", "sce_module/libc.prx", "settings.txt"] { try write(output.app.appending(path: path)) }
+        for path in ["config/default.toml", "src/main.cpp", "example_manifest.toml"] { try write(project.rexFolder.appending(path: path)) }
+        try write(project.runLogFolder.appending(path: "a.log"))
+        try write(output.packages.appending(path: output.packageName))
+        let end = Timestamp.now()
+        for (kind, command) in [(RunKind.codegen, "codegen"), (.ps5Files, "cp x '\(output.app.path)/.game-unfinished'"), (.ps5Build, "build \(output.appID) Title"), (.ps5Package, "pack")] {
+            try await store.saveRun(ToolRun(kind: kind, command: command, folder: project.rexFolder, startedAt: kind == .codegen ? start : end, endedAt: end, outcome: .succeeded), diagnostics: [], for: project.id)
+        }
+        // `project` recorded two runs a little in the future.
+        try await record(.ps5Package, "pack", project, after: 3)
+        return (project, output, generated)
+    }
+
+    @Test func cleanUpRemovesTheCodeAndTheProgramToo() async throws {
+        let (project, output, generated) = try await finished(), source = try await sandbox.snapshot(sandbox.url("game"))
+        #expect(try await recompiler.leftovers(of: project).items.map(\.lastPathComponent) == ["game"], "The clean-up after each package stays as it was")
+        #expect(try await recompiler.hasGeneratedCode(project))
+        let found = try await recompiler.removeLeftovers(of: project, includingCode: true)
+        #expect(found.kept == nil, "\(found)")
+        #expect(Set(found.items.map(\.lastPathComponent)) == ["game", "default", "other", "eboot.bin", "names.bin", "sce_module", "sce_sys", "settings.txt"])
+        #expect(!has(output.app) && !has(generated))
+        #expect(try files.contentsOfDirectory(atPath: output.root.path).sorted() == ["notes.txt", "pkg", "settings.txt"])
+        for path in ["config/default.toml", "src/main.cpp", "example_manifest.toml"] { #expect(has(project.rexFolder.appending(path: path)), "\(path)") }
+        #expect(output.package != nil && has(output.packages.appending(path: "a.pkg")) && has(project.runLogFolder.appending(path: "a.log")))
+        #expect(try await !recompiler.hasGeneratedCode(project))
+        #expect(try await sandbox.snapshot(sandbox.url("game")) == source, "The original files must stay as they are")
+        #expect(try await recompiler.leftovers(of: project, includingCode: true) == Leftovers())
+    }
+
+    @Test(arguments: ["generated/default/a.cpp", "generated/other/mine.cpp", "ps5/APP/sce_sys/mine.png"]) func cleanUpKeepsCodeThatSomebodyChanged(_ path: String) async throws {
+        let (project, output, generated) = try await finished()
+        try await Task.sleep(for: .seconds(4.5))
+        let mine = project.rexFolder.appending(path: path.replacingOccurrences(of: "APP", with: output.appID))
+        try Data("mine".utf8).write(to: mine)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: mine.path)
+        let found = try await recompiler.removeLeftovers(of: project, includingCode: true)
+        #expect(found.kept?.contains(mine.lastPathComponent) == true, "\(found)")
+        #expect(has(mine) && has(generated.appending(path: "default/codegen.stamp")) && output.hasProgram)
+        #expect(!output.hasGame, "The unpacked game was not changed")
+    }
+
+    @Test(arguments: [RunKind.codegen, .ps5Build, .ps5Package]) func cleanUpKeepsAGameThatIsNotFinished(_ kind: RunKind) async throws {
+        let (project, output, _) = try await finished()
+        try await record(kind, "again", project, .cancelled, after: 5)
+        #expect(try await recompiler.removeLeftovers(of: project, includingCode: true).kept != nil)
+        #expect(try await recompiler.hasGeneratedCode(project))
+        #expect(output.hasProgram)
+    }
+
+    /// To a USB drive or the console. The game is still there, so everything can be made again, but not without it.
+    @Test(arguments: [true, false]) func cleanUpWithoutThePackageNeedsTheGame(_ hasSource: Bool) async throws {
+        let (project, output, _) = try await finished()
+        try files.moveItem(at: #require(output.package), to: sandbox.url("elsewhere.pkg"))
+        if !hasSource { try files.removeItem(at: sandbox.url("game")) }
+        #expect(try await (recompiler.removeLeftovers(of: project, includingCode: true).kept == nil) == hasSource)
+        #expect(try await recompiler.hasGeneratedCode(project) != hasSource)
+        #expect(output.hasProgram != hasSource && has(sandbox.url("elsewhere.pkg")))
+    }
+
+    @Test func cleanUpKeepsCodeThatCannotBeMadeAgain() async throws {
+        let (project, output, _) = try await finished()
+        try files.removeItem(at: sandbox.url("game"))
+        #expect(try await recompiler.removeLeftovers(of: project, includingCode: true).kept?.contains("missing") == true)
+        #expect(try await recompiler.hasGeneratedCode(project))
+        #expect(output.hasProgram)
+    }
+
+    @Test func cleanUpDoesNotFollowLinksAndEndsWhatWasInterrupted() async throws {
+        let (project, _, generated) = try await finished()
+        let outside = try sandbox.folder("outside")
+        try files.moveItem(at: generated.appending(path: "other"), to: outside.appending(path: "other"))
+        try files.createSymbolicLink(at: generated.appending(path: "other"), withDestinationURL: outside.appending(path: "other"))
+        try write(generated.appending(path: ".old-unfinished/a.cpp"))
+        try await recompiler.removeLeftovers(of: project, includingCode: true)
+        #expect(has(outside.appending(path: "other/b.cpp")))
+        #expect(try files.contentsOfDirectory(atPath: generated.path) == ["other"])
+    }
 }

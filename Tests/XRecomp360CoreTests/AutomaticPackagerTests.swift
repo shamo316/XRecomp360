@@ -377,6 +377,54 @@ import Testing
         await #expect(throws: AppError.self, "Nothing new") { try await packager.learn(from: own, project: project) }
     }
 
+    /// Clean Up in Settings leaves the settings and hints, so everything else can be made from the game again.
+    @Test func makesAGameAgainAfterACleanUp() async throws {
+        let project = try await project("good"), kit = try kit(), output = PS5Output(project)
+        let before = try await sandbox.snapshot(sandbox.url("image"))
+        func cleanUp() async throws {
+            let found = try await recompiler.removeLeftovers(of: project, includingCode: true)
+            #expect(found.kept == nil && !found.items.isEmpty, "\(found)")
+            #expect(!output.hasProgram && output.package != nil)
+            #expect(try await !recompiler.hasGeneratedCode(project))
+        }
+        func names() async throws -> [String] { try await store.runs(for: project.id, limit: 4).map(\.kind.rawValue).reversed() }
+        let first = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in }
+        // ReXGlue finds this function itself, so the hint is right.
+        let missed = try #require(try await FunctionImporter.check(project.rexFolder.appending(path: "generated/default")).starts.last), address = missed.hexAddress
+        try await cleanUp()
+        // Alone, the steps that need the code say what is missing.
+        await #expect { try await recompiler.buildForPS5(project, sdk: LiveSDK.sdk, kit: kit) { _ in } } throws: { ($0 as? AppError)?.title == "The generated code is not there" }
+        await #expect(throws: AppError.self) { try await recompiler.finishPackage(project, sdk: LiveSDK.sdk, kit: kit) { _ in } }
+
+        #expect(try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in } == first)
+        #expect(try await names() == ["codegen", "ps5Files", "ps5Build", "ps5Package"])
+        #expect(try await recompiler.hasGeneratedCode(project))
+        #expect(output.hasProgram && FunctionImporter.stamp(of: project.rexFolder.appending(path: "generated/default")) != nil)
+        try await cleanUp()
+
+        let log = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.16.1\n  2.00 4 cpu: Call to invalid or unregistered function at guest address \(address)\n")
+        #expect(try await packager.learn(from: log, project: project).map(\.kind) == [.fixed])
+        try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in }
+        #expect(try String(contentsOf: project.rexFolder.appending(path: "config/default.toml"), encoding: .utf8).contains(address))
+        #expect(try await FunctionImporter.check(project.rexFolder.appending(path: "generated/default")).starts.contains(missed))
+        try await cleanUp()
+
+        var changed = try await store.load(project.id)
+        changed.ps5Title = "Another Name"
+        changed = try await store.save(changed)
+        let picture = try #require(GameTile.draw("x", nil))
+        try PS5Output(changed).setIcon(from: sandbox.file("picture.png", picture))
+        try output.setHoldsAt30(true)
+        let renamed = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in }
+        #expect(renamed.lastPathComponent.hasPrefix("[Another Name]") && !FileManager.default.fileExists(atPath: first.path))
+        #expect(try String(contentsOf: output.app.appending(path: "sce_sys/param.json"), encoding: .utf8).contains("Another Name"))
+        #expect(try Data(contentsOf: output.app.appending(path: "sce_sys/icon0.png")) == Data(contentsOf: output.icon))
+        #expect(try String(contentsOf: output.app.appending(path: "settings.txt"), encoding: .utf8).contains("hold_at_30=1"))
+        try await cleanUp()
+        #expect(output.holdsAt30 && output.hasIcon)
+        #expect(try await sandbox.snapshot(sandbox.url("image")) == before, "The original files must stay as they are")
+    }
+
     /// With the real PS5 tools and a game of your own. AUTO_GAME is its image, or one line for each disc, and AUTO_OUT a new folder, or the one of an earlier run. AUTO_PLAIN=1 leaves out the known fixes, and
     /// AUTO_BACKEND is another copy of the PS5 runtime.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AUTO_GAME"] != nil)) func realGame() async throws {

@@ -6,14 +6,15 @@ public struct Leftovers: Sendable, Equatable {
     public var items: [URL] = []
     /// Their size. Copies of a game folder can share their data with it, and then less space gets free.
     public var bytes: Int64 = 0
-    /// Why unpacked game files stay.
+    /// Why files stay that could go otherwise.
     public var kept: String?
 }
 
 extension Recompiler {
     /// Looks for the unpacked game, folders of an earlier app id, and what a step that was interrupted left. It changes nothing.
-    /// The PS5 program, the generated code, settings and packages are never in the list, and neither is a file that somebody added to the unpacked game.
-    public func leftovers(of project: Project) async throws -> Leftovers {
+    /// With `includingCode` it also looks for the generated code and the PS5 program of a finished game. The next build then takes as long as the first.
+    /// Settings, hints, logs and packages are never in the list, and neither is a file that the app did not make.
+    public func leftovers(of project: Project, includingCode: Bool = false) async throws -> Leftovers {
         let output = PS5Output(project), files = FileManager.default
         var found = Leftovers()
         // A link could lead to a place that is not the project's.
@@ -37,9 +38,10 @@ extension Recompiler {
             found.items += copies
             // The program of an app id that the project no longer uses. The build replaces exactly these files too.
             for app in apps where app.lastPathComponent != output.appID && runs.contains(where: { $0.kind == .ps5Build && $0.outcome == .succeeded && $0.command.contains(" \(app.lastPathComponent) ") }) {
-                found.items += try contents(app).filter { ["eboot.bin", "sce_sys", "sce_module", "names.bin", "settings.txt"].contains($0.lastPathComponent) }
+                found.items += try contents(app).filter { Self.programFiles.contains($0.lastPathComponent) }
             }
         }
+        if includingCode { try await addCode(to: &found, project, output, runs) }
         if let source = project.gameSource {
             for item in found.items { for part in try output.parts(source) { try PathValidator.checkSeparate(item, role: "folder to remove", from: part.source.url) } }
         }
@@ -47,17 +49,71 @@ extension Recompiler {
         return found
     }
 
+    /// What the build script and the last step write into the app folder, next to the game. The program itself comes first, because a project without it has none.
+    private static let programFiles = ["eboot.bin", "names.bin", "sce_module", "sce_sys", "settings.txt"]
+
+    /// The generated code and the PS5 program, when the last package was made from them and the app made every file in them.
+    private func addCode(to found: inout Leftovers, _ project: Project, _ output: PS5Output, _ runs: [ToolRun]) async throws {
+        // The code of an imported project came with it.
+        guard project.origin == .created else { return }
+        let files = FileManager.default, generated = project.rexFolder.appending(path: "generated", directoryHint: .isDirectory)
+        var code: [URL] = []
+        if Self.isFolder(generated), PathValidator.canonicalPath(generated) == PathValidator.canonicalPath(project.rexFolder) + "/generated" {
+            for folder in try files.contentsOfDirectory(at: generated, includingPropertiesForKeys: nil).sorted(by: { $0.path < $1.path }) where Self.isFolder(folder) {
+                if folder.lastPathComponent.wholeMatch(of: /\..+-unfinished/) != nil { found.items.append(folder) }
+                else if files.fileExists(atPath: folder.appending(path: Self.codeStamp).path) { code.append(folder) }
+            }
+        }
+        let program = Self.isFolder(output.app) ? Self.programFiles.map { output.app.appending(path: $0) }.filter { files.fileExists(atPath: $0.path) } : []
+        guard found.kept == nil, !code.isEmpty || !program.isEmpty else { return }
+        found.kept = try await reasonNotFinished(project, output, runs)
+        guard found.kept == nil, let package = runs.first(where: { $0.kind == .ps5Package }) else { return }
+        if runs.contains(where: { [.codegen, .ps5Files, .ps5Build].contains($0.kind) && $0.startedAt > package.startedAt }) {
+            found.kept = "The app worked on it again after the last .pkg."
+            return
+        }
+        // A file that somebody changed or added has a time at which the app did not write there.
+        func others(_ folder: URL, _ kinds: Set<RunKind>, only names: [String]? = nil) -> [String] {
+            let times = runs.filter { kinds.contains($0.kind) }.compactMap { run in run.endedAt.map { run.startedAt.addingTimeInterval(-2)...max(run.startedAt, $0).addingTimeInterval(1) } }
+            return Self.files(in: folder) { path, date in names?.contains(String(path.prefix { $0 != "/" })) != false && !times.contains { $0.contains(date) } }
+        }
+        // A build for the Mac can write the code too.
+        let changed = code.flatMap { folder in others(folder, [.codegen, .configure, .build]).map { "generated/\(folder.lastPathComponent)/\($0)" } }
+            + (program.isEmpty ? [] : others(output.app, [.ps5Build, .ps5Package], only: Self.programFiles).map { "\(output.appID)/\($0)" })
+        if let first = changed.first {
+            found.kept = "\(AutomaticPackager.count(changed.count, "file")) of its code or PS5 program changed after the app made them, such as \(first)."
+            return
+        }
+        found.items += code + program
+    }
+
+    /// ReXGlue's list of the files it wrote.
+    private static let codeStamp = "codegen.stamp"
+
+    /// False after the code of a project was removed. An imported project can keep its code at another place, so there this does not look.
+    public static func hasCode(_ project: Project) -> Bool {
+        guard project.origin == .created else { return true }
+        let generated = project.rexFolder.appending(path: "generated", directoryHint: .isDirectory), files = FileManager.default
+        let folders = [generated] + ((try? files.contentsOfDirectory(at: generated, includingPropertiesForKeys: nil)) ?? []).filter { !$0.lastPathComponent.hasPrefix(".") }
+        return folders.contains { folder in [codeStamp, "sources.cmake"].contains { files.fileExists(atPath: folder.appending(path: $0).path) } }
+    }
+
+    /// True when a build has code to work with.
+    public func hasGeneratedCode(_ project: Project) async throws -> Bool {
+        try await store.lastSuccessfulCodegen(for: project.id) != nil && Self.hasCode(project)
+    }
+
     /// Removes what `leftovers` finds now, and returns that.
     @discardableResult
-    public func removeLeftovers(of project: Project) async throws -> Leftovers {
+    public func removeLeftovers(of project: Project, includingCode: Bool = false) async throws -> Leftovers {
         try await exclusive(project) {
             try requireWritable(project)
-            let found = try await leftovers(of: project), files = FileManager.default
+            let found = try await leftovers(of: project, includingCode: includingCode), files = FileManager.default
             guard !found.items.isEmpty else { return found }
             for item in found.items {
                 var item = item
-                // Half of a game must never look like a whole one, so it loses its name first. An interrupted removal is found again by that name.
-                if item.lastPathComponent.wholeMatch(of: /game|disc[0-9]+/) != nil {
+                // Half of a game or of its code must never look like a whole one, so it loses its name first. An interrupted removal is found again by that name.
+                if item.lastPathComponent.wholeMatch(of: /game|disc[0-9]+/) != nil || files.fileExists(atPath: item.appending(path: Self.codeStamp).path), !item.lastPathComponent.hasPrefix(".") {
                     let doomed = Self.unfinished(item)
                     if files.fileExists(atPath: doomed.path) { try files.removeItem(at: doomed) }
                     try files.moveItem(at: item, to: doomed)
@@ -98,13 +154,20 @@ extension Recompiler {
         return run
     }
 
+    /// `nil` when the last package was finished and checked, and the game is still there to make everything again.
+    private func reasonNotFinished(_ project: Project, _ output: PS5Output, _ runs: [ToolRun]) async throws -> String? {
+        guard let package = runs.first(where: { $0.kind == .ps5Package }), package.outcome == .succeeded else { return "The last .pkg was not finished and checked, or none was made yet." }
+        guard let source = project.gameSource, case .unchanged = try await store.checkSource(project.id),
+              try output.parts(source).allSatisfy({ (try? $0.source.url.checkResourceIsReachable()) == true }) else {
+            return "Its disc image or game folder is missing or was changed, so the app could not make these files again."
+        }
+        return nil
+    }
+
     /// `nil` when the last package was made from these files, and they can be made again.
     private func reasonToKeep(_ copies: [URL], _ project: Project, _ output: PS5Output, _ runs: [ToolRun]) async throws -> String? {
-        guard let package = runs.first(where: { $0.kind == .ps5Package }), package.outcome == .succeeded else { return "No .pkg was made from them and checked." }
-        guard let source = project.gameSource, case .unchanged = try await store.checkSource(project.id),
-              try output.parts(source).allSatisfy({ try $0.source.url.checkResourceIsReachable() }) else {
-            return "The game they came from is missing or was changed, so the app could not make them again."
-        }
+        if let reason = try await reasonNotFinished(project, output, runs) { return reason }
+        guard let package = runs.first(where: { $0.kind == .ps5Package }) else { return nil }
         for copy in copies {
             let app = copy.deletingLastPathComponent().lastPathComponent
             // The part of the path that stays when the project is moved.
@@ -113,7 +176,7 @@ extension Recompiler {
                 return "The app has no record of unpacking \(app)/\(copy.lastPathComponent)."
             }
             guard end <= package.startedAt else { return "They were unpacked again after the last .pkg." }
-            let changed = Self.files(in: copy, changedAfter: end.addingTimeInterval(1))
+            let changed = Self.files(in: copy) { $1 > end.addingTimeInterval(1) }
             if let first = changed.first {
                 return "\(AutomaticPackager.count(changed.count, "file")) in \(app)/\(copy.lastPathComponent) changed after the app unpacked them, such as \(first)."
             }
@@ -126,15 +189,16 @@ extension Recompiler {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeDirectory
     }
 
-    /// Goes by the time that no program can set, because a file that is copied into the folder keeps its other dates. A file that cannot be looked at counts as changed.
-    private static func files(in folder: URL, changedAfter date: Date) -> [String] {
+    /// The files whose last change fits. It goes by the time that no program can set, because a file that is copied into the folder keeps its other dates.
+    /// A file that cannot be looked at counts as changed.
+    private static func files(in folder: URL, where isChanged: (String, Date) -> Bool) -> [String] {
         guard let paths = try? FileManager.default.subpathsOfDirectory(atPath: folder.path) else { return [folder.lastPathComponent] }
         return paths.filter { path in
             guard (path as NSString).lastPathComponent != ".DS_Store" else { return false }
             var info = stat()
             guard lstat(folder.appending(path: path).path, &info) == 0 else { return true }
             guard info.st_mode & S_IFMT != S_IFDIR else { return false }
-            return Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9 > date.timeIntervalSince1970
+            return isChanged(path, Date(timeIntervalSince1970: Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9))
         }
     }
 }

@@ -26,22 +26,8 @@ struct ProjectsView: View {
                     .help("Open Existing Project")
                 Button("Import ReXGlue Project", systemImage: "square.and.arrow.down") { model.importProject() }
                     .help("Import ReXGlue Project")
-                Button("Free Up Space", systemImage: "externaldrive.badge.minus") { model.findLeftovers() }
-                    .help("Remove Unpacked Games That a Finished .pkg Holds")
-                    .disabled(model.recompiler.isBusy)
-                    .accessibilityIdentifier("projects.freeSpace")
             }
         }
-        .alert(
-            model.cleanup.map { $0.projects.isEmpty ? "Nothing to Remove" : "Remove unpacked game files of up to \($0.bytes.formatted(.byteCount(style: .file)))?" } ?? "",
-            isPresented: Binding(get: { model.cleanup != nil }, set: { if !$0 { model.cleanup = nil } }),
-            presenting: model.cleanup
-        ) { cleanup in
-            if cleanup.projects.isEmpty { Button("OK") {} } else {
-                Button("Remove", role: .destructive) { model.removeLeftovers(cleanup) }
-                Button("Cancel", role: .cancel) {}
-            }
-        } message: { Text(explain($0)) }
         .confirmationDialog(
             "Remove “\(removing?.displayName ?? "")” from the list?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -52,18 +38,6 @@ struct ProjectsView: View {
             Text("No files are deleted. You can add the project again with Open Existing Project. Its folder is \(summary.folder.path).")
         }
     }
-
-    private func explain(_ cleanup: AppModel.Cleanup) -> String {
-        var parts: [String] = []
-        if cleanup.projects.isEmpty { parts.append("There are no unpacked games that a finished .pkg holds.") } else {
-            parts.append(Self.lines(cleanup.projects.map { "\($0.name): \($0.bytes.formatted(.byteCount(style: .file)))" }))
-            parts.append("Your disc images, packages, settings and logs stay, and so does what was compiled. The app unpacks a game again when it needs it.")
-        }
-        if !cleanup.kept.isEmpty { parts.append("These stay:\n" + Self.lines(cleanup.kept.map { "\($0.name): \($0.reason)" })) }
-        return parts.joined(separator: "\n\n")
-    }
-
-    private static func lines(_ all: [String]) -> String { (all.prefix(8) + (all.count > 8 ? ["and \(all.count - 8) more"] : [])).joined(separator: "\n") }
 
     private var table: some View {
         @Bindable var projects = model.projects

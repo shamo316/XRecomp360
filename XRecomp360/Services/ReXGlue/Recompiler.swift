@@ -145,6 +145,8 @@ public actor Recompiler {
         return found ? total : nil
     }
 
+    static let codeIsGone = AppError(title: "The generated code is not there", explanation: "It was removed, for example by Clean Up in Settings.", suggestion: "Choose Make .pkg, which makes everything again, or generate the code on the Recompiler page.")
+
     // MARK: Build
 
     /// Configures and builds. The build starts only when configuring worked. The result is the last run.
@@ -164,6 +166,7 @@ public actor Recompiler {
             guard let codegen = try await store.lastSuccessfulCodegen(for: project.id) else {
                 throw AppError(title: "There is no generated code yet", explanation: "Code generation has not succeeded for this project in XRecomp360.", suggestion: "Generate code first.")
             }
+            guard Self.hasCode(project) else { throw Self.codeIsGone }
             let preset = SDKCatalog.preset
             let cache = project.rexFolder.appending(path: "out/build/\(preset)/CMakeCache.txt")
             var arguments = ["--preset", preset, "-DCMAKE_PREFIX_PATH=\(sdk.folder.path)", "-Drexglue_DIR=\(sdk.cmakeFolder.path)", "-DCMAKE_MAKE_PROGRAM=\(ninja.path)"]

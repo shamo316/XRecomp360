@@ -50,6 +50,7 @@ struct SettingsView: View {
                 Text("XRecomp360 looks for CMake, Ninja and Git in the extra folder first, then in \(ToolFinder.standardFolders.map(\.path).joined(separator: ", ")).").foregroundStyle(.secondary)
             }
             .disabled(model.recompiler.isBusy)
+            StorageSettings()
             Section("Logging") {
                 Picker("Record", selection: $settings.logLevel) {
                     ForEach(LogLevel.allCases) { level in
@@ -61,4 +62,76 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .task { await model.recompiler.refreshTools() }
     }
+}
+
+/// One button that removes what finished games no longer need.
+private struct StorageSettings: View {
+    @Environment(AppModel.self) private var model
+    /// What was found, while the person is asked about it.
+    @State private var found: AppModel.Cleanup?
+    @State private var isWorking = false
+    @State private var removed: Int64?
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                HStack {
+                    if isWorking { ProgressView().controlSize(.small) }
+                    Button("Clean Up…") { look() }
+                        .disabled(isWorking || isWaiting)
+                        .help(isWaiting && !isWorking ? "Wait until no game is being made or waits in the queue." : "Shows the games and sizes first.")
+                        .accessibilityIdentifier("settings.cleanUp")
+                }
+            } label: {
+                Text("Files of finished games")
+                if let removed { Text("\(removed.formatted(.byteCount(style: .file))) removed. Your .pkg files are untouched.") }
+            }
+        } header: {
+            Text("Clean up")
+        } footer: {
+            Text("Finished games leave files here that XRecomp360 only needs while it makes a .pkg. This removes them. Your .pkg files, disc images, add-ons, settings and logs stay, and you can make a game again at any time.")
+                .foregroundStyle(.secondary)
+        }
+        .alert(
+            found.map { $0.projects.isEmpty ? "There is nothing to clean up" : "Free up to \($0.bytes.formatted(.byteCount(style: .file)))?" } ?? "",
+            isPresented: Binding(get: { found != nil }, set: { if !$0 { found = nil } }),
+            presenting: found
+        ) { cleanup in
+            if cleanup.projects.isEmpty { Button("OK") {} } else {
+                Button("Clean Up", role: .destructive) { remove(cleanup) }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: { Text(explain($0)) }
+    }
+
+    private var isWaiting: Bool { model.recompiler.isBusy || !model.queue.queue.next.isEmpty }
+
+    private func look() {
+        isWorking = true
+        removed = nil
+        Task {
+            found = await model.findLeftovers()
+            isWorking = false
+        }
+    }
+
+    private func remove(_ cleanup: AppModel.Cleanup) {
+        isWorking = true
+        Task {
+            removed = await model.removeLeftovers(cleanup)
+            isWorking = false
+        }
+    }
+
+    private func explain(_ cleanup: AppModel.Cleanup) -> String {
+        var parts: [String] = []
+        if !cleanup.projects.isEmpty {
+            parts.append("These files go. If you make one of these games again, all of its code is compiled again, which takes longer.")
+            parts.append(Self.lines(cleanup.projects.map { "\($0.name): \($0.bytes.formatted(.byteCount(style: .file)))\($0.isPackageGone ? " (its .pkg is no longer in the project)" : "")" }))
+        }
+        if !cleanup.kept.isEmpty { parts.append("These stay as they are:\n" + Self.lines(cleanup.kept.map { "\($0.name): \($0.reason)" })) }
+        return parts.joined(separator: "\n\n")
+    }
+
+    private static func lines(_ all: [String]) -> String { (all.prefix(12) + (all.count > 12 ? ["and \(all.count - 12) more"] : [])).joined(separator: "\n") }
 }

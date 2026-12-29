@@ -23,6 +23,8 @@ final class DashboardModel {
     private(set) var checkError: String?
     private(set) var builds: [ToolRun] = []
     private(set) var lastCodegen: ToolRun?
+    /// Clean Up in Settings removes the code of finished games.
+    private var codeWasRemoved = false
     private var unresolved: Availability<String> = .unavailable(reason: "No code generated yet")
     /// Set while the app reads the executable.
     private(set) var reading: HashProgress?
@@ -39,6 +41,7 @@ final class DashboardModel {
         let runs = try await store.runs(for: project.id, limit: 200)
         builds = Array(runs.filter { $0.kind == .build && $0.outcome != .running }.prefix(10))
         lastCodegen = runs.first { $0.kind == .codegen && ($0.outcome == .succeeded || $0.outcome == .failed) }
+        codeWasRemoved = lastCodegen?.outcome == .succeeded && !Recompiler.hasCode(project)
         unresolved = try await unresolvedCalls(project)
         events = try await store.events(for: project.id, limit: 20)
         checkSource()
@@ -122,7 +125,7 @@ final class DashboardModel {
         return [
             Statistic(title: "Code generation", value: describe(lastCodegen, "No code generated yet")),
             Statistic(title: "Unresolved functions", value: unresolved),
-            Statistic(title: "Generated code size", value: lastCodegen?.generatedBytes.map { .available($0.formatted(.byteCount(style: .file))) }
+            Statistic(title: "Generated code size", value: codeWasRemoved ? .unavailable(reason: "Removed after the .pkg was made") : lastCodegen?.generatedBytes.map { .available($0.formatted(.byteCount(style: .file))) }
                 ?? .unavailable(reason: lastCodegen == nil ? "No code generated yet" : "The last run wrote no code")),
             Statistic(title: "Last build", value: describe(builds.first, "No build yet")),
             Statistic(title: "Functions discovered", value: count(functions?.count)),
