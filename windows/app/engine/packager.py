@@ -11,6 +11,8 @@ MOST_ROUNDS = 25
 OWN = "Found by XRecomp360"
 POINTER_REASON = f"{OWN}: a pointer leads to it"
 POINTER_NOTE = "that only a pointer leads to"
+LAST_PART_REASON = f"{OWN}: its last part begins at "
+LAST_PART_NOTE = "before the last part"
 GB = 1 << 30
 COPYING = "Copying the .pkg to its folder" if NATIVE else "Copying the .pkg to Windows"
 REXGLUE = os.environ.get("XR_REXGLUE", f"{TOOLS}/host/rexglue" + (".exe" if NATIVE else ""))
@@ -391,14 +393,14 @@ class Packager:
             return f" in {m['path']}" if m["guest"] else ""
 
         def drop_pointers():
-            """A pointer is only a sign of a function. When the code does not work out with these hints, it is made without them."""
+            """A pointer is only a sign of a function, and so is a branch to a last part. When the code does not work out with these hints, it is made without them."""
             found = False
             for m in self.modules:
-                wrong = [h["address"] for h in p.hints(m["name"]).values() if h["reason"] == POINTER_REASON]
+                wrong = [h["address"] for h in p.hints(m["name"]).values() if h["reason"] == POINTER_REASON or h["reason"].startswith(LAST_PART_REASON)]
                 p.drop_hints(m["name"], wrong)
                 found |= bool(wrong)
             use["pointers"] = False
-            repairs[:] = [r for r in repairs if POINTER_NOTE not in r]
+            repairs[:] = [r for r in repairs if POINTER_NOTE not in r and LAST_PART_NOTE not in r]
             return found
         # ReXGlue stops at the first executable with a mistake, so each one can need its own rounds.
         for _ in range(MOST_ROUNDS * len(self.modules)):
@@ -439,6 +441,12 @@ class Packager:
                 lost += check.lost
                 if not check.broken:
                     if not use["pointers"]:
+                        continue
+                    whole = whole_functions(check, known)
+                    if whole:
+                        is_right = False
+                        p.add_hints(m["name"], whole)
+                        repairs.append(f"ReXGlue had ended {count(len(whole), 'function')} {LAST_PART_NOTE}{where(m)}: {listed(hexa(h['address']) for h in whole)}.")
                         continue
                     new = pointed_starts(m["info"], check.starts, not_code.get(m["name"], set()) | {int(a) for a in known})
                     if new:
@@ -689,6 +697,16 @@ def longer_functions(check, known):
             raise AppError("A function could not be repaired", f"The code at {hexa(address)} jumps to {listed(map(hexa, missing))}, which is not in the function.", "Its size has to be worked out by hand. Send the problem report.")
         hint.update(size=end - address, reason=f"{OWN}: it jumps to {hexa(missing[-1])}")
         result.append(hint)
+    return result
+
+
+def whole_functions(check, known):
+    """ReXGlue ends some functions where the game's code for errors begins, although their last part comes after it. The game stops when it gets there."""
+    result = []
+    for address, missing in check.cut_short:
+        end = next((s for s in check.starts if s > missing[-1]), None)
+        if str(address) not in known and missing[0] > address and end is not None and end - address < 1 << 20:
+            result.append({"address": address, "size": end - address, "reason": f"{LAST_PART_REASON}{hexa(missing[-1])}"})
     return result
 
 

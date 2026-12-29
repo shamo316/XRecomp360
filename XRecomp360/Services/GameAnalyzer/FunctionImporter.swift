@@ -117,6 +117,8 @@ public enum FunctionImporter {
         var unknownInstructions: Set<String> = []
         /// Functions with a branch to a place where ReXGlue found no code. The game stops at one of them, or goes on in the wrong place.
         var lost: [UInt32] = []
+        /// Those of them that go on a little further ahead, behind the game's code for errors. ReXGlue ended them before their last part.
+        var cutShort: [(address: UInt32, missing: [UInt32])] = []
         /// Where all functions start, in order.
         var starts: [UInt32] = []
     }
@@ -136,11 +138,13 @@ public enum FunctionImporter {
             result.unknownInstructions.formUnion(body.untranslated)
             guard let address = addresses[body.name] else { continue }
             if body.losesItsWay { result.lost.append(address) }
+            if !body.partsAhead.isEmpty { result.cutShort.append((address, body.partsAhead.sorted())) }
             if body.instructions == 0 { result.empty.insert(address) }
             if !body.missingLabels.isEmpty { result.broken.append((address, body.missingLabels)) }
         }
         result.broken.sort { $0.address < $1.address }
         result.lost.sort()
+        result.cutShort.sort { $0.address < $1.address }
         return result
     }
 
@@ -190,6 +194,8 @@ public enum FunctionImporter {
         var digest = ""
         /// It has a branch to a place where ReXGlue found no code.
         var losesItsWay = false
+        /// Where such a branch leads when that is a little further ahead.
+        var partsAhead: Set<UInt32> = []
         /// Places it jumps to that are not in its body.
         var missingLabels: [UInt32] = []
     }
@@ -201,6 +207,10 @@ public enum FunctionImporter {
         let lostBranch = Array("REXCPU_FATAL(\"Unresolved branch ".utf8), outside = Array(" outside function */".utf8)
         let jump = Array("goto loc_".utf8), label = Array("loc_".utf8)
         var result: [ScannedFunction] = []
+        func partAhead(_ line: String) -> UInt32? {
+            guard let match = line.firstMatch(of: /from (0x[0-9A-F]+) to (0x[0-9A-F]+)/), let from = UInt32(hexAddress: String(match.1)), let to = UInt32(hexAddress: String(match.2)) else { return nil }
+            return to > from && to - from <= 0x1000 ? to : nil
+        }
         try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             guard let base = buffer.baseAddress else { return }
             func starts(_ start: Int, _ end: Int, _ pattern: [UInt8]) -> Bool { end - start >= pattern.count && memcmp(base + start, pattern, pattern.count) == 0 }
@@ -250,8 +260,10 @@ public enum FunctionImporter {
                 } else if find(position, end, fatal) != nil {
                     if let match = text(position, end).firstMatch(of: /to (0x[0-9A-F]+)/) { current!.unresolved.append(String(match.1)) }
                     current!.losesItsWay = true
+                    if let part = partAhead(text(position, end)) { current!.partsAhead.insert(part) }
                 } else if find(position, end, lostBranch) != nil || find(position, end, outside) != nil {
                     current!.losesItsWay = true
+                    if let part = partAhead(text(position, end)) { current!.partsAhead.insert(part) }
                 } else if find(position, end, unknown) != nil {
                     if let match = text(position, end).firstMatch(of: /"([^"]+)"/) { current!.untranslated.append(String(match.1)) }
                 }

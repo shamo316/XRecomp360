@@ -254,17 +254,17 @@ public struct AutomaticPackager: Sendable {
     private func generate(_ project: Project, _ modules: [GameModule], sdk: SDKInstallation, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
         var repairs: [String] = []  // told only when they turned out to be right
         var notCode: [Int64: Set<UInt32>] = [:], usesPointers = true
-        /// A pointer is only a sign of a function. When the code does not work out with these hints, it is made without them, as before.
+        /// A pointer is only a sign of a function, and so is a branch to a last part. When the code does not work out with these hints, it is made without them, as before.
         func dropPointers() async throws -> Bool {
             var found = false
             for module in modules {
-                for hint in try await store.hints(module: module.id, for: project.id) where hint.reason == Self.pointerReason {
+                for hint in try await store.hints(module: module.id, for: project.id) where hint.reason == Self.pointerReason || hint.reason.hasPrefix(Self.lastPartReason) {
                     try await store.removeHint(hint.address, module: module.id, for: project.id)
                     found = true
                 }
             }
             usesPointers = false
-            repairs.removeAll { $0.contains(Self.pointerNote) }
+            repairs.removeAll { $0.contains(Self.pointerNote) || $0.contains(Self.lastPartNote) }
             return found
         }
         func place(_ module: GameModule) -> String { module.isDLL ? " in \(module.filePath ?? module.name)" : "" }
@@ -315,6 +315,13 @@ public struct AutomaticPackager: Sendable {
                 lost += check.lost
                 if check.broken.isEmpty {
                     guard usesPointers else { continue }
+                    let whole = Self.wholeFunctions(check, known: Set(known.keys))
+                    if !whole.isEmpty {
+                        isRight = false
+                        try await store.saveHints(whole, module: module.id, for: project.id)
+                        repairs.append("ReXGlue had ended \(Self.count(whole.count, "function")) \(Self.lastPartNote)\(place(module)): \(Self.list(whole.map(\.address.hexAddress))).")
+                        continue
+                    }
                     let new = Self.pointedStarts(module.info, starts: check.starts, without: notCode[module.id, default: []].union(known.keys))
                     if new.isEmpty { continue }
                     isRight = false
@@ -387,6 +394,20 @@ public struct AutomaticPackager: Sendable {
             hint.size = Int(end - function.address)
             hint.reason = "\(ownReason): it jumps to \(last.hexAddress)"
             hint.profile = nil
+            return hint
+        }
+    }
+
+    static let lastPartNote = "before the last part"
+    static let lastPartReason = "\(ownReason): its last part begins at "
+
+    /// Hints for functions that ReXGlue ended where the game's code for errors begins, although their last part comes after it. The game stops when it gets there.
+    static func wholeFunctions(_ check: FunctionImporter.CodeCheck, known: Set<UInt32>) -> [FunctionHint] {
+        check.cutShort.compactMap { function in
+            guard !known.contains(function.address), let first = function.missing.first, let last = function.missing.last, first > function.address,
+                  let end = check.starts.first(where: { $0 > last }), end - function.address < 1 << 20 else { return nil }
+            var hint = FunctionHint(address: function.address, reason: lastPartReason + last.hexAddress)
+            hint.size = Int(end - function.address)
             return hint
         }
     }

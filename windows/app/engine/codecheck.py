@@ -10,9 +10,13 @@ INSTRUCTION = re.compile(rb"^\t// (?!UNIMPLEMENTED: )", re.M)
 UNKNOWN = re.compile(rb"^(?!\t// ).*REX_UNIMPLEMENTED\((?:[^\"\n]*\"([^\"\n]*)\")?", re.M)
 LOST = re.compile(rb"^(?!\t// ).*(?:REXCPU_FATAL\(\"Unresolved (?:call|branch) | outside function \*/)", re.M)
 
+# Where such a branch leads. A little further ahead it is the last part of the function, behind the game's code for errors.
+AHEAD = re.compile(rb"^(?!\t// ).*REXCPU_FATAL\(\"Unresolved (?:call|branch) from 0x([0-9A-F]+) to 0x([0-9A-F]+)", re.M)
+
 
 def scan(path):
-    """(name, has instructions, names of the instructions without a translation, has a branch to a place without code, places it jumps to that are not in it) for each function of a file."""
+    """(name, has instructions, names of the instructions without a translation, has a branch to a place without code, places it jumps to that are not in it,
+    places a little further ahead without code that it branches to) for each function of a file."""
     with open(path, "rb") as f:
         data = f.read()
     found = []
@@ -24,7 +28,8 @@ def scan(path):
         jumps = set(JUMP.findall(body))
         missing = jumps - set(LABEL.findall(body)) if jumps else ()
         found.append((match[1].decode(), INSTRUCTION.search(body) is not None, sorted({m.decode("ascii", "replace") for m in UNKNOWN.findall(body)}) if b"REX_UNIMPLEMENTED(" in body else [],
-                      (b"REXCPU_FATAL(" in body or b" outside function */" in body) and LOST.search(body) is not None, sorted(int(m, 16) for m in missing)))
+                      (b"REXCPU_FATAL(" in body or b" outside function */" in body) and LOST.search(body) is not None, sorted(int(m, 16) for m in missing),
+                      sorted({int(to, 16) for start, to in AHEAD.findall(body) if 0 < int(to, 16) - int(start, 16) <= 0x1000}) if b"REXCPU_FATAL(" in body else []))
     return found
 
 
@@ -69,7 +74,8 @@ class Check:
         written = {body[0] for body in bodies}
         self.absent = {address for name, address in addresses.items() if not name.startswith("__imp__") and name not in written}
         self.empty, self.broken, self.untranslated, self.unknown, self.lost = set(), [], 0, set(), []
-        for name, has_instructions, unknown, is_lost, missing in bodies:
+        self.cut_short = []
+        for name, has_instructions, unknown, is_lost, missing, ahead in bodies:
             self.untranslated += bool(unknown)
             self.unknown.update(unknown)
             address = addresses.get(name)
@@ -77,12 +83,15 @@ class Check:
                 continue
             if is_lost:
                 self.lost.append(address)
+            if ahead:
+                self.cut_short.append((address, ahead))
             if not has_instructions:
                 self.empty.add(address)
             if missing:
                 self.broken.append((address, missing))
         self.broken.sort()
         self.lost.sort()
+        self.cut_short.sort()
 
 
 if __name__ == "__main__":

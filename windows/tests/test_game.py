@@ -1,6 +1,6 @@
 """Takes made-up games through the whole engine in Linux, with the real tools, to a checked .pkg. It holds no part of a real game.
 usage: test_game.py <folder with make_synthetic_xex.py> [quick], with XR_APP, XR_TOOLS and XR_STATE set. "quick" stops before the PS5 program."""
-import json, os, re, shutil, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(os.environ["XR_APP"], "engine"), HERE]
@@ -114,6 +114,21 @@ DEFINE_REX_FUNC(sub_82000200) {
 """)
     found = codecheck.scan(path)
     check([f[2] for f in found] == [["vfoo128"], [], []] and [f[3] for f in found] == [False, True, False], f"places where a game can stop are found: {found}")
+    with open(path, "w", newline="\n") as f:
+        f.write("""DEFINE_REX_FUNC(sub_82B5ECC8) {
+\t// b 0x82b5f124
+\tREXCPU_FATAL("Unresolved call from 0x82B5F05C to 0x82B5F124");
+}
+DEFINE_REX_FUNC(sub_82B60000) {
+\t// b 0x82b7f124
+\tREXCPU_FATAL("Unresolved call from 0x82B60000 to 0x82B7F124");
+\tif (ctx.cr0.eq) REXCPU_FATAL("Unresolved branch from 0x82B60000 to 0x82B5F000");
+}
+""")
+    check([f[5] for f in codecheck.scan(path)] == [[0x82B5F124], []], "only a branch a little ahead leads to the last part of a function")
+    found = types.SimpleNamespace(cut_short=[(0x82B5ECC8, [0x82B5F124])], starts=[0x82B5ECC8, 0x82B5F068, 0x82B5F0C4, 0x82B5F144])
+    whole = packager.whole_functions(found, {})
+    check([(h["address"], h["size"]) for h in whole] == [(0x82B5ECC8, 0x47C)] and packager.whole_functions(found, {str(0x82B5ECC8): whole[0]}) == [], "a function keeps its last part, and this is tried once")
 
 
 def project(*paths):

@@ -36,6 +36,17 @@ import Testing
         #expect(throws: AppError.self, "No function follows") { try AutomaticPackager.longerFunctions(.init(broken: [(0x82B69E20, [0x82B69F00])], starts: check.starts), hints: [:]) }
     }
 
+    @Test func aFunctionKeepsItsLastPartBehindTheCodeForErrors() throws {
+        let text = "DEFINE_REX_FUNC(sub_82B5ECC8) {\n\t// b 0x82b5f124\n\tREXCPU_FATAL(\"Unresolved call from 0x82B5F05C to 0x82B5F124\");\n\treturn;\n}\nDEFINE_REX_FUNC(far) {\n\t// b 0x82b7f124\n\tREXCPU_FATAL(\"Unresolved call from 0x82B5F05C to 0x82B7F124\");\n}\nDEFINE_REX_FUNC(back) {\n\t// beq 0x82b5f000\n\tif (ctx.cr0.eq) REXCPU_FATAL(\"Unresolved branch from 0x82B5F05C to 0x82B5F000\");\n}\n"
+        let found = try FunctionImporter.scan(Data(text.utf8), file: "a.cpp")
+        #expect(found.map(\.partsAhead) == [[0x82B5F124], [], []] && found.allSatisfy(\.losesItsWay))
+        let check = FunctionImporter.CodeCheck(cutShort: [(0x82B5ECC8, [0x82B5F124])], starts: [0x82B5ECC8, 0x82B5F068, 0x82B5F0C4, 0x82B5F144])
+        let whole = AutomaticPackager.wholeFunctions(check, known: [])
+        #expect(whole.map(\.size) == [0x47C] && whole.first?.reason == "Found by XRecomp360: its last part begins at 0x82B5F124")
+        #expect(AutomaticPackager.wholeFunctions(check, known: [0x82B5ECC8]).isEmpty, "The same repair is not tried twice")
+        #expect(AutomaticPackager.wholeFunctions(.init(cutShort: check.cutShort, starts: [0x82B5ECC8]), known: []).isEmpty, "No function follows")
+    }
+
     @Test func readsMissedFunctionsFromALog() {
         let log = "  1.00 4 cpu: Call to invalid or unregistered function at guest address 0x82588FF8\n  1.00 4 cpu: Call to invalid or unregistered function at guest address 0x82588FF8\nother 0x82000000"
         #expect(AutomaticPackager.functionsMissing(in: log) == [0x82588FF8])
