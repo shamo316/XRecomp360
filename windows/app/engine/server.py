@@ -267,13 +267,22 @@ class App:
         return {"problems": [error.json() for error in problems]}
 
     def finished(self):
-        """The games whose checked .pkg is still at its place."""
-        def is_there(entry):
+        """The games whose checked .pkg is at its place, or was moved while the game can still be made again, and the others with the reason."""
+        ready, kept = [], []
+        for entry in list(self.queue):
+            p = self.project(entry["id"])
             try:
-                return entry["state"] == "done" and os.path.getsize(entry["result"]) == entry["size"]
-            except (OSError, KeyError, TypeError):
-                return False
-        return [self.project(entry["id"]) for entry in self.queue if is_there(entry)]
+                if entry["state"] != "done" or not entry.get("result"):
+                    kept.append((p, "its .pkg is not finished"))
+                elif os.path.isfile(entry["result"]) and os.path.getsize(entry["result"]) == entry["size"]:
+                    ready.append((p, False))
+                elif missing := packager.missing_source(p):
+                    kept.append((p, f"its .pkg was moved, and {'its disc image' if missing == 'disc image' else 'an add-on'} is not there or was changed"))
+                else:
+                    ready.append((p, True))
+            except (OSError, KeyError):
+                kept.append((p, "its .pkg could not be looked at"))
+        return ready, kept
 
     def clean_up(self, ids):
         """Without `ids` it tells what can go. With them it removes that. Nothing is made meanwhile, and a game that is started waits until the end."""
@@ -281,16 +290,14 @@ class App:
             if not self.idle() or self.updates and self.updates.state == "installing":
                 raise AppError("XRecomp360 is working", suggestion="Wait until no game is being made or waits in the queue, then clean up.")
             self.cleaning = True
-            games = self.finished()
         problems, freed = [], 0
         try:
+            games, kept = self.finished()
             if ids is None:
-                found = [{"id": p.id, "name": p.name, "size": cleanup.size(p)} for p in games]
-                ready = {p.id for p in games}
-                kept = [(self.project(entry["id"]), entry["state"]) for entry in self.queue if entry["id"] not in ready]
+                found = [{"id": p.id, "name": p.name, "size": cleanup.size(p), "moved": moved} for p, moved in games]
                 return {"games": [game for game in found if game["size"]],
-                        "kept": [{"name": p.name, "reason": "its .pkg is no longer where XRecomp360 put it" if state == "done" else "its .pkg is not finished"} for p, state in kept if cleanup.leftovers(p)]}
-            for p in games:
+                        "kept": [{"name": p.name, "reason": reason} for p, reason in kept if cleanup.leftovers(p)]}
+            for p, _ in games:
                 if p.id in ids:
                     try:
                         freed += cleanup.clean(p)

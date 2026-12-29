@@ -171,7 +171,13 @@ def main():
     check(any(n == "With 2 add-ons: First Pack, Second Pack." for n in notes) and any("x.xex" in n for n in notes), f"the add-ons are named, and one with a program gets a warning: {notes}")
     os.rename(second, second + "x")
     check(refused(lambda: run(good, "read")) == "The add-on “Second Pack” is missing", "a missing add-on stops the work")
+    check(packager.missing_source(good) == "add-on", "a game with a missing add-on cannot become the same package again")
     os.rename(second + "x", second)
+    image = good.discs[0]["path"]
+    check(packager.missing_source(good) is None, "with its disc image and add-ons it can")
+    os.rename(image, image + "x")
+    check(packager.missing_source(good) == "disc image", "without its disc image it cannot")
+    os.rename(image + "x", image)
 
     if not QUICK:
         good.data["name"] = "Made: Up \"Game\" ü"

@@ -257,7 +257,7 @@ $("clean").onclick = async event => {
   if (!found) return;
   const { games } = found, all = games.reduce((sum, game) => sum + game.size, 0), kept = found.kept.length ? `These stay as they are: ${found.kept.map(game => `${game.name}, because ${game.reason}`).join("; ")}.` : "";
   if (!games.length) return tell({ title: "There is nothing to clean up", explanation: "No finished game has files that can go.", suggestion: kept });
-  if (!await ask(`Free ${size(all)}?`, "These files go. If you make one of these games again, all of its code is compiled again, which takes longer.", "Clean Up", games.map(game => `${game.name}, ${size(game.size)}`), kept)) return;
+  if (!await ask(`Free ${size(all)}?`, "These files go. If you make one of these games again, all of its code is compiled again, which takes longer.", "Clean Up", games.map(game => `${game.name}, ${size(game.size)}${game.moved ? ", its .pkg was moved" : ""}`), kept)) return;
   const done = await act("clean", { ids: games.map(game => game.id) }, button);
   if (done) tell(done.problems[0] || { title: `${size(done.freed)} are free again`, explanation: "Your .pkg files are untouched.", suggestion: "" });
 };
