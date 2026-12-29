@@ -15,7 +15,7 @@ WORK=$(mktemp -d "$OUT/.make-pkg.XXXXXX"); trap 'rm -rf "$WORK"' EXIT; trap 'exi
 # The game's files are linked, so the copy takes no room. Everything else is copied, because the packer may change it.
 for item in "$APP"/* "$APP"/.[!.]*; do
   [ -e "$item" ] || continue
-  case "$(basename "$item")" in game|disc[1-9]*) cp -al "$item" "$WORK/app/" ;; *) cp -a "$item" "$WORK/app/" ;; esac
+  case "$(basename "$item")" in game|addons|disc[1-9]*) cp -al "$item" "$WORK/app/" ;; *) cp -a "$item" "$WORK/app/" ;; esac
 done
 find "$WORK/app" \( -name .DS_Store -o -name '._*' \) -delete; mkdir -p "$WORK/app/sce_sys/about"
 # UltraPack adds a file sce_sys/about/right.sprx of its own that looks like one of Sony's encrypted modules. A line of text takes its place, as on the Mac.

@@ -4,7 +4,7 @@ usage: python3 server.py <port> <address to listen on>, with the key in XR_KEY""
 import glob, http.server, json, mmap, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
 
 import disc, library, packager
-from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
+from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, build, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
 
 if NATIVE:
     import desktop, update
@@ -203,9 +203,10 @@ class App:
                 if not p:
                     continue
                 first = p.discs[0]
-                rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs), "discs": first["count"],
+                rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs),
+                             "add_ons": [{"file": os.path.basename(one["path"]), "name": one["name"], "size": one["size"], "path": to_windows(one["path"])} for one in p.add_ons], "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1", "file": p.package_name, "result": entry.get("result") and to_windows(entry["result"])})
-            return {"revision": self.revision, "version": version(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
+            return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
                     "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
 
@@ -216,14 +217,54 @@ class App:
     def add(self, paths):
         if not tools.is_ready():
             raise AppError("The PS5 tools are not set up yet", "XRecomp360 needs them to read a game.", "Open the Setup page and choose Set Up.")
-        added, problems = [], []
+        added, problems, add_ons = [], [], []
         for given in paths:
             try:
-                added.append(self.add_one(from_windows(given)))
+                path = from_windows(given)
+                is_folder = os.path.isdir(path)
+                # Somebody can choose add-ons together with the games, or a folder that holds nothing else. A folder with a program is a game.
+                if disc.is_add_on(path) or is_folder and not packager.executable(path):
+                    found, wrong = disc.find_add_ons([path])
+                    if found or wrong:
+                        add_ons += found
+                        problems += [error.json() for error in wrong]
+                        continue
+                added.append(self.add_one(path))
             except Exception as error:
                 problems.append({**as_error(error).json(), "file": re.split(r"[\\/]", given.rstrip("\\/"))[-1]})
+        problems += self.place_add_ons(disc.unique_add_ons(add_ons))
         self.save()
         return {"added": added, "problems": problems}
+
+    def place_add_ons(self, found):
+        """Gives each add-on to the chosen game that it belongs to, and tells about the rest."""
+        problems = []
+        for title_id in sorted({one["title_id"] for one in found}):
+            these = [one for one in found if one["title_id"] == title_id]
+            with self.change:
+                p = next((p for p in (self.project(e["id"]) for e in self.queue if e["state"] == "new") if (p.title_id or "").upper() == title_id), None)
+                if p:
+                    p.take_add_ons(these)
+                    continue
+            problems.append(AppError("The game of an add-on is not chosen" if len(these) == 1 else f"The game of {len(these)} add-ons is not chosen",
+                                     f"{', '.join(one['name'] for one in these)}: this is for the game with the title {title_id}, which is not in the list.", "Choose the game first, or together with its add-ons.").json())
+        return problems
+
+    def add_add_ons(self, project_id, paths):
+        """Adds files or folders with add-ons to one game."""
+        if self.entry(project_id)["state"] in ("running", "waiting"):
+            raise AppError("The game is being made", suggestion="Cancel it first, then change it.")
+        found, problems = disc.find_add_ons([from_windows(path) for path in paths])
+        with self.change:
+            if self.entry(project_id)["state"] in ("running", "waiting"):  # reading a large folder takes a while
+                raise AppError("The game is being made", suggestion="Cancel it first, then change it.")
+            p = self.project(project_id)
+            for other in p.take_add_ons(found):
+                problems.append(AppError(f"“{other['name']}” belongs to another game", f"It is for the title {other['title_id']}, and “{p.name}” is {p.title_id}.", "Add it to the game it was made for."))
+        if not found and not problems:
+            problems.append(AppError("There are no add-ons in this folder", ", ".join(paths), "Choose the add-ons as they were on the hard disk of the Xbox 360."))
+        self.changed()
+        return {"problems": [error.json() for error in problems]}
 
     def add_one(self, path):
         job, kind = Job(), disc.detect(path)
@@ -307,6 +348,10 @@ class App:
         if name == "choose":
             chosen = self.ask_windows("files" if body.get("kind") != "folder" else "folder", title="Choose the games")
             return self.add(chosen) if chosen else {}
+        if name == "add_ons":
+            p = self.project(body["id"])
+            chosen = body.get("paths") or self.ask_windows("folder" if body.get("kind") == "folder" else "addons" if NATIVE else "files", title=f"Choose the add-ons (DLC) of {p.name}")
+            return self.add_add_ons(p.id, chosen) if chosen else {}
         if name == "add":
             return self.add([line for line in body["paths"].splitlines() if line.strip()])
         if name == "start":
@@ -342,6 +387,9 @@ class App:
                     if not title or len(title) > 100:
                         raise AppError("The name must have 1 to 100 letters")
                     p.data["name"] = title
+                    p.save()
+                if "remove_add_on" in body:
+                    p.data["add_ons"] = [one for one in p.add_ons if os.path.basename(one["path"]) != body["remove_add_on"]]
                     p.save()
                 if "buttons" in body:
                     p.set("gpu.xenos.ps5_button_icons", "true" if body["buttons"] else "false")
@@ -421,18 +469,18 @@ class App:
     def report(self):
         """The logs without names of people and folders. It holds no file of a game."""
         projects = library.projects()
-        folders = sorted({part for p in projects for d in p.discs for part in (os.path.dirname(d["path"]), to_windows(os.path.dirname(d["path"])))}, key=len, reverse=True)
+        folders = sorted({part for p in projects for d in p.discs + p.add_ons for part in (os.path.dirname(d["path"]), to_windows(os.path.dirname(d["path"])))}, key=len, reverse=True)
 
         def clean(text):
             for folder in folders:
                 if len(folder) > 3:
-                    text = text.replace(folder, "<folder>")
+                    text = text.replace(folder, "<folder>").replace(folder.replace("\\", "\\\\"), "<folder>")  # JSON writes each of its backslashes twice
             text = re.sub(r"(?i)((?:[a-z]:|/mnt/[a-z])[\\/]+Users[\\/]+)[^\\/\r\n\"']+", r"\1<user>", text)
             return text.replace(socket.gethostname(), "<pc>") if len(socket.gethostname()) > 2 else text
         os.makedirs(self.output, exist_ok=True)
         target = os.path.join(self.output, f"XRecomp360-report-{stamp()}.zip")
         kernel = platform.platform() + " " + platform.machine() if NATIVE else " ".join(os.uname()[i] for i in (0, 2, 3, 4))
-        about = [f"XRecomp360 for Windows {version()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(memory())} of memory",
+        about = [f"XRecomp360 for Windows {version()}, build {build()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(memory())} of memory",
                  f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("about.txt", clean("\n".join(about)))

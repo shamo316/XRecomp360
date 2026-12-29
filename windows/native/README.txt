@@ -7,6 +7,7 @@ WHAT YOU NEED
 - Windows 11, 64 bit, with an Intel or AMD processor
 - 16 GB of memory or more
 - About 40 GB of free space on drive C: for a game of one disc. Most of it is free again after the .pkg is made.
+- Add-ons (DLC) that you own can go into the .pkg of their game. Choose the files, or the folder with them, on the row of the game.
 - An internet connection for the setup (about 115 MB)
 It needs no WSL, no virtualization and no restart.
 

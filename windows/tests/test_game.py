@@ -38,6 +38,60 @@ def game(name, files, image=True):
     return folder + ".iso"
 
 
+def add_on(name, title="Example Pack", title_id=0x4D5307E6, kind=2, form=0, files=("readme.txt",), size=0xE000):
+    """A made-up package with the header and the list of files that the app reads."""
+    data = bytearray(max(size, 0xE000))
+    data[:4] = b"LIVE"
+    for at, value in ((0x340, 0xAD0E), (0x344, kind), (0x360, title_id), (0x395, 2), (0x3A9, form)):
+        data[at:at + 4] = value.to_bytes(4, "big")
+    data[0x379:0x381] = bytes([0x24, 0, 1, 1, 0, 0, 0, 0])
+    data[0x411:0x411 + 2 * len(title)] = title.encode("utf-16-be")
+    for i, file in enumerate(files):  # one table of checksums comes before the first block, which holds the list
+        data[0xC000 + 64 * i:0xC000 + 64 * i + len(file)] = file.encode()
+        data[0xC000 + 64 * i + 0x28] = len(file)
+    path = os.path.join(work, *name.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data[:size])
+    return path
+
+
+def listed_in(package):
+    """The files in a finished .pkg, which is unpacked for it."""
+    tools, back = os.path.join(os.environ["XR_TOOLS"], "pkg-tools"), os.path.join(work, "back")
+    subprocess.run([os.path.join(tools, "ultrapack", "PS5 UltraPack", "_internal", "backend", "native", "ultrapkg-tool.exe"), "extract-inner", package, back], check=True, stdout=subprocess.DEVNULL,
+                   env={**os.environ, "DOTNET_BUNDLE_EXTRACT_BASE_DIR": os.path.join(tools, "dotnet"), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"})
+    found = [os.path.relpath(os.path.join(place, name), back).replace(os.sep, "/") for place, _, names in os.walk(back) for name in names]
+    shutil.rmtree(back)
+    return found
+
+
+def refused(action):
+    try:
+        action()
+    except AppError as error:
+        return error.title
+    return None
+
+
+def test_add_ons():
+    file = add_on("a/00000002/ABC", "Example  Pack \u00e9")
+    check(disc.read_add_on(file) == {"path": file, "title_id": "4D5307E6", "name": "Example Pack \u00e9", "size": 0xE000} and disc.add_on_programs(file) == [], "what an add-on says about itself")
+    check(disc.read_add_on(add_on("NAMELESS", ""))["name"] == "NAMELESS", "an add-on without a name has that of its file")
+    check(disc.add_on_programs(add_on("CODE", files=("a.bin", "Extra.XEX", "more.dll"))) == ["Extra.XEX", "more.dll"], "programs in an add-on are found")
+    check(disc.read_add_on(add_on("save", kind=1)) is None, "a save is no add-on")
+    check(refused(lambda: disc.read_add_on(add_on("half", size=0xC800))) == "“Example Pack” is not complete", "an add-on that is cut off is refused")
+    check(refused(lambda: disc.read_add_on(add_on("parts", form=1))) == "“Example Pack” has a form that the app cannot use", "an add-on in several files is refused")
+    check(refused(lambda: disc.read_add_on(add_on("A" * 43))) == "The file name of “Example Pack” is too long" and disc.read_add_on(add_on("A" * 42)), "file names have up to 42 characters")
+    add_on("dlc/00000002/B", "Two"), add_on("dlc/00000002/A", "One"), add_on("dlc/copy/a", "One again"), add_on("dlc/half", "Half", size=0xC800), add_on("dlc/.hidden", "Hidden")
+    with open(os.path.join(work, "dlc", "notes.txt"), "w") as f:
+        f.write("x")
+    found, problems = disc.find_add_ons([os.path.join(work, "dlc")])
+    check([one["name"] for one in found] == ["One", "Two"] and [e.title for e in problems] == ["“Half” is not complete"], "a folder is searched, and one file name counts once")
+    found, problems = disc.find_add_ons([os.path.join(work, "dlc", "notes.txt")])
+    check(not found and [e.title for e in problems] == ["“notes.txt” is not an add-on"], "a file that is no add-on is named")
+
+
 def project(*paths):
     found = []
     for path in paths:
@@ -66,6 +120,7 @@ def run(p, *steps):
 def main():
     global work
     work = tempfile.mkdtemp(prefix="xr-test-")
+    test_add_ons()
     extra = {"data/level 1.bin": os.urandom(3_000_000), "$SystemUpdate/su": b"console update", "sound/ü.txt": b"text"}
     good = project(game("Made Up Game (USA)", {"default.xex": "good", **extra}))
     check(good.name == "Made Up Game" and re.fullmatch(r"PPSA9\d{4}", good.app_id), f"name and app id: {good.name}, {good.app_id}")
@@ -106,12 +161,28 @@ def main():
     check(len(notes) == 2 and good.settings["runtime.protect_zero"] == "false", f"a game.log repairs the project: {notes}")
     good.drop_hints("default", [0x82001014])
 
+    first, second, other = add_on("own/First", "First Pack", size=20_000_000), add_on("own/Second", "Second Pack", files=("x.xex",)), add_on("own/Other", "Other Pack", title_id=1)
+    left = good.take_add_ons(disc.find_add_ons([os.path.join(work, "own")])[0])
+    kept = next(p for p in library.projects() if p.id == good.id)
+    check([one["name"] for one in left] == ["Other Pack"] and [one["name"] for one in kept.add_ons] == ["First Pack", "Second Pack"], "the project keeps its add-ons, and that of another game stays out")
+    good.take_add_ons(disc.find_add_ons([first])[0])
+    check(len(good.add_ons) == 2, "the same add-on counts once")
+    _, notes, _ = run(good, "read")
+    check(any(n == "With 2 add-ons: First Pack, Second Pack." for n in notes) and any("x.xex" in n for n in notes), f"the add-ons are named, and one with a program gets a warning: {notes}")
+    os.rename(second, second + "x")
+    check(refused(lambda: run(good, "read")) == "The add-on “Second Pack” is missing", "a missing add-on stops the work")
+    os.rename(second + "x", second)
+
     if not QUICK:
         good.data["name"] = "Made: Up \"Game\" ü"
         good.save()
         result, notes, events = run(good)
         check(os.path.basename(result) == f"[Made - Up Game ü]-[X360]-[{good.app_id}].pkg" and os.path.getsize(result) > 3_000_000, f"the package: {result}, {os.path.getsize(result)} bytes")
         check(not os.path.exists(f"{good.app}/game") and not os.path.exists(f"{good.ps5}/pkg"), "the unpacked game and the inner copy are gone")
+        text = open(max((os.path.join(good.logs, n) for n in os.listdir(good.logs)), key=os.path.getmtime), encoding="utf-8").read()
+        check("files are the same" in text and os.path.getsize(first) == 20_000_000 and os.path.isfile(second) and not os.path.exists(f"{good.app}/addons"), "the add-ons are untouched, and only their copies are gone")
+        inside = [n for n in listed_in(result) if "addons" in n]
+        check(len(inside) == 2, f"both add-ons are in the package: {inside}")
         param = json.load(open(f"{good.app}/sce_sys/param.json"))
         check(param["titleId"] == good.app_id and any(v.get("titleName") == good.name for v in param["localizedParameters"].values() if isinstance(v, dict)), "the title in the app")
         check(open(f"{good.app}/settings.txt").read() == "runtime.protect_zero=false\n", "the settings in the app")

@@ -46,6 +46,19 @@ class Project:
         return os.path.join(self.folder, "logs")
 
     @property
+    def add_ons(self):
+        """The add-ons (DLC) that go into the package. Projects of version 0.5.9 and earlier have none."""
+        return self.data.get("add_ons", [])
+
+    def take_add_ons(self, found):
+        """Adds what belongs to this game and gives back the rest."""
+        other = [one for one in found if self.title_id and one["title_id"] != self.title_id.upper()]
+        with lock:
+            self.data["add_ons"] = disc.unique_add_ons(self.add_ons + [one for one in found if one not in other])
+            self.save()
+        return other
+
+    @property
     def package_name(self):
         """[Game name]-[X360]-[PPSA90123].pkg, as on the Mac."""
         return f"[{disc.file_name(self.data['name'])}]-[X360]-[{self.data['app_id']}].pkg"

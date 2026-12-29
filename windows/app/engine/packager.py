@@ -104,6 +104,8 @@ class Packager:
 
     def read(self):
         p = self.project
+        remove(self.add_on_folder)  # copies that a stop in the middle left
+        add_ons = self.checked_add_ons()
         for i, d in enumerate(p.discs):
             kind = disc.detect(d["path"])
             if kind == "image":
@@ -123,6 +125,12 @@ class Packager:
                     raise AppError("The file holds another game now", f"“{os.path.basename(source)}” is not the game that this project was made for.", "Remove it from the list and choose it again.")
             elif (now["game"], now["number"]) != (d["game"], d["number"]):
                 raise AppError(f"Disc {d['number']} is another disc now", f"“{os.path.basename(d['path'])}” is not disc {d['number']} of this game anymore.", "Choose all discs of the game together again.")
+        if add_ons:
+            self.note("info", f"With {count(len(add_ons), 'add-on')}: {listed(one['name'] for one in add_ons)}.")
+        for one in add_ons:
+            programs = disc.add_on_programs(one["path"])
+            if programs:
+                self.note("warning", f"The add-on “{one['name']}” holds program code ({listed(programs)}), which the app does not translate. It will probably not work, and the game may stop when it starts it.")
         self.disc_warnings(infos[0])
         self.find_modules(infos[0])
         self.known_fixes(infos[0])
@@ -130,9 +138,54 @@ class Packager:
     def need_space(self):
         """The unpacked game, the packer's copy of it and the package are there at the same time, and 6 GB are for the build."""
         size, unpacked = sum(tree_size(d["path"]) for d in self.project.discs), self.is_unpacked()
-        needed, free = (2 if unpacked else 3) * size + 6 * GB, self.free()
+        needed, free = (2 if unpacked else 3) * size + 3 * sum(one["size"] for one in self.project.add_ons) + 6 * GB, self.free()
         if free is not None and free < needed:
             raise AppError("There is not enough free space", f"Making this package needs up to {size_text(needed)} for a while, and {size_text(free)} are free. Most of it is free again afterwards.", "Free some space on the drive with XRecomp360 and try again.")
+
+    # Add-ons (DLC). The PS5 program looks for them in addons, next to game.
+
+    @property
+    def add_on_folder(self):
+        return os.path.join(self.project.app, "addons")
+
+    def checked_add_ons(self):
+        """The add-ons as they are now. A package is never made without one that somebody chose, because a save can need it."""
+        p, now = self.project, []
+        for old in p.add_ons:
+            one = disc.read_add_on(old["path"]) if os.path.isfile(old["path"]) else None
+            if not one:
+                raise AppError(f"The add-on “{old['name']}” is missing", f"It is no longer at {old['path']}.", "Connect the drive with it, or choose the game again and remove the add-on from it.")
+            if p.title_id and one["title_id"] != p.title_id.upper():
+                raise AppError(f"“{one['name']}” belongs to another game", f"It is for the title {one['title_id']}, and this game is {p.title_id}.", "Choose the game again and remove the add-on from it.")
+            now.append(one)
+        if now != p.add_ons:
+            p.data["add_ons"] = now
+            p.save()
+        return now
+
+    def place_add_ons(self):
+        """Copies the add-ons next to the game as they are. The copies are only there while a package is made."""
+        remove(self.add_on_folder)
+        add_ons = self.checked_add_ons()
+        if not add_ons:
+            return
+        done, total = 0, sum(one["size"] for one in add_ons)
+        try:
+            os.makedirs(self.add_on_folder)
+            for one in add_ons:
+                target = os.path.join(self.add_on_folder, os.path.basename(one["path"]))
+                with open(one["path"], "rb") as source, open(target, "wb") as copy:
+                    while block := source.read(16 << 20):
+                        self.job.check()
+                        copy.write(block)
+                        done += len(block)
+                        self.event("activity", {"text": "Copying the add-ons", "done": done >> 20, "all": max(1, total >> 20)})
+                if os.path.getsize(target) != one["size"]:
+                    raise OSError(f"{os.path.basename(target)} changed while it was copied")
+        except OSError as error:
+            if error.errno == 28:
+                raise
+            raise AppError("The add-ons could not be copied", str(error), "Check that the drive with them is connected, then try again.")
 
     def disc_warnings(self, info):
         discs = self.project.discs
@@ -481,9 +534,13 @@ class Packager:
         def line(text):
             if text.startswith("=== "):
                 self.event("activity", {"text": text[4:]})
-        self.event("activity", {"text": "Packing"})
         command = [sys.executable, "-X", "utf8", f"{APP}/engine/pack.py", p.app, packages] if NATIVE else ["sh", f"{APP}/linux/make-pkg.sh", p.app, packages]
-        code, tail = self.tool(command, line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
+        try:
+            self.place_add_ons()
+            self.event("activity", {"text": "Packing"})
+            code, tail = self.tool(command, line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
+        finally:
+            remove(self.add_on_folder)
         made = [name for name in os.listdir(packages) if name.endswith(".pkg")] if os.path.isdir(packages) else []
         if code or len(made) != 1:
             raise self.failed("“Make and check the .pkg” failed", tail[-6:])
