@@ -61,6 +61,7 @@ struct PS5StepsView: View {
                 Button("Make .pkg") { recompiler.packageForPS5() }.accessibilityIdentifier("ps5.package").disabled(!canRun || recompiler.ps5Kit == nil || !state.hasProgram)
                 if let package = state.package { Button("Show in Finder") { model.showInFinder(package) } }
             }
+            if let made = state.made { MadeWithLine(made: made) }
             if recompiler.isBusy, recompiler.automatic?.isRunning != true {
                 ActivityLine(recompiler: recompiler)
             } else if let run = recompiler.shown, run.kind.isPS5 {

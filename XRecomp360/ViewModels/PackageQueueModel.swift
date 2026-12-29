@@ -9,6 +9,7 @@ final class PackageQueueModel {
         var state: PackageQueue.State
         var warnings: [String] = []
         var log: URL?
+        var made: GameVersion?
     }
 
     private(set) var queue = PackageQueue() { didSet { keep() } }
@@ -121,7 +122,7 @@ final class PackageQueueModel {
             guard !isStopping, let item = queue.startNext() else { return }
             do {
                 let result = try await make(item)
-                queue.finish(item.id, result.state, warnings: result.warnings, log: result.log)
+                queue.finish(item.id, result.state, warnings: result.warnings, log: result.log, made: result.made)
                 if result.state == .cancelled { return }
             } catch {
                 queue.finish(item.id, .failed(AppError.wrap(error, title: "The game could not be used", suggestion: "Choose it again.")))

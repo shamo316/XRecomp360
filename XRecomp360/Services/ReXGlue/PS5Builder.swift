@@ -116,6 +116,27 @@ public struct PS5Output: Sendable, Equatable {
         return now.byteCount == before.byteCount && abs(now.modifiedAt.timeIntervalSince(before.modifiedAt)) < 0.01
     }
 
+    /// The version of the last finished package, and which version of the app built the program of each app id.
+    private struct Versions: Codable {
+        var made: GameVersion?
+        var programs: [String: String] = [:]
+    }
+    private var versionList: URL { root.appending(path: "versions.json") }
+    private var versions: Versions { (try? JSONDecoder().decode(Versions.self, from: Data(contentsOf: versionList))) ?? Versions() }
+    private func change(_ edit: (inout Versions) -> Void) throws {
+        var all = versions
+        edit(&all)
+        try JSONEncoder().encode(all).write(to: versionList, options: .atomic)
+    }
+
+    /// `nil` when no package was made yet.
+    public var made: GameVersion? { versions.made ?? (package == nil ? nil : .uncounted) }
+    var lastNumber: String? { versions.made?.number }
+    func setMade(_ version: GameVersion) throws { try change { $0.made = version } }
+    /// A step alone can pack a program that an earlier version of the app built, and the game is then still that of the earlier one.
+    var programVersion: String? { versions.programs[appID] }
+    func setProgramVersion(_ app: String) throws { try change { $0.programs[appID] = app } }
+
     /// Folders of discs that are no longer part of the game.
     func oldDiscs(_ parts: [(source: GameSource, folder: URL)]) -> [URL] {
         let wanted = Set(parts.map(\.folder.lastPathComponent))
@@ -212,6 +233,8 @@ public struct PS5Kit: Sendable {
     public let backend: URL
     /// The folder with `vm.sh`.
     public let toolchain: URL
+    /// The version of this app. It is written into game.log, so that a log tells which app made the program, and gives the package its number.
+    var appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
 
     public init(backend: URL, toolchain: URL) {
         self.backend = backend
@@ -225,9 +248,7 @@ public struct PS5Kit: Sendable {
     static func packageTools(_ toolchain: URL) -> URL { toolchain.deletingLastPathComponent().appending(path: "pkg-tools", directoryHint: .isDirectory) }
 
     func environment(_ finder: ToolFinder) -> [String: String] {
-        // The version is written into game.log, so that a log tells which app made the program.
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-        return finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path, "APP_VERSION": version]) { $1 }
+        finder.environment.merging(["PS5_CHECK": toolchain.path, "PKG_TOOLS": Self.packageTools(toolchain).path, "APP_VERSION": appVersion]) { $1 }
     }
 
     /// All scripts are there. It says nothing about the tools in Linux.
@@ -514,6 +535,7 @@ extension Recompiler {
                 let command = ToolCommand(kit.buildScript, [project.rexFolder.path, name, output.appID, output.title], folder: output.root, environment: environment)
                 let result = try await run(.ps5Build, command, project: project, sdk: sdk, isForced: codegen.isForced, parser: PS5OutputParser("Preparing"), onEvent: onEvent) { run, _, _ in
                     guard output.hasProgram else { throw AppError(title: "No PS5 program was made", explanation: "There is none at \(output.program.path).", suggestion: "") }
+                    try output.setProgramVersion(kit.appVersion)
                     run.summary = "The program for \(output.appID) was built. That does not say that it works on a console"
                 }
                 await stopLinux()
@@ -555,15 +577,21 @@ extension Recompiler {
                 tile = GameTile.draw(output.title, card)
                 onEvent(.line(OutputLine(.app, "The picture in the PS5 library is \(card?.picture != nil || card?.icon != nil ? "the game's own, with its name" : "the name of the game").")))
             }
-            try output.finishApp(tile: tile)
+            let made = GameVersion.next(app: output.programVersion, after: GameVersion.higher(output.lastNumber, try await store.lastNumber(of: output.appID)))
+            try output.finishApp(tile: tile, number: made.number)
             let command = ToolCommand(kit.packageScript, [output.app.path, output.packages.path], folder: output.root, environment: kit.environment(tools()))
             // A program from forced code stays marked.
             let isForced = try await store.runs(for: project.id, limit: 1_000).first { $0.kind == .ps5Build && $0.outcome == .succeeded }?.isForced ?? false
-            return try await run(.ps5Package, command, project: project, sdk: sdk, isForced: isForced, parser: PS5OutputParser("Packing"), onEvent: onEvent) { run, _, note in
+            let run = try await run(.ps5Package, command, project: project, sdk: sdk, isForced: isForced, parser: PS5OutputParser("Packing"), onEvent: onEvent) { run, _, note in
                 guard let package = try output.namePackage() else { throw AppError(title: "No package was made", explanation: "There is none in \(output.packages.path).", suggestion: "") }
+                // Only a finished package counts.
+                try output.setMade(made)
                 note("Named: \(package.path)")
+                note(made.text)
                 run.summary = "\(package.lastPathComponent), \(Self.size(package).formatted(.byteCount(style: .file))). Checked on this Mac, not on a console"
             }
+            if run.outcome == .succeeded { try await store.keepNumber(made.number, of: output.appID) }
+            return run
         }
     }
 
@@ -623,7 +651,8 @@ extension PS5Output {
     }
 
     /// Writes the present title, icon and settings into the app folder, so that changing them needs no new build. `tile` is used when the person chose no icon.
-    func finishApp(tile: Data? = nil) throws {
+    /// `number` is the version that the PS5 shows for the package.
+    func finishApp(tile: Data? = nil, number: String) throws {
         let file = app.appending(path: "sce_sys/param.json")
         do {
             guard var param = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any], var names = param["localizedParameters"] as? [String: Any],
@@ -633,6 +662,7 @@ extension PS5Output {
             name["titleName"] = title
             names[language] = name
             param["localizedParameters"] = names
+            param["contentVersion"] = number
             try JSONSerialization.data(withJSONObject: param, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(to: file, options: .atomic)
             let copy = app.appending(path: "settings.txt")
             if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }

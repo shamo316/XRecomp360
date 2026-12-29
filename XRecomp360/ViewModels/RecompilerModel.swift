@@ -14,6 +14,7 @@ final class RecompilerModel {
     struct PS5State: Equatable {
         var hasGame = false, hasProgram = false, hasIcon = false, holdsAt30 = false, showsPS5Buttons = true
         var package: URL?
+        var made: GameVersion?
     }
 
     /// The automatic way to a `.pkg`, as far as it got since the app started.
@@ -341,7 +342,7 @@ final class RecompilerModel {
     private func readPS5(_ project: Project) {
         let output = PS5Output(project)
         ps5 = output
-        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, package: output.package)
+        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, package: output.package, made: output.made)
     }
 
     func cancel() {

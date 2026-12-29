@@ -53,6 +53,8 @@ public struct PackageQueue: Sendable {
         public var warnings: [String] = []
         /// What the last tool wrote, when the game was made as far as that.
         public internal(set) var log: URL?
+        /// The version of the finished package.
+        public internal(set) var made: GameVersion?
     }
 
     public private(set) var items: [Item] = []
@@ -172,11 +174,12 @@ public struct PackageQueue: Sendable {
 
     public mutating func rename(_ id: UUID, _ name: String) { change(id) { $0.name = name } }
 
-    public mutating func finish(_ id: UUID, _ state: State, warnings: [String] = [], log: URL? = nil) {
+    public mutating func finish(_ id: UUID, _ state: State, warnings: [String] = [], log: URL? = nil, made: GameVersion? = nil) {
         change(id) {
             $0.state = state
             $0.warnings = warnings
             $0.log = log
+            $0.made = made
         }
     }
 

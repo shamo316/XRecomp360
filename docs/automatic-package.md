@@ -32,6 +32,27 @@ The app remembers the app id of each game, also when its project is removed from
 
 A new package takes the place of the older one of the same app id, also when that has another name or one from version 0.4.1 or earlier.
 
+## The version number
+
+The number of a package says which version of XRecomp360 made the game. The PS5 and programs that list packages show it. It is the `contentVersion` in `sce_sys/param.json`, always in the form `AA.BBB.CCC`:
+
+| Part | What it is | v0.6.1 |
+|---|---|---|
+| `AA` | 1 and the first part of the app's version | `01` |
+| `BBB` | The second part | `006` |
+| `CCC` | 100 times the third part, and how often the game was made again | `100`, then `101` |
+
+- The number of a game always rises, because an update for the PS5 needs a higher one than the game it is for. When the number of this app version would not be higher, the game gets its last number and one more. This is also how the hundred packages of one version count, how it goes on after 99, and what an older app does.
+- The versions from `x.y.9` on share the numbers from 900. The app shows the exact version next to the number.
+- Only a package that was finished and checked counts.
+- The last number is kept in the project and, by app id, also in the list of the app, so it goes on when a project was removed and the game is made anew. Windows keeps it in `versions.json` next to the projects.
+- The content id, the app id and `masterVersion` do not change, so the console still knows the game and its saves.
+- **Make .pkg** on the PS5 Builder page packs the program that is there. When an earlier version of the app built it, the package counts as made with that version, as `game.log` says too.
+
+Both apps show the version at a finished game, such as "Made with XRecomp360 v0.6.1 (01.006.100)". The Mac app shows it on the Projects, Queue and PS5 Builder pages. A package from before the app kept a record has the number `01.000.000` and says "Made before XRecomp360 v0.6.2". When the app that runs is newer than the one that made the game, the line says that the game can be made again.
+
+The rule is in `Models/GameVersion.swift` and `windows/app/engine/gameversion.py`. The tests of both apps read `Tests/game-versions.json`.
+
 ## What stays on the Mac
 
 The unpacked game is about as large as the package, and larger than everything else in a project. The package holds the same files, so the app removes them from `rexglue/ps5` when the package is made and has passed its check. The next package unpacks the game again, which took 17 to 47 seconds in the tests. **Make .pkg** on the PS5 Builder page does that by itself too.

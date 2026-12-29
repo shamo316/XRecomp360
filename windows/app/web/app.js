@@ -143,6 +143,7 @@ function queued(game) {
     running ? null : el("p", { className: game.state === "done" ? "good" : game.state === "failed" ? "bad" : "quiet", textContent: names[game.state] || "Starting" }),
     ...(running ? progress(state.steps, state.now) : []), problem(game.error), notes(game.notes),
     game.state === "done" ? el("p", { className: "path", textContent: `${game.result} (${size(game.size)})` }) : null,
+    game.made ? el("p", { className: "quiet", textContent: [game.made.text, game.made.hint].filter(Boolean).join(". ") }) : null,
     el("div", { className: "row" },
       running || game.state === "waiting" ? button("Cancel", "cancel") : null,
       game.state === "done" ? el("button", { className: "main", textContent: "Open Folder", "data-id": "show" + game.id, onclick: event => act("show", {}, event.target) }) : null,

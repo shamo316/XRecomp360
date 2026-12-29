@@ -2,7 +2,7 @@
 that each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong."""
 import binascii, hashlib, json, os, re, shutil, sys, time
 
-import disc, manifest, tile
+import disc, gameversion, manifest, tile
 from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, Job, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
 from codecheck import Check
 
@@ -557,7 +557,8 @@ class Packager:
         for name in os.listdir(p.app):
             if name.endswith("-unfinished"):
                 remove(os.path.join(p.app, name))
-        self.finish_app()
+        made = gameversion.following(version(), gameversion.record().get(p.app_id, {}).get("number"))
+        self.finish_app(made["number"])
         packages = os.path.join(p.ps5, "pkg")
         remove(packages)
 
@@ -571,15 +572,17 @@ class Packager:
             code, tail = self.tool(command, line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
         finally:
             remove(self.add_on_folder)
-        made = [name for name in os.listdir(packages) if name.endswith(".pkg")] if os.path.isdir(packages) else []
-        if code or len(made) != 1:
+        found = [name for name in os.listdir(packages) if name.endswith(".pkg")] if os.path.isdir(packages) else []
+        if code or len(found) != 1:
             raise self.failed("“Make and check the .pkg” failed", tail[-6:])
         # The unpacked game goes first, so that it is not there next to two copies of the package.
         for _, folder in self.parts():
             remove(folder)
         remove(os.path.join(p.ps5, "unpacked.json"))
         self.event("activity", {"text": COPYING})
-        target = self.hand_over(os.path.join(packages, made[0]))
+        target = self.hand_over(os.path.join(packages, found[0]))
+        gameversion.keep(p.app_id, made)  # only now, so that a package that was not finished does not count
+        self.log.write(gameversion.text(made) + "\n")
         remove(packages)
         return target
 
@@ -617,8 +620,8 @@ class Packager:
                 os.remove(target + ".part")
         return target
 
-    def finish_app(self):
-        """Writes the present title, picture and settings into the app folder."""
+    def finish_app(self, number):
+        """Writes the version number of the package and the present title, picture and settings into the app folder."""
         p = self.project
         path = os.path.join(p.app, "sce_sys/param.json")
         param = read_json(path)
@@ -626,6 +629,7 @@ class Packager:
             raise AppError("The app folder is not as expected", f"{path} has another form or app id.", "Try again.")
         names = param["localizedParameters"]
         names[names["defaultLanguage"]]["titleName"] = p.name
+        param["contentVersion"] = number
         write_json(path, param)
         copy, settings = os.path.join(p.app, "settings.txt"), p.settings
         remove(copy)
