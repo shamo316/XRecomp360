@@ -1,3 +1,81 @@
+Binary files ps50/.git/index and ps5/.git/index differ
+Binary files ps50/.git/modules/thirdparty/FFmpeg/index and ps5/.git/modules/thirdparty/FFmpeg/index differ
+Binary files ps50/.git/modules/thirdparty/Vulkan-Headers/index and ps5/.git/modules/thirdparty/Vulkan-Headers/index differ
+Binary files ps50/.git/modules/thirdparty/VulkanMemoryAllocator/index and ps5/.git/modules/thirdparty/VulkanMemoryAllocator/index differ
+Binary files ps50/.git/modules/thirdparty/catch2/index and ps5/.git/modules/thirdparty/catch2/index differ
+Binary files ps50/.git/modules/thirdparty/cli11/index and ps5/.git/modules/thirdparty/cli11/index differ
+Binary files ps50/.git/modules/thirdparty/excrypt/index and ps5/.git/modules/thirdparty/excrypt/index differ
+Binary files ps50/.git/modules/thirdparty/glslang/index and ps5/.git/modules/thirdparty/glslang/index differ
+Binary files ps50/.git/modules/thirdparty/imgui/index and ps5/.git/modules/thirdparty/imgui/index differ
+Binary files ps50/.git/modules/thirdparty/inja/index and ps5/.git/modules/thirdparty/inja/index differ
+Binary files ps50/.git/modules/thirdparty/libmspack/index and ps5/.git/modules/thirdparty/libmspack/index differ
+Binary files ps50/.git/modules/thirdparty/sdl3/index and ps5/.git/modules/thirdparty/sdl3/index differ
+Binary files ps50/.git/modules/thirdparty/simde/index and ps5/.git/modules/thirdparty/simde/index differ
+Binary files ps50/.git/modules/thirdparty/simde/modules/munit/index and ps5/.git/modules/thirdparty/simde/modules/munit/index differ
+Binary files ps50/.git/modules/thirdparty/smol-v/index and ps5/.git/modules/thirdparty/smol-v/index differ
+Binary files ps50/.git/modules/thirdparty/spdlog/index and ps5/.git/modules/thirdparty/spdlog/index differ
+Binary files ps50/.git/modules/thirdparty/tlsf/index and ps5/.git/modules/thirdparty/tlsf/index differ
+Binary files ps50/.git/modules/thirdparty/tomlplusplus/index and ps5/.git/modules/thirdparty/tomlplusplus/index differ
+Binary files ps50/.git/modules/thirdparty/tracy/index and ps5/.git/modules/thirdparty/tracy/index differ
+Binary files ps50/.git/modules/thirdparty/xxHash/index and ps5/.git/modules/thirdparty/xxHash/index differ
+Binary files ps50/.git/modules/thirdparty/zstd/index and ps5/.git/modules/thirdparty/zstd/index differ
+--- a/include/rex/filesystem/file_system_factory.h
++++ b/include/rex/filesystem/file_system_factory.h
+@@ -19,6 +19,7 @@
+ 
+ #include <rex/filesystem/file_system.h>
+ #include <rex/filesystem/file_system_provider.h>
++#include <rex/filesystem/lzx_stream.h>
+ #include <rex/filesystem/xdbf.h>
+ #include <rex/filesystem/xex.h>
+ #include <rex/kernel/types/xex.h>
+@@ -119,6 +120,14 @@
+    */
+   [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files,
+                                                                      std::string_view path) = 0;
++
++  /**
++   * Makes an unpacker for LZX data that arrives in parts.
++   *
++   * @param window_size The size of the window, a power of 2 between 32 KB and 2 MB.
++   * @return Null for another size.
++   */
++  [[nodiscard]] virtual std::unique_ptr<ILZXStream> CreateLZXStream(u32 window_size) = 0;
+ };
+ 
+ }  // namespace rex::filesystem
+--- a/include/rex/filesystem/lzx_stream.h
++++ b/include/rex/filesystem/lzx_stream.h
+@@ -0,0 +1,29 @@
++/**
++ * @file        filesystem/lzx_stream.h
++ * @brief       LZX data that arrives one compressed part at a time
++ */
++
++#pragma once
++
++#include <span>
++
++#include <rex/types.h>
++
++namespace rex::filesystem {
++
++/**
++ * Unpacks LZX data in parts, as the console's LDI functions do. Every part but the last holds one
++ * frame of 32 KB, begins at a 16 bit boundary and can refer to the parts before it.
++ */
++class ILZXStream {
++ public:
++  virtual ~ILZXStream() = default;
++
++  /** Unpacks one part, which gives exactly output.size() bytes. False when the data is damaged. */
++  virtual bool Decompress(std::span<const u8> input, std::span<u8> output) = 0;
++
++  /** Forgets everything, so that the next part begins new data. */
++  virtual bool Reset() = 0;
++};
++
++}  // namespace rex::filesystem
 --- a/include/rex/kernel/object/file_object.h
 +++ b/include/rex/kernel/object/file_object.h
 @@ -16,6 +16,7 @@
@@ -67,6 +145,158 @@
 +inline REX_KERNEL_API std::atomic<bool> empty_sound_buffer_ends = false;
 +
 +}  // namespace rex::kernel
+--- a/src/filesystem/filesystem_module.h
++++ b/src/filesystem/filesystem_module.h
+@@ -16,6 +16,7 @@
+ 
+ #include "filesystem/container.h"
+ #include "filesystem/file_system.h"
++#include "filesystem/lzx.h"
+ #include "filesystem/xdbf_title_data.h"
+ #include "filesystem/xex_image.h"
+ #include <rex/kernel/types/xex.h>
+@@ -65,6 +66,9 @@
+   }
+ 
+   Result<PEInfo> ParsePE(std::span<const u8> image) override { return filesystem::ParsePE(image); }
++  std::unique_ptr<ILZXStream> CreateLZXStream(u32 window_size) override {
++    return filesystem::CreateLZXStream(window_size);
++  }
+ 
+   std::optional<XEXOptHeaderEntry> FindXEXOptHeader(std::span<const u8> header,
+                                                     kernel::XEXHeaderKey key) override {
+--- a/src/filesystem/lzx.cpp
++++ b/src/filesystem/lzx.cpp
+@@ -16,6 +16,7 @@
+ #include <climits>
+ #include <cstdlib>
+ #include <cstring>
++#include <memory>
+ 
+ #include <rex/filesystem/xex.h>
+ #include <rex/kernel/types/xex.h>
+@@ -160,3 +161,97 @@
+ }
+ 
+ }  // namespace rex::filesystem::detail
++
++namespace rex::filesystem {
++
++namespace {
++
++constexpr off_t kFrameSize = 0x8000;
++
++class LZXStream final : public ILZXStream {
++ public:
++  explicit LZXStream(int window_bits) : window_bits_(window_bits) {
++    sys_.alloc = detail::AllocMemory;
++    sys_.free = detail::FreeMemory;
++    sys_.copy = detail::CopyBytes;
++    sys_.read = [](mspack_file* handle, void* buffer, int bytes) {
++      auto& input = reinterpret_cast<LZXStream*>(handle)->input_;
++      const size_t count = std::min(static_cast<size_t>(bytes), input.size());
++      std::memcpy(buffer, input.data(), count);
++      input = input.subspan(count);
++      return static_cast<int>(count);
++    };
++    sys_.write = [](mspack_file* handle, void* buffer, int bytes) {
++      auto& output = reinterpret_cast<LZXStream*>(handle)->output_;
++      const size_t count = std::min(static_cast<size_t>(bytes), output.size());
++      std::memcpy(output.data(), buffer, count);
++      output = output.subspan(count);
++      return static_cast<int>(count);
++    };
++  }
++  ~LZXStream() override { Free(); }
++  LZXStream(const LZXStream&) = delete;
++  LZXStream& operator=(const LZXStream&) = delete;
++
++  bool Reset() override {
++    Free();
++    auto* file = reinterpret_cast<mspack_file*>(this);
++    lzxd_ = lzxd_init(&sys_, file, file, window_bits_, 0, 0x8000, 0, 0);
++    return lzxd_ != nullptr;
++  }
++
++  bool Decompress(std::span<const u8> input, std::span<u8> output) override {
++    if (!lzxd_) {
++      return false;
++    }
++    if (output.empty()) {
++      return true;
++    }
++    input_ = input;
++    output_ = output;
++    // The decoder must not look for a frame behind this part.
++    const off_t end = lzxd_->offset + static_cast<off_t>(output.size());
++    lzxd_->length = end;
++    if (lzxd_decompress(lzxd_, static_cast<off_t>(output.size())) != MSPACK_ERR_OK ||
++        !output_.empty()) {
++      return false;
++    }
++    // The decoder reads ahead to align itself. The next part is aligned already, so what is left
++    // of this one is dropped, with the byte that fills up a stored block of odd size.
++    lzxd_->bit_buffer = 0;
++    lzxd_->bits_left = 0;
++    lzxd_->i_ptr = lzxd_->i_end = lzxd_->inbuf;
++    lzxd_->input_end = 0;
++    if (lzxd_->block_remaining == 0) {
++      lzxd_->block_length = 0;
++    }
++    lzxd_->frame = static_cast<unsigned int>(end / kFrameSize);
++    return true;
++  }
++
++ private:
++  void Free() {
++    if (lzxd_) {
++      lzxd_free(lzxd_);
++      lzxd_ = nullptr;
++    }
++  }
++
++  mspack_system sys_{};
++  int window_bits_;
++  lzxd_stream* lzxd_ = nullptr;
++  std::span<const u8> input_;
++  std::span<u8> output_;
++};
++
++}  // namespace
++
++std::unique_ptr<ILZXStream> CreateLZXStream(u32 window_size) {
++  if (!std::has_single_bit(window_size)) {
++    return nullptr;
++  }
++  auto stream = std::make_unique<LZXStream>(std::countr_zero(window_size));
++  return stream->Reset() ? std::move(stream) : nullptr;
++}
++
++}  // namespace rex::filesystem
+--- a/src/filesystem/lzx.h
++++ b/src/filesystem/lzx.h
+@@ -11,8 +11,10 @@
+ 
+ #pragma once
+ 
++#include <memory>
+ #include <span>
+ 
++#include <rex/filesystem/lzx_stream.h>
+ #include <rex/types.h>
+ 
+ namespace rex::filesystem::detail {
+@@ -39,3 +41,10 @@
+ int LZXApplyDelta(std::span<const u8> patch, u32 window_size, std::span<u8> image);
+ 
+ }  // namespace rex::filesystem::detail
++
++namespace rex::filesystem {
++
++/** See IFileSystemFactory::CreateLZXStream. */
++[[nodiscard]] std::unique_ptr<ILZXStream> CreateLZXStream(u32 window_size);
++
++}  // namespace rex::filesystem
 --- a/src/kernel/object/file_object.cpp
 +++ b/src/kernel/object/file_object.cpp
 @@ -26,9 +26,12 @@
@@ -843,6 +1073,127 @@
      initial_state ? existing->Set() : existing->Reset();
      return;
    }
+--- a/src/kernel/xboxkrnl/xboxkrnl_xex.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_xex.cpp
+@@ -9,6 +9,11 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <memory>
++#include <mutex>
++#include <unordered_map>
++
++#include <rex/filesystem/lzx_stream.h>
+ #include <rex/logging/log_category.h>
+ #include "kernel/categories.h"
+ #include <rex/ppc/hook.h>
+@@ -23,6 +28,8 @@
+ #include "kernel/stub_log.h"
+ #include "kernel/title_state.h"
+ #include "kernel/kernel.h"
++#include "kernel/rexkernel_module.h"
++#include <rex/filesystem/file_system_factory.h>
+ #include <rex/kernel/types/xex.h>
+ #include <rex/kernel/object/object_table.h>
+ 
+@@ -222,6 +229,85 @@
+   return X_STATUS_NOT_IMPLEMENTED;
+ }
+ 
++namespace {
++
++/** What the console's unpacker answers. */
++enum LDIError : u32 { kLDIOk = 0, kLDINoMemory = 1, kLDIBadParameters = 2, kLDIFailure = 4 };
++
++/** The console keeps the unpacker's state in memory of the game, whose address is the handle. */
++struct LDIContexts {
++  std::mutex mutex;
++  std::unordered_map<u32, std::shared_ptr<rex::filesystem::ILZXStream>> streams;
++
++  std::shared_ptr<rex::filesystem::ILZXStream> Find(u32 handle) {
++    std::lock_guard lock(mutex);
++    const auto found = streams.find(handle);
++    return found == streams.end() ? nullptr : found->second;
++  }
++};
++LDIContexts ldi_contexts;
++
++constexpr u32 kLDIFrameSize = 0x8000;
++constexpr u32 kLDIInputSize = 0x9800;  // the most that a packed frame takes
++
++}  // namespace
++
++/** @param config The window's size and the kind of processor, 4 bytes each. */
++u32 LDICreateDecompression_entry(MappedU32 frame_size_ptr, MappedU32 config, u32 /*alloc*/,
++                                 u32 /*free*/, MappedVoid workspace, MappedU32 input_size_ptr,
++                                 MappedU32 handle_ptr) {
++  if (!frame_size_ptr || !config || !workspace || !handle_ptr) {
++    return kLDIBadParameters;
++  }
++  std::shared_ptr<rex::filesystem::ILZXStream> stream =
++      kernel::GetKernelServices()->file_system->CreateLZXStream(*config);
++  if (!stream) {
++    REXKRNL_ERROR("LDICreateDecompression: a window of {} bytes is not known",
++                  static_cast<u32>(*config));
++    return kLDIBadParameters;
++  }
++  *frame_size_ptr = kLDIFrameSize;
++  if (input_size_ptr) {
++    *input_size_ptr = kLDIInputSize;
++  }
++  const u32 handle = workspace.GetGuestAddress();
++  *handle_ptr = handle;
++  std::lock_guard lock(ldi_contexts.mutex);
++  ldi_contexts.streams[handle] = std::move(stream);
++  return kLDIOk;
++}
++
++/** @param output_size_ptr The size that the data has unpacked, answered with what was written. */
++u32 LDIDecompress_entry(u32 handle, MappedVoid input, u32 input_size, MappedVoid output,
++                        MappedU32 output_size_ptr) {
++  const auto stream = ldi_contexts.Find(handle);
++  if (!stream || !input || !output || !output_size_ptr) {
++    return kLDIBadParameters;
++  }
++  const u32 output_size = *output_size_ptr;
++  if (output_size > kLDIFrameSize) {
++    return kLDIBadParameters;
++  }
++  if (!stream->Decompress({input.As<const u8*>(), input_size & 0xFFFF},
++                          {output.As<u8*>(), output_size})) {
++    REXKRNL_ERROR("LDIDecompress: {} bytes at {:08X} are damaged", input_size,
++                  input.GetGuestAddress());
++    *output_size_ptr = 0;
++    return kLDIFailure;
++  }
++  return kLDIOk;
++}
++
++u32 LDIResetDecompression_entry(u32 handle) {
++  const auto stream = ldi_contexts.Find(handle);
++  return !stream ? kLDIBadParameters : stream->Reset() ? kLDIOk : kLDINoMemory;
++}
++
++u32 LDIDestroyDecompression_entry(u32 handle) {
++  std::lock_guard lock(ldi_contexts.mutex);
++  return ldi_contexts.streams.erase(handle) ? kLDIOk : kLDIBadParameters;
++}
++
+ }  // namespace rex::kernel::xboxkrnl
+ 
+ REX_EXPORT(__imp__XexCheckExecutablePrivilege,
+@@ -267,7 +353,7 @@
+ REX_EXPORT_STUB(__imp__XexReserveCodeBuffer);
+ REX_EXPORT_STUB(__imp__XexCommitCodeBuffer);
+ REX_EXPORT_STUB(__imp__XexRegisterUsermodeModule);
+-REX_EXPORT_STUB(__imp__LDICreateDecompression);
+-REX_EXPORT_STUB(__imp__LDIDecompress);
+-REX_EXPORT_STUB(__imp__LDIDestroyDecompression);
+-REX_EXPORT_STUB(__imp__LDIResetDecompression);
++REX_EXPORT(__imp__LDICreateDecompression, rex::kernel::xboxkrnl::LDICreateDecompression_entry)
++REX_EXPORT(__imp__LDIDecompress, rex::kernel::xboxkrnl::LDIDecompress_entry)
++REX_EXPORT(__imp__LDIDestroyDecompression, rex::kernel::xboxkrnl::LDIDestroyDecompression_entry)
++REX_EXPORT(__imp__LDIResetDecompression, rex::kernel::xboxkrnl::LDIResetDecompression_entry)
 --- a/src/kernel/xma/context.cpp
 +++ b/src/kernel/xma/context.cpp
 @@ -22,6 +22,7 @@
@@ -1472,6 +1823,108 @@
  REX_TEST_CASE("files: an unbuffered async read still queues its APC", "[kernel][files][apc]") {
    KernelFixture fixture(
        [](const std::filesystem::path& root) { WriteScratch(root, "ua.bin", 1024); });
+@@ -2339,4 +2400,101 @@
+     CHECK(thread->GetLastError() != 0);
+   });
+   CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "n.bin"));
++}
++
++namespace {
++
++/** Bits as LZX stores them: in little endian words of 16 bits, the highest bit first. */
++struct LzxWriter {
++  std::vector<rex::u8> bytes;
++  rex::u32 word = 0;
++  int used = 0;
++
++  void Bits(rex::u32 value, int count) {
++    while (count--) {
++      word = word << 1 | (value >> count & 1);
++      if (++used == 16) {
++        bytes.push_back(static_cast<rex::u8>(word));
++        bytes.push_back(static_cast<rex::u8>(word >> 8));
++        word = 0;
++        used = 0;
++      }
++    }
++  }
++  /** Begins a stored block: 3 bits of type, 24 of length, then three repeated offsets of 1. */
++  void StoredBlock(rex::u32 size) {
++    Bits(3, 3);
++    Bits(size, 24);
++    Bits(0, 16 - used);
++    for (int i = 0; i < 3; ++i) {
++      bytes.insert(bytes.end(), {1, 0, 0, 0});
++    }
++  }
++};
++
++}  // namespace
++
++REX_TEST_CASE("LDIDecompress unpacks one part after another", "[kernel][ldi]") {
++  using rex::u32;
++  using rex::u8;
++  std::vector<u8> plain(0x8000 + 100);
++  for (size_t i = 0; i < plain.size(); ++i) {
++    plain[i] = static_cast<u8>(i * 7 + (i >> 8));
++  }
++  // An odd block, the byte that fills it up, and a block that goes on in the second part.
++  LzxWriter first;
++  first.Bits(0, 1);
++  first.StoredBlock(0x7001);
++  first.bytes.insert(first.bytes.end(), plain.begin(), plain.begin() + 0x7001);
++  first.bytes.push_back(0);
++  first.StoredBlock(0xFFF + 100);
++  first.bytes.insert(first.bytes.end(), plain.begin() + 0x7001, plain.begin() + 0x8000);
++  first.bytes.push_back(0);
++  const std::vector<u8> second(plain.begin() + 0x8000, plain.end());
++  // The same as one part that ends with an odd block.
++  LzxWriter odd;
++  odd.Bits(0, 1);
++  odd.StoredBlock(0x7FFF);
++  odd.bytes.insert(odd.bytes.end(), plain.begin(), plain.begin() + 0x7FFF);
++  odd.bytes.push_back(0);
++  odd.StoredBlock(1);
++  odd.bytes.insert(odd.bytes.end(), {plain[0x7FFF], 0});
++  LzxWriter rest;
++  rest.StoredBlock(100);
++  rest.bytes.insert(rest.bytes.end(), plain.begin() + 0x8000, plain.end());
++
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([&](Caller& c) {
++    const u32 numbers = PutFilled(c, 0x20);
++    const u32 workspace = PutFilled(c, 0x100);
++    const u32 output = PutFilled(c, 0x8000);
++    c.Store32(numbers, 0x8000);       // the size of a frame
++    c.Store32(numbers + 4, 0x9800);   // the size of the input
++    c.Store32(numbers + 8, 0x8000);   // the window
++    c.Store32(numbers + 12, 0x8000);  // the kind of processor
++    REQUIRE(c.Kernel("LDICreateDecompression", {numbers, numbers + 8, 0, 0, workspace, numbers + 4,
++                                                numbers + 16}) == 0);
++    CHECK(c.Load32(numbers) == 0x8000);
++    CHECK(c.Load32(numbers + 4) == 0x9800);
++    const u32 handle = c.Load32(numbers + 16);
++    CHECK(handle != 0);
++    const auto unpack = [&](const std::vector<u8>& part, u32 size) {
++      c.Store32(numbers + 20, size);
++      const u32 result = static_cast<u32>(
++          c.Kernel("LDIDecompress", {handle, CopyToGuest(c, part), static_cast<u32>(part.size()),
++                                     output, numbers + 20}));
++      return result == 0 ? ReadBytes(c, output, c.Load32(numbers + 20))
++                         : std::vector<u8>{};
++    };
++    const std::vector<u8> begin(plain.begin(), plain.begin() + 0x8000);
++    CHECK(unpack(first.bytes, 0x8000) == begin);
++    CHECK(unpack(second, 100) == second);
++    CHECK(c.Kernel("LDIResetDecompression", {handle}) == 0);
++    CHECK(unpack(odd.bytes, 0x8000) == begin);
++    CHECK(unpack(rest.bytes, 100) == second);
++    CHECK(c.Kernel("LDIResetDecompression", {handle}) == 0);
++    CHECK(unpack({0xFF, 0xFF, 0xFF, 0xFF}, 0x8000).empty());
++    CHECK(c.Kernel("LDIDestroyDecompression", {handle}) == 0);
++    CHECK(c.Kernel("LDIDecompress", {handle, output, 4, output, numbers + 20}) != 0);
++  });
+ }
 --- a/tests/unit/kernel/net_test.cpp
 +++ b/tests/unit/kernel/net_test.cpp
 @@ -1327,6 +1327,16 @@
