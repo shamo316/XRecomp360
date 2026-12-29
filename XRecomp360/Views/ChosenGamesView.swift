@@ -63,7 +63,7 @@ struct ChosenGamesView: View {
             .accessibilityIdentifier("queue.hold30")
         Toggle("Sharper picture, more work for the PS5's graphics", isOn: Binding(get: { item.switches.sharpensPicture }, set: { change(item, \.sharpensPicture, $0) }))
             .accessibilityIdentifier("queue.sharp")
-        Toggle("Smoother edges, small text gets a little softer", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
+        Toggle("Smoother edges", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
             .accessibilityIdentifier("queue.edges")
     }
 

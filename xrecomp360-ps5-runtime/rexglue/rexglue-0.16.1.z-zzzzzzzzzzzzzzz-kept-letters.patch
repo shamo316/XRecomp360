@@ -1,0 +1,235 @@
+--- a/src/gpu/xenos/shaders/fxaa.cs.hlsl
++++ b/src/gpu/xenos/shaders/fxaa.cs.hlsl
+@@ -4,11 +4,8 @@
+ 
+ #define XE_FXAA_EDGE_THRESHOLD 0.166f
+ #define XE_FXAA_EDGE_THRESHOLD_MIN 0.0833f
+-#ifdef XESL_LANGUAGE_GLSL
+-#define XE_FXAA_SPAN_MAX 8.0
+-#include "fxaa.glsli"
+-#else
++// Smoothing what is smaller than a pixel would blur letters.
++#define XE_FXAA_SUBPIX 0.0f
++#define XE_FXAA_KEEP_LINES 1
+ #define XE_FXAA_EXTREME 0
+-#define XE_FXAA_SUBPIX 0.75f
+ #include "fxaa.hlsli"
+-#endif
+--- a/src/gpu/xenos/shaders/fxaa.glsli
++++ /dev/null
+@@ -1,74 +0,0 @@
+-// From the Vulkan command processor, added by Ryan Fisher in 38cbd3024
+-// BSD license in LICENSE
+-
+-// The shaders that include this define
+-// - XE_FXAA_EDGE_THRESHOLD, the contrast of an edge relative to the highest luma
+-// - XE_FXAA_EDGE_THRESHOLD_MIN, the lowest contrast of an edge
+-// - XE_FXAA_SPAN_MAX, the longest blend along an edge in pixels
+-
+-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+-
+-// SwapFXAAConstants in command_processor.h.
+-layout(push_constant) uniform XeFXAAConstants {
+-  uvec2 xe_fxaa_size;
+-  vec2 xe_fxaa_size_inv;
+-};
+-
+-layout(set = 0, binding = 0) uniform sampler2D xe_fxaa_source;
+-layout(set = 1, binding = 0, rgb10_a2) writeonly uniform image2D xe_fxaa_dest;
+-
+-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
+-const float kDirReduceMul = 0.125;
+-const float kDirReduceMin = 1.0 / 128.0;
+-
+-float SampleLuma(vec2 uv) {
+-  return textureLod(xe_fxaa_source, uv, 0.0).a;
+-}
+-
+-void main() {
+-  uvec2 pixel = gl_GlobalInvocationID.xy;
+-  if (any(greaterThanEqual(pixel, xe_fxaa_size))) {
+-    return;
+-  }
+-
+-  vec2 uv = (vec2(pixel) + vec2(0.5)) * xe_fxaa_size_inv;
+-  vec2 texel = xe_fxaa_size_inv;
+-  vec4 rgbm = textureLod(xe_fxaa_source, uv, 0.0);
+-
+-  float lumaM = rgbm.a;
+-  float lumaNW = SampleLuma(uv + vec2(-texel.x, -texel.y));
+-  float lumaNE = SampleLuma(uv + vec2( texel.x, -texel.y));
+-  float lumaSW = SampleLuma(uv + vec2(-texel.x,  texel.y));
+-  float lumaSE = SampleLuma(uv + vec2( texel.x,  texel.y));
+-
+-  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+-  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+-  float lumaRange = lumaMax - lumaMin;
+-
+-  vec3 result = rgbm.rgb;
+-  if (lumaRange >= max(XE_FXAA_EDGE_THRESHOLD_MIN, lumaMax * XE_FXAA_EDGE_THRESHOLD)) {
+-    vec2 dir;
+-    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+-    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+-
+-    float dirReduce = max(
+-        (lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * kDirReduceMul),
+-        kDirReduceMin);
+-    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+-    dir = clamp(dir * rcpDirMin, vec2(-XE_FXAA_SPAN_MAX), vec2(XE_FXAA_SPAN_MAX)) * texel;
+-
+-    vec3 rgbA =
+-        0.5 *
+-        (textureLod(xe_fxaa_source, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb +
+-         textureLod(xe_fxaa_source, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+-    vec3 rgbB =
+-        rgbA * 0.5 +
+-        0.25 *
+-            (textureLod(xe_fxaa_source, uv + dir * -0.5, 0.0).rgb +
+-             textureLod(xe_fxaa_source, uv + dir * 0.5, 0.0).rgb);
+-    float lumaB = dot(rgbB, kLumaWeights);
+-    result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+-  }
+-
+-  imageStore(xe_fxaa_dest, ivec2(pixel), vec4(result, 1.0));
+-}
+--- a/src/gpu/xenos/shaders/fxaa.hlsli
++++ b/src/gpu/xenos/shaders/fxaa.hlsli
+@@ -34,8 +34,39 @@
+ // - XE_FXAA_SUBPIX, how much aliasing smaller than a pixel is removed, from 0 to 1
+ // - XE_FXAA_EDGE_THRESHOLD, the contrast of an edge relative to the highest luma
+ // - XE_FXAA_EDGE_THRESHOLD_MIN, the lowest contrast of an edge
++// - XE_FXAA_KEEP_LINES, 1 to leave lines of up to three pixels as they are, such as letters
+ // - XE_FXAA_EXTREME, 1 for smaller steps along an edge
+ 
++#ifdef XESL_LANGUAGE_GLSL
++#define float2 vec2
++#define float3 vec3
++#define float4 vec4
++#define int2 ivec2
++#define saturate(value) clamp(value, 0.0, 1.0)
++
++layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
++
++// SwapFXAAConstants in command_processor.h.
++layout(push_constant) uniform XeFXAAConstants {
++  uvec2 xe_fxaa_size;
++  vec2 xe_fxaa_size_inv;
++};
++
++layout(set = 0, binding = 0) uniform sampler2D xe_fxaa_source;
++layout(set = 1, binding = 0, rgb10_a2) writeonly uniform image2D xe_fxaa_dest;
++
++float4 XeFxaaSample(float2 position) {
++  return textureLod(xe_fxaa_source, position, 0.0f);
++}
++
++#define XE_FXAA_LUMA(position, x, y) \
++  textureLodOffset(xe_fxaa_source, position, 0.0f, int2(x, y)).w
++#define XE_FXAA_AT_LEAST(values, least) greaterThanEqual(values, float3(least, least, least))
++// In the order of Gather in HLSL.
++#define XE_FXAA_GATHER_LUMA(position) textureGather(xe_fxaa_source, position, 3)
++#define XE_FXAA_GATHER_LUMA_BEFORE(position) \
++  textureGatherOffset(xe_fxaa_source, position, int2(-1, -1), 3)
++#else
+ // fxc reports a variable as uninitialized after an early return.
+ #pragma warning(disable : 4000)
+ 
+@@ -53,6 +84,15 @@ float4 XeFxaaSample(float2 position) {
+   return xe_fxaa_source.SampleLevel(xe_sampler_linear_clamp, position, 0.0f);
+ }
+ 
++#define XE_FXAA_LUMA(position, x, y) \
++  xe_fxaa_source.SampleLevel(xe_sampler_linear_clamp, position, 0.0f, int2(x, y)).w
++#define XE_FXAA_AT_LEAST(values, least) ((values) >= (least))
++#define XE_FXAA_GATHER_LUMA(position) \
++  xe_fxaa_source.GatherAlpha(xe_sampler_linear_clamp, position)
++#define XE_FXAA_GATHER_LUMA_BEFORE(position) \
++  xe_fxaa_source.GatherAlpha(xe_sampler_linear_clamp, position, int2(-1, -1))
++#endif
++
+ // Moves the ends that have not left the edge by a number of pixels.
+ #define XE_FXAA_MOVE_ENDS(pixels) \
+   if (!done_n) end_n.x -= span_step.x * (pixels); \
+@@ -75,8 +115,8 @@ float4 XeFxaaSample(float2 position) {
+ float3 XeFxaa(float2 position) {
+   float4 color = XeFxaaSample(position);
+   float luma = color.w;
+-  float4 lumas_a = xe_fxaa_source.GatherAlpha(xe_sampler_linear_clamp, position);
+-  float4 lumas_b = xe_fxaa_source.GatherAlpha(xe_sampler_linear_clamp, position, int2(-1, -1));
++  float4 lumas_a = XE_FXAA_GATHER_LUMA(position);
++  float4 lumas_b = XE_FXAA_GATHER_LUMA_BEFORE(position);
+   float luma_e = lumas_a.z;
+   float luma_s = lumas_a.x;
+   float luma_se = lumas_a.y;
+@@ -100,10 +140,8 @@ float3 XeFxaa(float2 position) {
+     return color.rgb;
+   }
+ 
+-  float luma_ne =
+-      xe_fxaa_source.SampleLevel(xe_sampler_linear_clamp, position, 0.0f, int2(1, -1)).w;
+-  float luma_sw =
+-      xe_fxaa_source.SampleLevel(xe_sampler_linear_clamp, position, 0.0f, int2(-1, 1)).w;
++  float luma_ne = XE_FXAA_LUMA(position, 1, -1);
++  float luma_sw = XE_FXAA_LUMA(position, -1, 1);
+ 
+   // The direction of the edge.
+   float luma_ns = luma_n + luma_s;
+@@ -141,6 +179,20 @@ float3 XeFxaa(float2 position) {
+   bool is_pair_n = abs(gradient_n) >= abs(gradient_s);
+   float gradient = max(abs(gradient_n), abs(gradient_s));
+   if (is_pair_n) pixel_step = -pixel_step;
++
++#if XE_FXAA_KEEP_LINES
++  // A line of up to three pixels has the same on its other side: a stroke of a letter, or the gap
++  // between two. Smoothing would take parts of it away.
++  float2 across = is_horizontal ? float2(0.0f, pixel_step) : float2(pixel_step, 0.0f);
++  float to_pair = is_pair_n ? gradient_n : gradient_s;
++  float3 behind;
++  behind.x = is_pair_n ? gradient_s : gradient_n;
++  behind.y = XeFxaaSample(position - across * 2.0f).w - luma;
++  behind.z = XeFxaaSample(position - across * 3.0f).w - luma;
++  if (any(XE_FXAA_AT_LEAST(behind * sign(to_pair), abs(to_pair) * 0.5f))) {
++    return color.rgb;
++  }
++#endif
+   float subpix_c = saturate(abs(subpix_b) * range_rcp);
+ 
+   // The ends of the edge, searched for along the border of the two pixels.
+@@ -212,6 +264,16 @@ float3 XeFxaa(float2 position) {
+   return XeFxaaSample(position).rgb;
+ }
+ 
++#ifdef XESL_LANGUAGE_GLSL
++void main() {
++  uvec2 pixel = gl_GlobalInvocationID.xy;
++  if (any(greaterThanEqual(pixel, xe_fxaa_size))) {
++    return;
++  }
++  imageStore(xe_fxaa_dest, int2(pixel),
++             float4(XeFxaa((float2(pixel) + 0.5f) * xe_fxaa_size_inv), 1.0f));
++}
++#else
+ [numthreads(16, 8, 1)] void main(uint3 xe_thread_id : SV_DispatchThreadID) {
+   [branch] if (any(xe_thread_id.xy >= xe_fxaa_size)) {
+     return;
+@@ -219,3 +281,4 @@ float3 XeFxaa(float2 position) {
+   xe_fxaa_dest[xe_thread_id.xy] =
+       float4(XeFxaa((float2(xe_thread_id.xy) + 0.5f) * xe_fxaa_size_inv), 1.0f);
+ }
++#endif
+--- a/src/gpu/xenos/shaders/fxaa_extreme.cs.hlsl
++++ b/src/gpu/xenos/shaders/fxaa_extreme.cs.hlsl
+@@ -4,11 +4,7 @@
+ 
+ #define XE_FXAA_EDGE_THRESHOLD 0.063f
+ #define XE_FXAA_EDGE_THRESHOLD_MIN 0.0312f
+-#ifdef XESL_LANGUAGE_GLSL
+-#define XE_FXAA_SPAN_MAX 12.0
+-#include "fxaa.glsli"
+-#else
+-#define XE_FXAA_EXTREME 1
+ #define XE_FXAA_SUBPIX 1.0f
++#define XE_FXAA_KEEP_LINES 0
++#define XE_FXAA_EXTREME 1
+ #include "fxaa.hlsli"
+-#endif

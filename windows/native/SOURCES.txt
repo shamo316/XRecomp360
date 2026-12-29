@@ -15,6 +15,7 @@ ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/
   https://github.com/rexglue/rexglue-sdk, commit 62ca06cdb403dcd7c3b87407d8295d6ec90d5e60
 AMD FidelityFX Super Resolution 1.0 (MIT): a part of the changes to ReXGlue, in parts/lib
   https://github.com/GPUOpen-Effects/FidelityFX-FSR
+NVIDIA FXAA 3.11 (BSD-3-Clause): a part of ReXGlue and of the changes to it, in parts/lib
 LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in parts/toolkit
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
 llvm-mingw 20261215 (Apache-2.0 with LLVM exception): host/libc++.dll and host/libunwind.dll
