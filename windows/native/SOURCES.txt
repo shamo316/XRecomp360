@@ -13,6 +13,8 @@ PS5_Vulkan (GPL-3.0-or-later): host/ps5-native-tool.exe, parts/console/libc.prx 
   https://github.com/mihawk-99/PS5_Vulkan, commit 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
 ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/lib.
   https://github.com/rexglue/rexglue-sdk, commit 62ca06cdb403dcd7c3b87407d8295d6ec90d5e60
+AMD FidelityFX Super Resolution 1.0 (MIT): a part of the changes to ReXGlue, in parts/lib
+  https://github.com/GPUOpen-Effects/FidelityFX-FSR
 LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in parts/toolkit
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
 llvm-mingw 20261215 (Apache-2.0 with LLVM exception): host/libc++.dll and host/libunwind.dll

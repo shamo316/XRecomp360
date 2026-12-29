@@ -4,7 +4,7 @@ import json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(os.environ["XR_APP"], "engine"), HERE]
-import cleanup, disc, library, packager  # noqa: E402
+import cleanup, codecheck, disc, library, packager  # noqa: E402
 from base import AppError, Job, hexa  # noqa: E402
 from make_image import make  # noqa: E402
 
@@ -92,6 +92,30 @@ def test_add_ons():
     check(not found and [e.title for e in problems] == ["“notes.txt” is not an add-on"], "a file that is no add-on is named")
 
 
+def test_code_check():
+    """What the warnings before the long build are made of, with made-up code in the form that ReXGlue writes."""
+    path = os.path.join(work, "code.cpp")
+    with open(path, "w", newline="\n") as f:
+        f.write("""DEFINE_REX_FUNC(sub_82000000) {
+\t// li r3,1
+\tREX_UNIMPLEMENTED(0x82000000, "vfoo128");
+\t// REX_UNIMPLEMENTED(0x82000000, "vbar");
+\tREX_UNIMPLEMENTED(0x82000004, "vfoo128");
+}
+DEFINE_REX_FUNC(sub_82000100) {
+\t// b 0x82000200
+\tREXCPU_FATAL("Unresolved branch from 0x82000100");
+}
+DEFINE_REX_FUNC(sub_82000200) {
+\t// REXCPU_FATAL("Unresolved call");
+\t// blr
+\treturn;
+}
+""")
+    found = codecheck.scan(path)
+    check([f[2] for f in found] == [["vfoo128"], [], []] and [f[3] for f in found] == [False, True, False], f"places where a game can stop are found: {found}")
+
+
 def project(*paths):
     found = []
     for path in paths:
@@ -121,6 +145,7 @@ def main():
     global work
     work = tempfile.mkdtemp(prefix="xr-test-")
     test_add_ons()
+    test_code_check()
     extra = {"data/level 1.bin": os.urandom(3_000_000), "$SystemUpdate/su": b"console update", "sound/ü.txt": b"text"}
     good = project(game("Made Up Game (USA)", {"default.xex": "good", **extra}))
     check(good.name == "Made Up Game" and re.fullmatch(r"PPSA9\d{4}", good.app_id), f"name and app id: {good.name}, {good.app_id}")
@@ -160,6 +185,11 @@ def main():
     notes = packager.learn(good, log)
     check(len(notes) == 2 and good.settings["runtime.protect_zero"] == "false", f"a game.log repairs the project: {notes}")
     good.drop_hints("default", [0x82001014])
+    before = good.settings
+    good.set("gpu.xenos.present_sharp", "true"), good.set("gpu.anisotropic_override", "5")
+    kept = good.settings
+    good.set("gpu.xenos.present_sharp", None), good.set("gpu.anisotropic_override", None)
+    check(kept == {**before, "gpu.xenos.present_sharp": "true", "gpu.anisotropic_override": "5"} and good.settings == before, "a setting that is off again leaves no line")
 
     first, second, other = add_on("own/First", "First Pack", size=20_000_000), add_on("own/Second", "Second Pack", files=("x.xex",)), add_on("own/Other", "Other Pack", title_id=1)
     left = good.take_add_ons(disc.find_add_ons([os.path.join(work, "own")])[0])
