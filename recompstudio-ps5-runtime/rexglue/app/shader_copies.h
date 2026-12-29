@@ -49,6 +49,18 @@ class ShaderCopies {
     if (!Files(used_).empty()) std::ofstream(mark) << starts + 1, marked_ = true;
   }
 
+  /// After Begin(), true if the driver has to make many shaders anew, so that this start takes much longer than the next ones.
+  bool IsLongStart() const {
+    std::error_code error;
+    if (std::filesystem::exists(kept_ / (title_ + "driver"), error)) return false;
+    uintmax_t size = 0;
+    for (const auto& path : Files(used_)) {
+      const uintmax_t part = path.extension() == ".xpso" ? std::filesystem::file_size(path, error) : 0;
+      size += error ? 0 : part;
+    }
+    return size > 50'000;  // about 700, which take ten seconds and more
+  }
+
   /// Every few seconds, and at the end with now. Copies the list when it has grown and then stayed the same between two calls.
   void Update(bool now = false) {
     std::error_code error;

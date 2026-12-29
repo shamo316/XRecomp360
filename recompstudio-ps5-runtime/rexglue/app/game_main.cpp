@@ -252,6 +252,7 @@ void RunGame(const char* argument) {
   const std::filesystem::path kept_shaders = std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders";
   ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", kept_shaders, FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
+  if (shaders.IsLongStart()) Notify("this first start prepares the effects and takes up to a minute, the next ones should be shorter");
   WhatRuns what_runs;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
