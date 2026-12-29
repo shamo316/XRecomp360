@@ -1,0 +1,58 @@
+--- a/include/rex/filesystem/cache_file.h
++++ b/include/rex/filesystem/cache_file.h
+@@ -28,6 +28,12 @@
+ inline REX_KERNEL_API std::atomic<u64> cache_memory_limit = u64{256} << 20;
+ 
+ /**
++ * True if the cache drives are full at cache_memory_limit, and no file is used. A title that copies
++ * its whole disc then reads the rest from the disc, and does not wait for the host's drive.
++ */
++inline REX_KERNEL_API std::atomic<bool> cache_full_at_limit = false;
++
++/**
+  * The host file for what goes past cache_memory_limit. While it is empty, all stays in memory. Set
+  * it before the title starts. The file is deleted as soon as it is open, so nothing is left when
+  * the program ends.
+--- a/src/filesystem/memory_layer.cpp
++++ b/src/filesystem/memory_layer.cpp
+@@ -66,6 +66,9 @@
+    */
+   [[nodiscard]] bool Create(std::span<const u8> bytes, size_t within) {
+     if (cache_counts.memory_bytes >= cache_memory_limit) {
++      if (cache_full_at_limit) {
++        return false;
++      }
+       if (bytes.size() == kChunkSize) {
+         place_ = OverflowFile::Get().Take(bytes);
+       } else {
+--- a/tests/unit/filesystem/memory_layer_test.cpp
++++ b/tests/unit/filesystem/memory_layer_test.cpp
+@@ -245,6 +245,28 @@
+ }
+ #endif
+ 
++REX_TEST_CASE("A memory layer can be full at the memory limit", "[filesystem][memory]") {
++  const rex::u64 limit_before = rex::filesystem::cache_memory_limit;
++  rex::filesystem::cache_memory_limit = rex::filesystem::cache_counts.memory_bytes + 0x20000;
++  rex::filesystem::cache_full_at_limit = true;
++  {
++    MemoryLayer layer({});
++    REQUIRE(layer.Create("copy.bin", FileAttributes::kNormal));
++    auto stream = layer.Open("copy.bin", Access::kReadAccess | Access::kWriteAccess);
++    REQUIRE(stream);
++    const std::vector<u8> bytes = Pattern(0x20000);
++    REQUIRE((*stream)->Write(bytes, 0));
++    auto refused = (*stream)->Write(std::span(bytes).first(0x100), 0x20000);
++    REQUIRE_FALSE(refused);
++    CHECK(CodeOf(refused.error()) == FileSystemError::kDiskFull);
++    std::vector<u8> read(bytes.size());
++    REQUIRE((*stream)->Read(read, 0));
++    CHECK(read == bytes);
++  }
++  rex::filesystem::cache_full_at_limit = false;
++  rex::filesystem::cache_memory_limit = limit_before;
++}
++
+ REX_TEST_CASE("A memory layer reports its volume in units of its cluster size",
+               "[filesystem][memory]") {
+   const MemoryLayer layer({.capacity = 0x100000, .cluster_size = 0x4000});
