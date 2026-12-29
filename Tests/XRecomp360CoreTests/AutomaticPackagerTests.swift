@@ -121,7 +121,7 @@ import Testing
             A="$1/ps5/$3"; mkdir -p "$A/sce_sys"; echo program > "$A/eboot.bin"
             printf '{"titleId": "%s", "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "x"}}}' "$3" > "$A/sce_sys/param.json"
             """)
-        try script("backend/make-pkg.sh", "mkdir -p \"$2\"; (cd \"$1\" && find game disc* -type f 2>/dev/null | sort) > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
+        try script("backend/make-pkg.sh", "mkdir -p \"$2\"; (cd \"$1\" && find game disc* addons -type f 2>/dev/null | sort) > \"$2/UP9000-$(basename \"$1\")_00-A.pkg\"")
         return PS5Kit(backend: sandbox.url("backend"), toolchain: sandbox.url("tools"))
     }
 
@@ -196,6 +196,44 @@ import Testing
         try await packager.run(project.id, sdk: sdk, kit: kit, askForDiscs: { $0 }, onEvent: alone.handler)
         #expect(packed() == ["game/default.xex", "game/part1.bin"])
         #expect(alone.notes.filter { $0.kind == .warning }.map(\.text) == ["The game has 2 discs, and this .pkg is made without disc 2. The game stops when it asks for a disc that is missing."])
+    }
+
+    @Test func putsAddOnsNextToTheGame() async throws {
+        let project = try await project("good"), output = PS5Output(project), kit = try kit(), sdk = LiveSDK.sdk
+        let titleID = try #require(try await analyzer.disc(GameSource(kind: .discImage, url: sandbox.url("image/a disc.iso")), entrypoint: "default.xex", sdk: sdk).titleID)
+        let title = try #require(UInt32(titleID, radix: 16))
+        let one = try sandbox.file("dlc/ONE", TestAddOn.package("One", title: title)), two = try sandbox.file("dlc/TWO", TestAddOn.package("Two", title: title, files: ["code.xex"]))
+        func packed() -> [String] { ((try? String(contentsOf: output.package ?? output.packages, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+
+        let events = Events(), before = try await sandbox.snapshot(sandbox.url("dlc"))
+        try output.setAddOns(AddOnReader.find(in: [one, two]).addOns)
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: events.handler)
+        #expect(packed() == ["addons/ONE", "addons/TWO", "game/default.xex"])
+        #expect(!FileManager.default.fileExists(atPath: output.addOnFolder.path), "The package holds them now")
+        #expect(events.notes.contains { $0.text == "With 2 add-ons: One, Two." })
+        #expect(events.notes.filter { $0.kind == .warning }.map { $0.text.hasPrefix("The add-on “Two” holds program code (code.xex)") } == [true])
+        #expect(try await sandbox.snapshot(sandbox.url("dlc")) == before, "The original files must stay as they are")
+
+        // As after a crash in the middle of the last step. The clean-up takes only what the list names.
+        try output.placeAddOns(output.addOns)
+        #expect(try await recompiler.leftovers(of: project).items.contains { $0.lastPathComponent == "addons" })
+        try Data("mine".utf8).write(to: output.addOnFolder.appending(path: "mine"))
+        #expect(try await !recompiler.leftovers(of: project).items.contains { $0.lastPathComponent == "addons" })
+        try output.removeAddOnCopies()
+
+        func stops(_ title: String) async {
+            await #expect { try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: Events().handler) } throws: { ($0 as? AppError)?.title == title }
+        }
+        try TestAddOn.package("Other", title: title ^ 1).write(to: two)
+        await stops("“Other” belongs to another game")
+        try FileManager.default.removeItem(at: two)
+        await stops("The add-on “Two” is missing")
+        #expect(packed().count == 3, "The last good package stays")
+
+        try output.setAddOns([])
+        #expect(!FileManager.default.fileExists(atPath: output.addOnList.path))
+        try await packager.run(project.id, sdk: sdk, kit: kit, onEvent: Events().handler)
+        #expect(packed() == ["game/default.xex"])
     }
 
     @Test func makesNothingBeforeTheMissingDiscIsAnswered() async throws {

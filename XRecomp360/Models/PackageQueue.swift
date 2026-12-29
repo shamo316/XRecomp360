@@ -32,6 +32,8 @@ public struct PackageQueue: Sendable {
         public internal(set) var goesWithoutDiscs = false
         public var isReady: Bool { goesWithoutDiscs || missingDiscs.isEmpty }
         public internal(set) var switches = Switches()
+        /// What the Xbox 360 kept on its hard disk for this game. It goes into the package too.
+        public internal(set) var addOns: [GameAddOn] = []
         /// The name of the file until the app has read the game.
         public var name: String
         public var state = State.chosen
@@ -84,6 +86,16 @@ public struct PackageQueue: Sendable {
     public mutating func goWithoutDiscs(_ id: UUID) { change(id) { $0.goesWithoutDiscs = true } }
 
     public mutating func set(_ switches: Switches, for id: UUID) { change(id) { $0.switches = switches } }
+    /// Adds what belongs to the game and gives back the rest. A game that could not be read yet takes everything, and it is checked when the package is made.
+    public mutating func add(_ addOns: [GameAddOn], to id: UUID) -> [GameAddOn] {
+        guard let item = items.first(where: { $0.id == id }) else { return addOns }
+        let titleID = item.discs[0].titleID
+        change(id) { $0.addOns = GameAddOn.unique($0.addOns + addOns.filter { titleID == nil || $0.titleID == titleID }) }
+        return addOns.filter { titleID != nil && $0.titleID != titleID }
+    }
+
+    public mutating func removeAddOn(_ addOn: GameAddOn.ID, from id: UUID) { change(id) { $0.addOns.removeAll { $0.id == addOn } } }
+
     public mutating func warn(_ id: UUID, _ warnings: [String]) { change(id) { $0.warnings = warnings } }
 
     /// Gives the chosen games their turn. One with a missing disc stays until somebody has said what to do about it.
@@ -107,7 +119,7 @@ public struct PackageQueue: Sendable {
     public mutating func retry(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }), Self.isFinished(items[index]) else { return }
         let old = items.remove(at: index)
-        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, switches: old.switches, name: old.name, state: .waiting))
+        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, switches: old.switches, addOns: old.addOns, name: old.name, state: .waiting))
     }
 
     /// Marks the first waiting game as running. There is none while another one runs.
@@ -126,20 +138,22 @@ public struct PackageQueue: Sendable {
         var name: String
         var isChosen: Bool
         var warnings: [String]
+        /// Not there in a queue from version 0.5.9 or earlier.
+        var addOns: [GameAddOn]?
     }
 
     /// The games that are not made yet. The one that is being made comes first, and what is done of it is in its project.
     public func kept() throws -> Data {
         let open = items.filter { !Self.isFinished($0) }
         return try { let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; return encoder }().encode((open.filter { $0.state == .running } + open.filter { $0.state != .running }).map {
-            Kept(discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, isChosen: $0.state == .chosen, warnings: $0.warnings)
+            Kept(discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, isChosen: $0.state == .chosen, warnings: $0.warnings, addOns: $0.addOns)
         })
     }
 
     /// Nothing starts by itself: a game that had its turn coming needs a `resume`, because one of them may have been the reason why the app ended.
     public init(kept: Data) throws {
         items = try JSONDecoder().decode([Kept].self, from: kept).filter { !$0.discs.isEmpty }.map {
-            Item(id: UUID(), discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, state: $0.isChosen ? .chosen : .held, warnings: $0.warnings)
+            Item(id: UUID(), discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, addOns: $0.addOns ?? [], name: $0.name, state: $0.isChosen ? .chosen : .held, warnings: $0.warnings)
         }
     }
 

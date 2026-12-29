@@ -307,6 +307,8 @@ final class AppModel {
         isAskingForDiscs = true
         defer { isAskingForDiscs = false }
         let before = queue.queue.items
+        // Somebody can choose add-ons together with the games, or a folder that holds nothing else.
+        let (urls, found) = await Task.detached { Self.sorted(urls) }.value
         var discs: [GameDisc] = [], problems: [URL: String] = [:]
         for url in urls {
             do {
@@ -325,6 +327,7 @@ final class AppModel {
             if !found.isEmpty { queue.warn(item.id, found) }
             await complete(item.id, described: before.first { $0.id == item.id }?.url)
         }
+        place(found)
         // These are not on the page for choosing, so it would look as if nothing had happened.
         let paths = Set(urls.map(PathValidator.canonicalPath))
         let open = queue.queue.items.filter { item in
@@ -332,6 +335,56 @@ final class AppModel {
         }
         if !open.isEmpty {
             error = AppError(title: open.count == 1 ? "“\(open[0].name)” is in the queue already" : "\(open.count) games are in the queue already", explanation: open.count == 1 ? "A game is in the queue only once." : open.map(\.name).joined(separator: ", "), suggestion: "The Queue page shows it. To change its switches, remove it there and choose it again.")
+        }
+    }
+
+    /// Takes the add-ons out of what was chosen. A folder with a program is a game, also when add-ons lie in it.
+    private nonisolated static func sorted(_ urls: [URL]) -> (games: [URL], addOns: AddOnReader.Found) {
+        var games: [URL] = [], all = AddOnReader.Found()
+        for url in urls {
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            if isFolder, ExecutableChecker.defaultExecutable(in: url) != nil { games.append(url); continue }
+            let found = AddOnReader.find(in: [url])
+            // A file that is no add-on is looked at as a game, which gives the better explanation.
+            if isFolder ? found.addOns.isEmpty && found.problems.isEmpty : !AddOnReader.isAddOn(url) { games.append(url); continue }
+            all.addOns += found.addOns
+            all.problems += found.problems
+        }
+        return (games, all)
+    }
+
+    /// Gives each add-on to the chosen game that it belongs to.
+    private func place(_ found: AddOnReader.Found) {
+        var problems = found.problems
+        for titleID in Set(found.addOns.map(\.titleID)).sorted() {
+            let addOns = found.addOns.filter { $0.titleID == titleID }
+            if let item = queue.queue.items.first(where: { $0.state == .chosen && $0.discs[0].titleID == titleID }) {
+                _ = queue.add(addOns, to: item.id)
+            } else {
+                problems.append(AppError(title: addOns.count == 1 ? "The game of an add-on is not chosen" : "The game of \(addOns.count) add-ons is not chosen", explanation: "\(addOns.map(\.name).joined(separator: ", ")): this is for the game with the title \(titleID), which is not in the list.", suggestion: "Choose the game first, or together with its add-ons."))
+            }
+        }
+        tell(problems)
+    }
+
+    private func tell(_ problems: [AppError]) {
+        guard let first = problems.first else { return }
+        error = problems.count == 1 ? first : AppError(title: "\(problems.count) add-ons were left out", explanation: problems.map { "\($0.title). \($0.explanation)" }.joined(separator: "\n"), suggestion: first.suggestion)
+    }
+
+    /// Asks for the add-ons of a chosen game.
+    func addAddOns(to id: UUID) {
+        guard !isAskingForDiscs, let item = queue.queue.items.first(where: { $0.id == id }) else { return }
+        pick { await FilePicker.addOns(start: item.addOns.last?.url.deletingLastPathComponent() ?? item.url.deletingLastPathComponent()) } then: { urls in
+            let found = await Task.detached { AddOnReader.find(in: urls) }.value
+            var problems = found.problems
+            for other in self.queue.add(found.addOns, to: id) {
+                problems.append(AppError(title: "“\(other.name)” belongs to another game", explanation: "It is for the title \(other.titleID), and “\(item.name)” is \(item.discs[0].titleID ?? "unknown").", suggestion: "Add it to the game it was made for."))
+            }
+            if found.addOns.isEmpty, problems.isEmpty {
+                problems.append(AppError(title: "There are no add-ons in this folder", explanation: urls.map(\.path).joined(separator: ", "), suggestion: "Choose the add-ons as they were on the hard disk of the Xbox 360."))
+            }
+            self.tell(problems)
         }
     }
 
@@ -361,6 +414,7 @@ final class AppModel {
         if let known = await knownProject(for: source) {
             queue.rename(id, known.displayName)
             queue.set(Self.switches(of: known), for: id)
+            _ = queue.add(PS5Output(known).addOns, to: id)
         } else {
             queue.rename(id, ProjectNaming.name(of: source, title: await title(of: source)))
         }
@@ -442,6 +496,7 @@ final class AppModel {
         queue.rename(item.id, project.displayName)
         let output = PS5Output(project)
         try output.setDiscs(item.discs)
+        try output.setAddOns(item.addOns)
         if output.holdsAt30 != item.switches.holdsAt30 { try output.setHoldsAt30(item.switches.holdsAt30) }
         if output.showsPS5Buttons != item.switches.showsPS5Buttons { try output.setShowsPS5Buttons(item.switches.showsPS5Buttons) }
         await analyzer.stop()

@@ -56,10 +56,31 @@ struct ChosenGamesView: View {
                 Button("Add Disc \(missing)…") { model.addMissingDisc(to: item.id) }.controlSize(.small).disabled(model.isAskingForDiscs)
             }
         }
+        addOns(item)
         Toggle("Show PS5 buttons in place of A, B, X and Y", isOn: Binding(get: { item.switches.showsPS5Buttons }, set: { change(item, \.showsPS5Buttons, $0) }))
             .accessibilityIdentifier("queue.buttons")
         Toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", isOn: Binding(get: { item.switches.holdsAt30 }, set: { change(item, \.holdsAt30, $0) }))
             .accessibilityIdentifier("queue.hold30")
+    }
+
+    /// The add-ons that go into the package. Files and whole folders can be chosen together.
+    @ViewBuilder private func addOns(_ item: PackageQueue.Item) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(item.addOns.isEmpty ? "Add-ons (DLC): none" : "Add-ons (DLC): \(item.addOns.count), \(item.addOns.reduce(0) { $0 + $1.byteCount }.formatted(.byteCount(style: .file)))")
+            Button("Add…") { model.addAddOns(to: item.id) }.controlSize(.small).disabled(model.isAskingForDiscs)
+                .help("Choose several files, or a folder with all of them. They go into the .pkg, and the game finds them installed.")
+                .accessibilityLabel("Add add-ons to \(item.name)").accessibilityIdentifier("queue.addAddOns")
+        }
+        ForEach(item.addOns) { addOn in
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "puzzlepiece.extension").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text("\(addOn.name), \(addOn.byteCount.formatted(.byteCount(style: .file)))").font(.callout).lineLimit(1).truncationMode(.middle).help(addOn.url.path)
+                Button("Remove", systemImage: "xmark.circle") { queue.removeAddOn(addOn.id, from: item.id) }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Make the .pkg without this add-on. A save may need it.").accessibilityLabel("Remove \(addOn.name)")
+            }
+            .padding(.leading, 12)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("queue.addOn")
+        }
     }
 
     private func change(_ item: PackageQueue.Item, _ key: WritableKeyPath<PackageQueue.Switches, Bool>, _ on: Bool) {

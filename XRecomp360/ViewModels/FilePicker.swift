@@ -23,6 +23,11 @@ enum FilePicker {
         await runs(title: "Games", message: "Choose one or more games: folders with Xbox 360 game files, packages or disc images. XRecomp360 only reads them.", start: nil, folders: true, files: true, canCreate: false, several: true)
     }
 
+    /// Add-ons of one game. They have no ending, so a folder with them can be chosen as well.
+    static func addOns(start: URL?) async -> [URL]? {
+        await runs(title: "Add-ons", message: "Choose the add-ons (DLC) of this game, or a folder with them. XRecomp360 only reads them.", start: start, folders: true, files: true, canCreate: false, several: true)
+    }
+
     static func executable(start: URL?) async -> URL? {
         await file(title: "Xbox 360 Executable", message: "Choose the game's main executable, usually default.xex. XRecomp360 only reads it.", start: start)
     }

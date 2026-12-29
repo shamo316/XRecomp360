@@ -145,6 +145,19 @@ A game tells which disc a file is, and how many there are. When a disc is missin
 - Plan free space for all discs together: about three times their size while the package is made. The unpacked discs are removed after that. The Mac's own disk needs 4 GB more for the Linux build system, also when the project is on another disk.
 - `rexglue/tests/run-discs.sh` builds and runs a made-up game on two discs on Linux.
 
+## Add-ons of a game (DLC)
+
+A game can have add-ons, such as cars or levels. They are files of the Xbox 360's hard disk, and their folder has the name `00000002` in the folder of the game's title id. The list of chosen games has a line **Add-ons (DLC)** for each game. **Add…** takes several files at once, or a folder with all of them, also in folders inside it. The app only reads files that the person has. It finds and downloads none.
+
+- The app reads from each file which game it belongs to, its name and its size, and leaves out a file of another game, one that is cut off, and one that is no add-on. It says which and why.
+- The list is kept with the project in `ps5/addons.json`. Each time a package is made, the app reads the files again and stops when one is missing or is another one.
+- The add-ons go into the `.pkg` in the folder `addons` next to `game`. They stay packed, so they need their own size and nothing is unpacked on the console. The app removes its copies after the package is made and never touches the originals.
+- At the start the program registers each one at its place, as it does for extra content on a disc. The game finds it installed. The names of the files must stay as they are, because a game asks for an add-on by that name.
+- A new package can have more or fewer add-ons. The program removes the entry of one that is no longer there. The saves stay.
+- The licence in the file decides what the game may use of it. The app does not change it.
+- An add-on that brings program code of its own cannot run that code, because only the programs of the disc are translated. The app warns about it. Updates of a game (title updates) are not add-ons and are not used.
+- `rexglue/tests/run-addons.sh` builds and runs a made-up game with add-ons on Linux, and runs it again with one add-on less.
+
 Tested with Splinter Cell: Blacklist:
 
 - On a PS5 it changed from disc 2 to disc 1 and started the campaign. The mission itself was black, and the console refused the textures on disc 2 because their file is larger than 256 MB. Both are repaired, see the next chapters. With the repairs a PS5 changes the disc without a question and shows the mission, and the textures look right as far as the slow game let one tell. It was too slow to play there and could not save. The causes of both are repaired as well. With version 0.4.4 the game was played on a PS5 and ran smoothly, by eye and without a measurement.

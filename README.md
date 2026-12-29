@@ -24,6 +24,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Fixes come by themselves:** the app adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. For about 100 games it knows a reported problem, and sets what helps or warns.
 - **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, where the app can find their button pictures. A switch turns it off.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
+- **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
 - **Name and picture:** the PS5 library shows the game's own name and picture.
 - **Game log:** each game writes a `game.log`. The app can repair some games with it, and you can [send it in](#send-in-a-game-log) so that more games work.

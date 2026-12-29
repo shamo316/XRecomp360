@@ -115,6 +115,9 @@ public struct AutomaticPackager: Sendable {
                 isUnpacked = try await requireSpace(project, source, sdk: sdk)
             }
         }
+        let addOns = try output.checkedAddOns(titleID: info.titleID)
+        if !addOns.isEmpty { try await note(.info, "With \(Self.count(addOns.count, "add-on")): \(Self.list(addOns.map(\.name))).") }
+        for addOn in addOns where !AddOnReader.programs(in: addOn).isEmpty { try await note(.warning, Self.programWarning(addOn)) }
         try await store.rememberGame(GameDisc(url: source.url, info: info), for: id)
         for text in Self.discWarnings(discs, info) { try await note(.warning, text) }
         let modules = try await addModules(project, sdk: sdk, note: note)
@@ -136,6 +139,11 @@ public struct AutomaticPackager: Sendable {
         }
         if let left = await recompiler.tidy(project) { onEvent(.note(left)) }
         return package
+    }
+
+    /// Found by the list of its files, so the game may still use the rest of it.
+    static func programWarning(_ addOn: GameAddOn) -> String {
+        "The add-on “\(addOn.name)” holds program code (\(list(AddOnReader.programs(in: addOn)))), which the app does not translate. It will probably not work, and the game may stop when it starts it."
     }
 
     // MARK: The game

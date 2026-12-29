@@ -28,6 +28,8 @@ extension Recompiler {
             let name = folder.lastPathComponent
             if name.wholeMatch(of: /\.(game|disc[0-9]+)-unfinished/) != nil { found.items.append(folder) }
             if name.wholeMatch(of: /game|disc[0-9]+/) != nil { copies.append(folder) }
+            // Copies of add-ons that a stop in the middle left. A file that the list does not name was not put there by the app.
+            if name == "addons", try Set(files.contentsOfDirectory(atPath: folder.path)).subtracting([".DS_Store"]).isSubset(of: output.addOns.map(\.fileName)) { found.items.append(folder) }
         }
         let runs = try await store.runs(for: project.id, limit: 1_000)
         if !copies.isEmpty { found.kept = try await reasonToKeep(copies, project, output, runs) }

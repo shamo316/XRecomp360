@@ -60,6 +60,9 @@ final class PackageQueueModel {
     func goWithoutDiscs(_ id: UUID) { queue.goWithoutDiscs(id) }
 
     func set(_ switches: PackageQueue.Switches, for id: UUID) { queue.set(switches, for: id) }
+    /// Gives back what belongs to another game.
+    func add(_ addOns: [GameAddOn], to id: UUID) -> [GameAddOn] { queue.add(addOns, to: id) }
+    func removeAddOn(_ addOn: GameAddOn.ID, from id: UUID) { queue.removeAddOn(addOn, from: id) }
     func warn(_ id: UUID, _ warnings: [String]) { queue.warn(id, warnings) }
 
     /// Only this game starts, the chosen ones still wait for Start.

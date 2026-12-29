@@ -33,6 +33,52 @@ public struct PS5Output: Sendable, Equatable {
         try JSONEncoder().encode(discs).write(to: discList, options: .atomic)
     }
 
+    /// The add-ons that go into the package. The program looks for them in `addons`, next to `game`.
+    var addOnList: URL { root.appending(path: "addons.json") }
+    public var addOns: [GameAddOn] { (try? JSONDecoder().decode([GameAddOn].self, from: Data(contentsOf: addOnList))) ?? [] }
+    var addOnFolder: URL { app.appending(path: "addons", directoryHint: .isDirectory) }
+
+    public func setAddOns(_ addOns: [GameAddOn]) throws {
+        let files = FileManager.default
+        guard !addOns.isEmpty else {
+            if files.fileExists(atPath: addOnList.path) { try files.removeItem(at: addOnList) }
+            return
+        }
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(addOns).write(to: addOnList, options: .atomic)
+    }
+
+    /// The add-ons as they are now. A package is never made without one that somebody chose, because a save can need it.
+    func checkedAddOns(titleID: String?) throws -> [GameAddOn] {
+        try addOns.map { old in
+            guard FileManager.default.fileExists(atPath: old.url.path), let now = try AddOnReader.read(old.url) else {
+                throw AppError(title: "The add-on “\(old.name)” is missing", explanation: "It is no longer at \(old.url.path).", suggestion: "Connect the disk with it, or choose the game again and remove the add-on from it.")
+            }
+            if let titleID, now.titleID != titleID {
+                throw AppError(title: "“\(now.name)” belongs to another game", explanation: "It is for the title \(now.titleID), and this game is \(titleID).", suggestion: "Choose the game again and remove the add-on from it.")
+            }
+            return now
+        }
+    }
+
+    /// Copies the add-ons next to the game. The copies are only there while a package is made.
+    func placeAddOns(_ addOns: [GameAddOn]) throws {
+        try removeAddOnCopies()
+        guard !addOns.isEmpty else { return }
+        do {
+            try FileManager.default.createDirectory(at: addOnFolder, withIntermediateDirectories: false)
+            // On the same disk macOS lets a copy share its data with the original.
+            for addOn in addOns { try FileManager.default.copyItem(at: addOn.url.resolvingSymlinksInPath(), to: addOnFolder.appending(path: addOn.fileName)) }
+        } catch {
+            try? removeAddOnCopies()
+            throw AppError.wrap(error, title: "The add-ons could not be copied", suggestion: "Check that the disk with them is connected.")
+        }
+    }
+
+    func removeAddOnCopies() throws {
+        if FileManager.default.fileExists(atPath: addOnFolder.path) { try FileManager.default.removeItem(at: addOnFolder) }
+    }
+
     /// The PS5 program looks for disc 2 in `disc2`, next to `game`. That holds the disc the game starts from.
     func folder(_ disc: GameDisc) -> URL { app.appending(path: "disc\(disc.number)", directoryHint: .isDirectory) }
 
@@ -487,6 +533,11 @@ extension Recompiler {
             for name in try FileManager.default.contentsOfDirectory(atPath: output.app.path) where name.wholeMatch(of: /\.(game|disc[0-9]+|program)-unfinished/) != nil {
                 try FileManager.default.removeItem(at: output.app.appending(path: name))
             }
+            let addOns = try output.checkedAddOns(titleID: nil)
+            for addOn in addOns { try PathValidator.checkSeparate(output.root, role: "PS5 folder", from: addOn.url) }
+            try Self.requireSpace(addOns.reduce(1 << 30) { $0 + $1.byteCount }, at: output.app)
+            try output.placeAddOns(addOns)
+            defer { try? output.removeAddOnCopies() }
             // The packer's own copy exists next to the growing package. It is gone before the package is unpacked for the comparison. Measured with 1 GB.
             try Self.requireSpace(2 * Self.size(output.app) + (2 << 30), at: output.root)
             var tile: Data?
