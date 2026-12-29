@@ -2126,10 +2126,41 @@
  }  // namespace rex::codegen
 --- a/src/codegen/builder/control_flow.cpp
 +++ b/src/codegen/builder/control_flow.cpp
-@@ -377,4 +377,86 @@
-   return true;
- }
+@@ -8,12 +8,14 @@
+  *              See LICENSE file in the project root for full license text.
+  */
  
++#include "binary_view.h"
+ #include "builder_context.h"
+ #include "builder.h"
+ 
+ #include <format>
+ 
+ #include <rex/logging/log_category.h>
++#include <rex/memory/endian.h>
+ #include "codegen_categories.h"
+ 
+ #include <dis-asm.h>
+@@ -35,6 +37,12 @@
+     ctx.EmitFunctionCall(target);
+     ctx.Println("\treturn; }}");
+   } else if (target < ctx.fn.GetBase() || target >= ctx.fn.GetEnd()) {
++    // A compiler lets the cases that never happen lead to the padding behind the function.
++    const u8* word = ctx.emit_ctx.binary.Translate(target);
++    if (word && memory::load<be_u32>(word) == 0) {
++      ctx.Println("\tif ({}) {{ /* the padding at 0x{:X} is no code */ return; }}", condition, target);
++      return;
++    }
+     REXCG_WARN("{} at {:X} branches outside function to {:X}", instr_name, ctx.base, target);
+     ctx.Println("\tif ({}) {{ /* branch to 0x{:X} outside function */ return; }}", condition,
+                 target);
+@@ -374,6 +382,88 @@
+ template <>
+ bool Build<PPC_INST_BNSLR>(BuilderContext& ctx) {
+   ctx.Println("\tif (!{}.so) return;", ctx.CR(ctx.insn.operands[0]));
++  return true;
++}
++
 +bool BuildBranchForm(BuilderContext& ctx) {
 +  constexpr u32 kBranchLr = 16;
 +  constexpr u32 kBranchCtr = 528;
@@ -2209,10 +2240,9 @@
 +  if (link) {
 +    ctx.csr_state = CSRState::kUnknown;
 +  }
-+  return true;
-+}
-+
- }  // namespace rex::codegen
+   return true;
+ }
+ 
 --- a/src/codegen/builder/memory.cpp
 +++ b/src/codegen/builder/memory.cpp
 @@ -12,6 +12,8 @@
@@ -2606,7 +2636,7 @@
      effects.fpr_def = RegisterRange(0, 13);
 --- a/tests/unit/codegen/missing_instruction_test.cpp
 +++ b/tests/unit/codegen/missing_instruction_test.cpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,134 @@
 +/**
 + * @file        tests/unit/codegen/missing_instruction_test.cpp
 + *
@@ -2643,7 +2673,7 @@
 +std::string EmitFunction(u32 instruction) {
 +  const rex::test::TempFolder folder("rexglue_missing_instruction_");
 +  const fs::path& root = folder.path;
-+  const std::vector<u8> data = rex::test::Encode({instruction, kBlr});
++  const std::vector<u8> data = rex::test::Encode({instruction, kBlr, 0, 0x60000000});
 +  StubModule module;
 +  module.Load(kBase, data.data(), data.size());
 +
@@ -2691,6 +2721,11 @@
 +  INFO(code);
 +  CHECK(code.contains("ctx.lr = 0x82000004;"));
 +  CHECK_FALSE(code.contains("REXCPU_FATAL"));
++}
++
++REX_TEST_CASE("A branch to the padding behind a function is no lost branch", "[codegen][branch]") {
++  CHECK(Emits(0x42400008, "the padding at 0x82000008 is no code"));  // bdz $+8
++  CHECK(Emits(0x4240000C, "branch to 0x8200000C outside function"));  // bdz $+12
 +}
 +
 +REX_TEST_CASE("Overflow forms write XER before the operation", "[codegen][overflow]") {
