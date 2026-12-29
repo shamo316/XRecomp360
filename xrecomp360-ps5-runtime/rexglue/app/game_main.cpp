@@ -72,9 +72,10 @@ void WritePicture(int seconds) {
 void SayPauses() {
   for (const auto& pause : rex::gpu::vulkan::picture_counts.TakePauses()) {
     // The parts can overlap: the wait for results is mostly also one for the graphics processor.
-    Say("Pause: %.0f ms until %.2f, the game sent nothing for %.0f ms and waited for a value for %.0f ms, new shaders %.0f ms and %.0f ms to translate them, graphics processor %.0f ms, results %.0f ms, %.1f MB loaded, %.1f MB stored, longest file access %.0f ms",
+    Say("Pause: %.0f ms until %.2f, the game sent nothing for %.0f ms and waited for a value for %.0f ms, new shaders %.0f ms and %.0f ms to translate them, graphics processor %.0f ms, results %.0f ms, %.1f MB loaded, %.1f MB stored, longest file access %.0f ms. The graphics thread computed for %.0f ms, copied memory for %.0f ms, loaded %u textures in %.0f ms and looked for buttons for %.0f ms",
         pause.all_us / 1e3, std::chrono::duration<double>(pause.end - log_start).count(), pause.had_no_work_us / 1e3, pause.waited_for_title_us / 1e3, pause.waited_for_shaders_us / 1e3,
-        pause.translated_us / 1e3, pause.waited_us / 1e3, pause.waited_for_results_us / 1e3, pause.loaded_bytes / 1e6, pause.stored_bytes / 1e6, pause.longest_file_us / 1e3);
+        pause.translated_us / 1e3, pause.waited_us / 1e3, pause.waited_for_results_us / 1e3, pause.loaded_bytes / 1e6, pause.stored_bytes / 1e6, pause.longest_file_us / 1e3,
+        pause.computed_us / 1e3, pause.copied_us / 1e3, pause.textures, pause.textures_us / 1e3, pause.buttons_us / 1e3);
   }
 }
 

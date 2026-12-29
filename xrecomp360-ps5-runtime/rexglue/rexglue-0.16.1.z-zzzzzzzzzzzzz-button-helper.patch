@@ -1,0 +1,497 @@
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -214,9 +214,7 @@ void EncodeBlock(Coding coding, const float (&grey)[16], const float (&alpha)[16
+   for (int i = 0; i < 4; ++i) out[(coding == Coding::kColour ? 4 : 12) + i] = static_cast<u8>(picks >> (8 * i));
+ }
+ 
+-bool ReadLevel(IPhysicalMemory& memory, const ButtonIcons::Texture& t, const Level& level, std::vector<Rgba>& pixels) {
+-  const u8* from = GetPhysicalForRead(memory, level.address, level.bytes);
+-  if (!from) return false;
++void ReadLevel(const u8* from, const ButtonIcons::Texture& t, const Level& level, std::vector<Rgba>& pixels) {
+   const Coding coding = CodingOf(t.format);
+   pixels.assign(level.width * level.height, {});
+   u8 bytes[16];
+@@ -233,11 +231,12 @@ bool ReadLevel(IPhysicalMemory& memory, const ButtonIcons::Texture& t, const Lev
+     for (u32 k = 0; k < 16; ++k)
+       if (left + k % 4 < level.width && top + k / 4 < level.height) pixels[(top + k / 4) * level.width + left + k % 4] = block[k];
+   }
+-  return true;
+ }
+ bool Read(IPhysicalMemory& memory, const ButtonIcons::Texture& t, std::vector<Rgba>& pixels) {
+   const auto level = LevelOf(t, 0);
+-  return level && ReadLevel(memory, t, *level, pixels);
++  const u8* from = level ? GetPhysicalForRead(memory, level->address, level->bytes) : nullptr;
++  if (from) ReadLevel(from, t, *level, pixels);
++  return from != nullptr;
+ }
+ 
+ /// A block with an icon's edge and a part of something else keeps the colours of both as well as two colours and the steps between can.
+@@ -318,10 +317,74 @@ u64 ButtonIcons::SheetKind(const Texture& t, bool flipped) {
+ 
+ void ButtonIcons::Keep(u64 kind) {
+   kinds_.insert(kind);
+-  FILE* file = file_.empty() ? nullptr : std::fopen(file_.c_str(), "a");
+-  if (!file) return;
+-  std::fprintf(file, "%llx\n", static_cast<unsigned long long>(kind));
+-  std::fclose(file);
++  if (file_.empty()) return;
++  auto write = [path = file_, kind] {
++    FILE* file = std::fopen(path.c_str(), "a");
++    if (!file) return;
++    std::fprintf(file, "%llx\n", static_cast<unsigned long long>(kind));
++    std::fclose(file);
++  };
++  if (!helper_.joinable()) return write();
++  // A drive that is busy with the title's own files can take most of a second.
++  std::lock_guard lock(helper_mutex_);
++  to_write_.push_back(std::move(write));
++  helper_wakes_.notify_one();
++}
++
++ButtonIcons::~ButtonIcons() {
++  if (!helper_.joinable()) return;
++  {
++    std::lock_guard lock(helper_mutex_);
++    ends_ = true;
++  }
++  helper_wakes_.notify_one();
++  helper_.join();
++}
++
++void ButtonIcons::StartHelper() {
++  if (!helper_.joinable()) helper_ = std::thread([this] { Help(); });
++}
++
++void ButtonIcons::Help() {
++  // Made here once, or the first picture that needs them would wait.
++  Outlines(std::vector<Rgba>(32 * 32), 32, 32, Found{.right = 32, .bottom = 32});
++  std::unique_lock lock(helper_mutex_);
++  for (;;) {
++    helper_wakes_.wait(lock, [this] { return ends_ || !to_write_.empty() || !to_search_.empty(); });
++    if (!to_write_.empty()) {
++      const auto write = std::move(to_write_.front());
++      to_write_.pop_front();
++      lock.unlock(), write(), lock.lock();
++      continue;
++    }
++    if (ends_) return;
++    Sheet sheet = std::move(to_search_.front());
++    to_search_.pop_front();
++    lock.unlock(), Search(sheet), lock.lock();
++    done_.push_back(std::move(sheet));
++    has_done_.store(true, std::memory_order_release);
++  }
++}
++
++ButtonIcons::Ranges ButtonIcons::ApplyDone() {
++  std::deque<Sheet> done;
++  {
++    std::lock_guard lock(helper_mutex_);
++    done.swap(done_);
++    has_done_.store(false, std::memory_order_relaxed);
++    for (const Sheet& sheet : done) copied_ -= sheet.size;
++  }
++  Ranges changed;
++  for (Sheet& sheet : done) {
++    searched_.erase(sheet.sum ^ sheet.place);
++    // The title may have put something else there meanwhile. That is looked at when it is loaded.
++    const auto is_same = [&](const Sheet::Part& part) {
++      const u8* now = GetPhysicalForRead(memory_, part.address, static_cast<u32>(part.bytes.size()));
++      return now && std::memcmp(now, part.bytes.data(), part.bytes.size()) == 0;
++    };
++    if (sheet.sets.empty() || std::all_of(sheet.parts.begin(), sheet.parts.end(), is_same)) Apply(sheet, changed);
++  }
++  return changed;
+ }
+ 
+ void ButtonIcons::Pass(u32 width, u32 height, xenos::TextureFormat format) {
+@@ -493,54 +556,78 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+     }
+     return;
+   }
+-  const auto keep = [&](u64 sum) {
+-    if (sheets_.size() < 65536) sheets_.insert(sum ^ place);
+-  };
+   const std::array<bool, 2> known{kinds_.contains(SheetKind(t, false)), kinds_.contains(SheetKind(t, true))};
+   // One that changes all the time without ever having buttons is looked at less and less.
+   u32& looks = looks_[place];
+   if (!known[0] && !known[1] && looks > 64 && !std::has_single_bit(++looks)) return;
+   const u64 sum = SumOfMemory(memory_, t);
+   if (sheets_.contains(sum ^ place)) return;
++  if (searched_.contains(sum ^ place)) return;
++  Sheet sheet{.texture = t, .place = place, .sum = sum, .known = known};
++  if (!CopySheet(sheet)) return;
++  if (helper_.joinable() && !IsSmall(t.width, t.height)) {
++    std::unique_lock lock(helper_mutex_);
++    if (copied_ + sheet.size <= kMostCopied) {
++      copied_ += sheet.size;
++      searched_.insert(sum ^ place);
++      to_search_.push_back(std::move(sheet));
++      helper_wakes_.notify_one();
++      return;
++    }
++  }
++  Search(sheet);
++  Apply(sheet, changed);
++}
++
++bool ButtonIcons::CopySheet(Sheet& sheet) {
++  const Texture& t = sheet.texture;
++  for (u32 number = 0; number <= t.layout.max_level; ++number) {
++    if (number && !t.mip_address) break;
++    const auto level = LevelOf(t, number);
++    const u8* from = level ? GetPhysicalForRead(memory_, level->address, level->bytes) : nullptr;
++    if (!from) return number > 0;
++    // Several small levels can lie in the same memory.
++    const auto same = [&](const Sheet::Part& part) { return part.address == level->address && part.bytes.size() == level->bytes; };
++    if (std::any_of(sheet.parts.begin(), sheet.parts.end(), same)) continue;
++    sheet.parts.push_back({level->address, std::vector<u8>(from, from + level->bytes)});
++    sheet.size += level->bytes;
++  }
++  return !sheet.parts.empty();
++}
++
++void ButtonIcons::Search(Sheet& sheet) {
++  const Texture& t = sheet.texture;
++  auto& sets = sheet.sets;
++  const auto part_of = [&](const std::optional<Level>& level) {
++    size_t i = 0;
++    while (i < sheet.parts.size() && !(level && sheet.parts[i].address == level->address && sheet.parts[i].bytes.size() == level->bytes)) ++i;
++    return i;
++  };
+   std::vector<Rgba> pixels;
+   const auto base = LevelOf(t, 0);
+-  if (!base || !ReadLevel(memory_, t, *base, pixels)) return;
+-  std::vector<int> colours;
+-  auto sets = FindSets(pixels, t.width, t.height, known, &colours);
++  if (part_of(base) == sheet.parts.size()) return;
++  ReadLevel(sheet.parts[part_of(base)].bytes.data(), t, *base, pixels);
++  sets = FindSets(pixels, t.width, t.height, sheet.known, &sheet.colours);
+   if (sets.empty()) {
+     const u64 all = Sum(pixels);
+-    for (const KnownSheet& sheet : kKnownSheets) {
+-      if (sheet.sum != all) continue;
++    for (const KnownSheet& stored : kKnownSheets) {
++      if (stored.sum != all) continue;
+       auto& set = sets.emplace_back();
+-      for (const auto& spot : sheet.places) {
++      for (const auto& spot : stored.places) {
+         if (!spot.letter) continue;
+         Found& f = set.emplace_back();
+-        f.letter = spot.letter, f.left = spot.left, f.top = spot.top, f.right = spot.right, f.bottom = spot.bottom, f.known_edge = sheet.edge;
++        f.letter = spot.letter, f.left = spot.left, f.top = spot.top, f.right = spot.right, f.bottom = spot.bottom, f.known_edge = stored.edge;
+       }
+     }
+   }
+-  {
+-    std::lock_guard lock(button_search.mutex);
+-    auto& search = button_search.search;
+-    ++search.sheets;
+-    if (sets.empty() && colours.size() > search.sheet.round) {
+-      search.sheet = {static_cast<u32>(colours.size()), t.width, t.height, t.base_address};
+-      for (const int colour : colours)
+-        if (colour >= 0) ++search.sheet.coloured[static_cast<size_t>(colour)];
+-    }
+-  }
+-  if (sets.empty()) {
+-    if (looks <= 64) ++looks;
+-    keep(sum);
+-    return;
+-  }
++  if (sets.empty()) return;
+   const Coding coding = CodingOf(t.format);
+   for (u32 number = 0; number <= t.layout.max_level; ++number) {
+     if (number && !t.mip_address) break;
+     const auto level = LevelOf(t, number);
+-    if (!level || (number && !ReadLevel(memory_, t, *level, pixels))) break;
+-    u8* to = GetPhysicalForWrite(memory_, level->address, level->bytes);
+-    if (!to) break;
++    const size_t part = part_of(level);
++    if (part == sheet.parts.size()) break;
++    if (number) ReadLevel(sheet.parts[part].bytes.data(), t, *level, pixels);
+     const float across = static_cast<float>(level->width) / static_cast<float>(t.width), down = static_cast<float>(level->height) / static_cast<float>(t.height);
+     Picture picture{level->width, level->height, std::vector<Pixel>(pixels.size())};
+     std::vector<u8> blocks(level->offsets.size());
+@@ -575,7 +662,8 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+         if (n.alpha > 0) out[k] = {g, g, g, static_cast<u8>(std::lround(std::clamp(n.alpha, 0.f, 1.f) * 255))};
+         else if (old.a) out[k] = old, alpha[k] = static_cast<float>(old.a) / 255, only_new = false;
+       }
+-      u8 bytes[16];
++      Sheet::Block& written = sheet.blocks.emplace_back(Sheet::Block{part, level->offsets[i], level->block, {}});
++      u8* bytes = written.bytes.data();
+       if (IsPlain(coding)) {
+         EncodePixel(coding, out[0], bytes);
+       } else {
+@@ -583,10 +671,38 @@ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+         if (!only_new) EncodeColours(out, bytes);
+       }
+       Swap(bytes, level->block, t.endianness);
+-      std::memcpy(to + level->offsets[i], bytes, level->block);
+     }
+-    changed.push_back({level->address, level->bytes});
++    sheet.levels.push_back({level->address, level->bytes});
++  }
++}
++
++void ButtonIcons::Apply(Sheet& sheet, Ranges& changed) {
++  const Texture& t = sheet.texture;
++  const auto& sets = sheet.sets;
++  const Coding coding = CodingOf(t.format);
++  const auto keep = [&](u64 sum) {
++    if (sheets_.size() < 65536) sheets_.insert(sum ^ sheet.place);
++  };
++  {
++    std::lock_guard lock(button_search.mutex);
++    auto& search = button_search.search;
++    ++search.sheets;
++    if (sets.empty() && sheet.colours.size() > search.sheet.round) {
++      search.sheet = {static_cast<u32>(sheet.colours.size()), t.width, t.height, t.base_address};
++      for (const int colour : sheet.colours)
++        if (colour >= 0) ++search.sheet.coloured[static_cast<size_t>(colour)];
++    }
++  }
++  if (sets.empty()) {
++    if (u32& looks = looks_[sheet.place]; looks <= 64) ++looks;
++    keep(sheet.sum);
++    return;
+   }
++  std::vector<u8*> to;
++  for (const Sheet::Part& part : sheet.parts) to.push_back(GetPhysicalForWrite(memory_, part.address, static_cast<u32>(part.bytes.size())));
++  if (std::find(to.begin(), to.end(), nullptr) != to.end()) return;
++  for (const Sheet::Block& block : sheet.blocks) std::memcpy(to[block.part] + block.offset, block.bytes.data(), block.size);
++  changed.insert(changed.end(), sheet.levels.begin(), sheet.levels.end());
+   keep(SumOfMemory(memory_, t));
+   for (const auto& set : sets) {
+     std::string letters;
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -1,9 +1,14 @@
+ #pragma once
+ 
+ #include <array>
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <functional>
+ #include <map>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
+@@ -72,6 +77,15 @@ class ButtonIcons {
+   using Ranges = std::vector<PhysicalRange>;
+ 
+   explicit ButtonIcons(IPhysicalMemory& memory) : memory_(memory) {}
++  ~ButtonIcons();
++
++  /// Large pictures are looked through on a thread of its own from now on. One took 0.4 s on a console, and the title's picture stood still.
++  /// The thread only sees a copy. What it found is put into the title's memory by TakeFound.
++  void StartHelper();
++
++  /// Call now and then on the thread that calls Look. Changes the pictures in which the helper found buttons, when the title has left them as they
++  /// were, and returns what was changed.
++  Ranges TakeFound() { return has_done_.load(std::memory_order_acquire) ? ApplyDone() : Ranges(); }
+ 
+   /// Where the found kinds are kept. Reads them.
+   void SetFile(const std::string& path);
+@@ -102,6 +116,35 @@ class ButtonIcons {
+   void ReplaceByColour(u32 kind, Ranges& changed);
+   void LookInSheet(const Texture& texture, Ranges& changed);
+ 
++  /// A larger picture with a copy of its memory, and what was found in it.
++  struct Sheet {
++    struct Part {
++      u32 address = 0;
++      std::vector<u8> bytes;
++    };
++    struct Block {
++      size_t part;
++      u32 offset, size;
++      std::array<u8, 16> bytes;
++    };
++    Texture texture;
++    u64 place = 0, sum = 0;
++    std::array<bool, 2> known{};
++    std::vector<Part> parts;
++    size_t size = 0;
++    std::vector<int> colours;
++    std::vector<std::vector<button_icons::Found>> sets;
++    std::vector<Block> blocks;       // to write
++    std::vector<PhysicalRange> levels;  // that they are in
++  };
++  /// Copies the picture. False when a part of its memory cannot be read.
++  bool CopySheet(Sheet& sheet);
++  /// Uses nothing but the copy, so any thread can call it.
++  static void Search(Sheet& sheet);
++  void Apply(Sheet& sheet, Ranges& changed);
++  Ranges ApplyDone();
++  void Help();
++
+   IPhysicalMemory& memory_;
+   std::string file_;
+   std::unordered_set<u64> kinds_;  // sizes and formats of which all four were seen, or enough
+@@ -122,6 +165,16 @@ class ButtonIcons {
+   std::unordered_set<u64> drawn_;   // sums of the pictures drawn here: a cross looks like an X
+   std::unordered_set<u64> others_;  // sums of pictures that are no buttons
+   std::unordered_set<u64> settled_; // sums of the memory of pictures that are in one of these two
++  static constexpr size_t kMostCopied = 96 << 20;
++  std::thread helper_;
++  std::mutex helper_mutex_;
++  std::condition_variable helper_wakes_;
++  std::deque<Sheet> to_search_, done_;  // these four with the mutex
++  std::deque<std::function<void()>> to_write_;
++  size_t copied_ = 0;
++  bool ends_ = false;
++  std::atomic<bool> has_done_ = false;
++  std::unordered_set<u64> searched_;  // sums and places of those that the helper has
+   std::unordered_set<u64> full_;    // places of larger textures that have hardly a clear part
+   std::unordered_set<u64> sheets_;  // sums of larger textures without buttons, or with new ones
+   std::unordered_map<u64, u32> looks_;  // how often one at the same place had none
+--- a/src/gpu/xenos/pipeline/texture/button_letter.h
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -314,10 +314,26 @@ inline std::array<float, 4> Outlines(const std::vector<Rgba>& pixels, u32 width,
+   }
+   NormaliseDisc(lines);
+   std::array<float, 4> scores{};
+-  for (const auto& [letter, outline] : OutlineSamples()) {
+-    float score = 0;
+-    for (size_t i = 0; i < outline.size(); ++i) score += outline[i] * lines[i];
+-    scores[letter] = std::max(scores[letter], score);
++  // Eight samples at a time, which the compiler can do at once. Each sum is added up in the same order as alone.
++  constexpr size_t kLanes = 8;
++  struct Lanes {
++    std::array<size_t, kLanes> letters{};
++    std::array<std::array<float, kLanes>, kSide * kSide> values{};
++  };
++  static const std::vector<Lanes> all = [] {
++    const auto& samples = OutlineSamples();
++    std::vector<Lanes> lanes((samples.size() + kLanes - 1) / kLanes);
++    for (size_t n = 0; n < samples.size(); ++n) {
++      lanes[n / kLanes].letters[n % kLanes] = samples[n].first;
++      for (size_t i = 0; i < samples[n].second.size(); ++i) lanes[n / kLanes].values[i][n % kLanes] = samples[n].second[i];
++    }
++    return lanes;
++  }();
++  for (const Lanes& lanes : all) {
++    std::array<float, kLanes> score{};
++    for (size_t i = 0; i < lines.size(); ++i)
++      for (size_t k = 0; k < kLanes; ++k) score[k] += lanes.values[i][k] * lines[i];
++    for (size_t k = 0; k < kLanes; ++k) scores[lanes.letters[k]] = std::max(scores[lanes.letters[k]], score[k]);
+   }
+   return scores;
+ }
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -310,6 +310,9 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
+   if (settings.ps5_button_icons.Get()) {
+     button_icons_ = std::make_unique<ButtonIcons>(shared_memory.GetTitleMemory());
+     button_icons_->SetFile(settings.ps5_button_icons_file.Get());
++    if (settings.ps5_button_icons_helper.Get()) {
++      button_icons_->StartHelper();
++    }
+   }
+   REX_ASSERT(draw_resolution_scale_x >= 1);
+   REX_ASSERT(draw_resolution_scale_x <= kMaxDrawResolutionScaleAlongAxis);
+@@ -407,6 +410,16 @@ void TextureCache::BeginSubmission(u64 new_submission_index) {
+ }
+ 
+ void TextureCache::BeginFrame() {
++  if (button_icons_) {
++    const ButtonIcons::Ranges changed = button_icons_->TakeFound();
++    if (!changed.empty()) {
++      // The textures with these buttons were loaded before, and are loaded again on their next use.
++      auto watch_lock = GetSharedMemory().AcquireLock();
++      for (const PhysicalRange& range : changed) {
++        GetSharedMemory().OnPhysicalWrite(range, true);
++      }
++    }
++  }
+   ResetTextureBindings();
+ }
+ 
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -130,6 +130,10 @@ class XenosSettings : public SettingOwner {
+               "Show the buttons of a PS5 controller in place of A, B, X and Y, in titles that keep "
+               "each button as a small texture",
+               kRequiresRestart);
++  REX_SETTING(bool, ps5_button_icons_helper, true,
++              "Look for the buttons in large textures on a thread of its own, so that no frame waits. "
++              "They then change a moment after the texture was first shown",
++              kRequiresRestart);
+   REX_SETTING(std::string, ps5_button_icons_file, "",
+               "File that remembers which textures of the title were buttons", kRequiresRestart);
+ 
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -9,7 +9,9 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
++#include <chrono>
+ #include <string>
++#include <thread>
+ #include <vector>
+ 
+ #include <rex/xenos/texture.h>
+@@ -449,6 +451,58 @@ REX_TEST_CASE_METHOD(Fixture, "Buttons in a picture of 2048x2048 change", "[gpu]
+   CHECK(icons.Look(t).empty());
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "A thread of its own finds the same buttons, and leaves memory alone that was used again", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  constexpr u32 kSize = 512;
++  std::vector<Rgba> sheet(kSize * kSize, Rgba{0, 0, 0, 0});
++  for (u32 i = 0; i < 4; ++i) {
++    const auto button = Button("ABXY"[i], 40);
++    for (u32 k = 0; k < button.size(); ++k) sheet[(40 + k / 40) * kSize + 40 + i * 80 + k % 40] = button[k];
++  }
++  const ButtonIcons::Texture t = Describe(kBase, kSize, Format::k_DXT4_5, true);
++  const u32 bytes = t.layout.base.level_data_extent_bytes;
++  const auto stored = [&] { return Bytes(title, t.base_address, bytes); };
++  const auto wait = [](ButtonIcons& icons) {
++    for (int i = 0; i < 1000; ++i) {
++      if (const auto changed = icons.TakeFound(); !changed.empty()) return changed.size();
++      std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    }
++    return size_t{0};
++  };
++  Put(title, t, sheet);
++  const std::vector<u8> before = stored();
++  ButtonIcons alone(title);
++  REQUIRE(alone.Look(t).size() == 1);
++  const std::vector<u8> after = stored();
++  REQUIRE(after != before);
++
++  Put(title, t, sheet);
++  REQUIRE(stored() == before);
++  ButtonIcons icons(title);
++  icons.StartHelper();
++  CHECK(icons.Look(t).empty());
++  CHECK(stored() == before);  // only TakeFound writes
++  CHECK(icons.Look(t).empty());
++  CHECK(wait(icons) == 1);
++  CHECK(stored() == after);
++  CHECK(icons.Look(t).empty());
++
++  // The title writes one byte far from the buttons while the thread looks.
++  Put(title, t, sheet);
++  ButtonIcons second(title);
++  second.StartHelper();
++  CHECK(second.Look(t).empty());
++  rex::gpu::GetPhysicalForWrite(title, t.base_address, bytes)[bytes - 1] ^= 1;
++  const std::vector<u8> written = stored();
++  std::this_thread::sleep_for(std::chrono::milliseconds(500));
++  CHECK(second.TakeFound().empty());
++  CHECK(stored() == written);
++  // It is looked at again when it is loaded, and then the buttons change.
++  CHECK(second.Look(t).empty());
++  CHECK(wait(second) == 1);
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Four buttons in a larger picture change, and nothing around them", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);

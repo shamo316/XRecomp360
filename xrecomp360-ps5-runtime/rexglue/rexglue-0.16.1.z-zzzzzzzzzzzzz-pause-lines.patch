@@ -1,0 +1,122 @@
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -72,6 +72,7 @@ struct Pause {
+       waited_for_results_us;
+   u64 loaded_bytes, stored_bytes;
+   u32 longest_file_us;
++  u32 computed_us, copied_us, textures_us, textures, buttons_us;
+ };
+ 
+ /** Counted by the graphics threads, read and set back to 0 by the program. */
+@@ -126,6 +127,8 @@ struct PictureCounts {
+   std::atomic<u32> watched_us = 0;
+   std::atomic<u32> compared_us = 0;
+   std::atomic<u32> textures_loaded = 0;
++  std::atomic<u32> textures_us = 0; /**< Time of the graphics thread to load them. */
++  std::atomic<u32> buttons_us = 0;  /**< Time that it looked for buttons in them. */
+   std::atomic<u64> texture_bytes = 0; /**< Memory of all textures, the latest number. */
+   std::atomic<u64> target_bytes = 0;  /**< The same for what the title draws into. */
+   /** Reasons for something that is missing in a picture. */
+@@ -176,6 +179,14 @@ struct PictureCounts {
+ 
+   /** Call once per finished picture, on the graphics thread. */
+   void Finished() {
++    timespec used{};
++    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) == 0) {
++      const u64 used_us = u64(used.tv_sec) * 1000000 + u64(used.tv_nsec) / 1000;
++      if (last_used_us_ != 0 && used_us > last_used_us_) {
++        computed_us += static_cast<u32>(used_us - last_used_us_);
++      }
++      last_used_us_ = used_us;
++    }
+     constexpr std::array<u32, 5> kLimits = {20000, 28000, 38000, 55000, 100000};
+     const auto now = std::chrono::steady_clock::now();
+     if (last_.time_since_epoch().count() != 0) {
+@@ -192,14 +203,6 @@ struct PictureCounts {
+       NotePause(now, us);
+     }
+     last_ = now;
+-    timespec used{};
+-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) == 0) {
+-      const u64 used_us = u64(used.tv_sec) * 1000000 + u64(used.tv_nsec) / 1000;
+-      if (last_used_us_ != 0 && used_us > last_used_us_) {
+-        computed_us += static_cast<u32>(used_us - last_used_us_);
+-      }
+-      last_used_us_ = used_us;
+-    }
+   }
+ 
+  private:
+@@ -209,9 +212,10 @@ struct PictureCounts {
+   /** Compares the counts with those at the picture before. */
+   void NotePause(std::chrono::steady_clock::time_point now, u32 us) {
+     const auto& files = filesystem::file_counts;
+-    const std::array<u64, 8> counts = {had_no_work_us, waited_for_title_us, waited_for_shaders_us,
+-                                       translated_us, waited_us, waited_for_results_us,
+-                                       files.loaded_bytes, files.stored_bytes};
++    const std::array<u64, 13> counts = {had_no_work_us, waited_for_title_us, waited_for_shaders_us,
++                                        translated_us, waited_us, waited_for_results_us,
++                                        files.loaded_bytes, files.stored_bytes, computed_us,
++                                        copied_us, textures_us, textures_loaded, buttons_us};
+     const u32 longest_file_us = filesystem::file_counts.longest_us.exchange(0);
+     // The program sets a count back to 0 now and then.
+     const auto since = [&](size_t i) {
+@@ -223,7 +227,9 @@ struct PictureCounts {
+         pauses_.push_back({now, us, static_cast<u32>(since(0)), static_cast<u32>(since(1)),
+                            static_cast<u32>(since(2)), static_cast<u32>(since(3)),
+                            static_cast<u32>(since(4)), static_cast<u32>(since(5)), since(6),
+-                           since(7), longest_file_us});
++                           since(7), longest_file_us, static_cast<u32>(since(8)),
++                           static_cast<u32>(since(9)), static_cast<u32>(since(10)),
++                           static_cast<u32>(since(11)), static_cast<u32>(since(12))});
+       }
+     }
+     counts_before_ = counts;
+@@ -232,7 +238,7 @@ struct PictureCounts {
+   std::mutex pauses_lock_;
+   std::vector<Pause> pauses_;
+   FailedTexture failed_texture_;
+-  std::array<u64, 8> counts_before_{};
++  std::array<u64, 13> counts_before_{};
+   u64 last_used_us_ = 0;
+   std::chrono::steady_clock::time_point last_{};
+ };
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -411,6 +411,7 @@ void TextureCache::BeginSubmission(u64 new_submission_index) {
+ 
+ void TextureCache::BeginFrame() {
+   if (button_icons_) {
++    const auto take_from = std::chrono::steady_clock::now();
+     const ButtonIcons::Ranges changed = button_icons_->TakeFound();
+     if (!changed.empty()) {
+       // The textures with these buttons were loaded before, and are loaded again on their next use.
+@@ -418,6 +419,7 @@ void TextureCache::BeginFrame() {
+       for (const PhysicalRange& range : changed) {
+         GetSharedMemory().OnPhysicalWrite(range, true);
+       }
++      vulkan::picture_counts.buttons_us += vulkan::MicrosecondsSince(take_from);
+     }
+   }
+   ResetTextureBindings();
+@@ -534,6 +536,7 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+     const u32 look_us = vulkan::MicrosecondsSince(look_from);
+     ++texture_counts.button_looks;
+     texture_counts.button_us += look_us;
++    vulkan::picture_counts.buttons_us += look_us;
+     if (look_us > texture_counts.longest_button_us) {
+       texture_counts.longest_button_us = look_us;
+     }
+@@ -639,10 +642,12 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& prepared_
+       texture.SetLoadedSharedSum(is_mip, texture.SumSharedParts(is_mip, true));
+     }
+   }
++  const auto load_from = std::chrono::steady_clock::now();
+   if (!LoadHostTextureDataFromResidentMemory(texture, pending_load.load_base,
+                                              pending_load.load_mips)) {
+     return false;
+   }
++  vulkan::picture_counts.textures_us += vulkan::MicrosecondsSince(load_from);
+   REX_PERF_INC("textures_loaded");
+   ++vulkan::picture_counts.textures_loaded;
+   texture_counts.loaded_bytes += (pending_load.load_base ? texture.GetGuestBaseSize() : 0u) +
