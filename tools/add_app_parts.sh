@@ -5,7 +5,7 @@
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd); CONTENTS=${1:-$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH}
 [ -d "$CONTENTS" ] || { echo "error: There is no app at $CONTENTS"; exit 1; }
-rsync -a --delete --delete-excluded --exclude=/out --exclude=/graphics/out --exclude=/rexglue/out --exclude=.DS_Store "$ROOT/recompstudio-ps5-runtime/" "$CONTENTS/Resources/PS5Runtime/"
+rsync -a --delete --delete-excluded --exclude=/out --exclude=/graphics/out --exclude=/rexglue/out --exclude=.DS_Store "$ROOT/xrecomp360-ps5-runtime/" "$CONTENTS/Resources/PS5Runtime/"
 
 CATALOG=$ROOT/RecompStudio/Services/ReXGlue/SDKCatalog.swift; VERSION=$(sed -n 's/^ *version: "\([0-9.]*\)".*/\1/p' "$CATALOG"); SHA=$(sed -n 's/^ *packageSHA256: "\([0-9a-f]*\)".*/\1/p' "$CATALOG")
 PACKAGE=$ROOT/ThirdParty/rexglue-prebuilt-$VERSION/rexglue-sdk-$VERSION-mac-arm64.zip

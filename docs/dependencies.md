@@ -39,7 +39,7 @@ ReXGlue publishes a Mac package for 0.16.1, but without this project's repairs f
 
 ## Tools for the PS5 build
 
-In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudio-ps5-runtime` when a person builds for the PS5. It contains none of them. The setup on the Make .pkg page downloads them from the addresses in `Services/PS5/PS5SetupCatalog.swift` and compares each with a checksum or commit.
+In `ThirdParty/ps5-check`. The app runs them through the scripts of `xrecomp360-ps5-runtime` when a person builds for the PS5. It contains none of them. The setup on the Make .pkg page downloads them from the addresses in `Services/PS5/PS5SetupCatalog.swift` and compares each with a checksum or commit.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|
@@ -51,7 +51,7 @@ In `ThirdParty/ps5-check`. The app runs them through the scripts of `recompstudi
 
 ## Package tools
 
-In `ThirdParty/pkg-tools`, next to the PS5 build tools. `recompstudio-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains neither. The setup downloads both from the release pages of their authors.
+In `ThirdParty/pkg-tools`, next to the PS5 build tools. `xrecomp360-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains neither. The setup downloads both from the release pages of their authors.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|
@@ -62,7 +62,7 @@ In `ThirdParty/pkg-tools`, next to the PS5 build tools. `recompstudio-ps5-runtim
 
 ## PS5 graphics driver
 
-In the Linux build machine, and for development in `ThirdParty/ps5-graphics`, and only for `recompstudio-ps5-runtime/graphics`.
+In the Linux build machine, and for development in `ThirdParty/ps5-graphics`, and only for `xrecomp360-ps5-runtime/graphics`.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|

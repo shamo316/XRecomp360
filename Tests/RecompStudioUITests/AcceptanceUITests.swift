@@ -252,7 +252,7 @@ final class AcceptanceUITests: XCTestCase {
 
     /// The PS5 page from its folders to a checked package, with the real tools and a made up game. Skipped without them.
     func testPS5Package() throws {
-        let runtime = Self.repository.appending(path: "recompstudio-ps5-runtime").path, tools = Self.repository.appending(path: "ThirdParty/ps5-check").path
+        let runtime = Self.repository.appending(path: "xrecomp360-ps5-runtime").path, tools = Self.repository.appending(path: "ThirdParty/ps5-check").path
         try XCTSkipUnless(FileManager.default.fileExists(atPath: tools + "/lima/bin/limactl") && FileManager.default.fileExists(atPath: Self.repository.path + "/ThirdParty/pkg-tools"), "The PS5 build tools are not in ThirdParty")
         app.launch()
         create("Made up game", game: Self.executables.appending(path: "good").path)

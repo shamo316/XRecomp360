@@ -398,7 +398,7 @@ public actor PS5Installer {
     }
 
     private static let inUse = AppError(title: "The PS5 build tools are in use", explanation: "A build or another setup runs in the Linux system.", suggestion: "Wait until it has ended.")
-    private static let noBackend = AppError(title: "The PS5 runtime is not in the app", explanation: "This copy of XRecomp360 was built without it.", suggestion: "Build the app with tools/build.sh, or choose the folder recompstudio-ps5-runtime under PS5 Backend.")
+    private static let noBackend = AppError(title: "The PS5 runtime is not in the app", explanation: "This copy of XRecomp360 was built without it.", suggestion: "Build the app with tools/build.sh, or choose the folder xrecomp360-ps5-runtime under PS5 Backend.")
 }
 
 /// CMake and Ninja for programs that run on this Mac. A `.pkg` does not need them.

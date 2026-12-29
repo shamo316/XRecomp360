@@ -58,7 +58,7 @@ struct PS5StatusTests {
 
     /// The status file of this project's own PS5 code, when it is there.
     @Test func readsTheProjectsOwnStatusFile() throws {
-        let backend = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "recompstudio-ps5-runtime")
+        let backend = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "xrecomp360-ps5-runtime")
         guard FileManager.default.fileExists(atPath: backend.appending(path: PS5Overview.fileName).path) else { return }
         let overview = try PS5Overview.load(backend: backend)
         #expect(overview.count(.missing) == 0)

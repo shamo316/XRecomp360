@@ -9,7 +9,7 @@ PATH=$MINGW/bin:$PATH; DATA=$REPO/RecompStudio/SDKData; VERSION=0.16.1; NAME=x86
 rm -rf "$WORK/new"; cp -R "$SOURCE" "$WORK/new"; rm -rf "$WORK/new/out"
 patch -s -p1 -d "$WORK/new" < "$DATA/sdk-patches/$VERSION-mac.patch"
 sed -i.old 's/set(REXGLUE_GPU_D3D12 ON)/set(REXGLUE_GPU_D3D12 OFF)/' "$WORK/new/CMakeLists.txt"; rm "$WORK/new/CMakeLists.txt.old"  # its shaders need Microsoft's compiler, and the tool draws nothing
-mkdir -p "$WORK/src"; python3 "$REPO/recompstudio-ps5-runtime/rexglue/tools/sync.py" "$WORK/new" "$WORK/src"; rm -rf "$WORK/new"
+mkdir -p "$WORK/src"; python3 "$REPO/xrecomp360-ps5-runtime/rexglue/tools/sync.py" "$WORK/new" "$WORK/src"; rm -rf "$WORK/new"
 # Without REX_HOST_ALLOC_SANITIZED each file of the program gets ReXGlue's own new and delete, but not libc++.dll, and memory goes from one to the other.
 # The folders of the Mac must not get into the programs.
 FLAGS="-march=x86-64-v2 -DREX_HOST_ALLOC_SANITIZED=1 -I$HERE/compat -include $HERE/compat/windows_compat.h -ffile-prefix-map=$WORK=. -ffile-prefix-map=$REPO=. -ffile-prefix-map=$MINGW=."

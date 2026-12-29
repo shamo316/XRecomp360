@@ -52,7 +52,7 @@ import Testing
 
     /// The build takes only the changes that carry the version of the app's ReXGlue. A repair that was made for the version before would be left out without a word.
     @Test func everyPatchIsForTheReXGlueOfTheApp() throws {
-        let folder = LiveSDK.repository.appending(path: "recompstudio-ps5-runtime/rexglue"), version = SDKCatalog.current.version
+        let folder = LiveSDK.repository.appending(path: "xrecomp360-ps5-runtime/rexglue"), version = SDKCatalog.current.version
         let patches = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".patch") && !$0.hasPrefix("rexglue-0.15.0") }
         #expect(patches.contains("rexglue-\(version).patch"))
         #expect(patches.filter { !$0.hasPrefix("rexglue-\(version).") } == [])
@@ -283,7 +283,7 @@ import Testing
         draft.gameSource = try GameSourceDetector.detect(URL(filePath: try #require(environment["PS5_LIVE_GAME"])))
         draft.entrypointPath = "default.xex"
         let project = try await store.create(draft)
-        let kit = PS5Kit(backend: LiveSDK.repository.appending(path: "recompstudio-ps5-runtime"), toolchain: LiveSDK.repository.appending(path: "ThirdParty/ps5-check"))
+        let kit = PS5Kit(backend: LiveSDK.repository.appending(path: "xrecomp360-ps5-runtime"), toolchain: LiveSDK.repository.appending(path: "ThirdParty/ps5-check"))
         func check(_ run: ToolRun) async throws {
             print("LIVE \(run.kind.rawValue) \(run.outcomeTitle) \(Int(run.duration ?? 0)) s. \(run.summary ?? "")")
             let problems = try await store.diagnostics(run: run.id, project: project.id)

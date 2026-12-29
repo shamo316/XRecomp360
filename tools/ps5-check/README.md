@@ -36,7 +36,7 @@ LIMA_HOME=$PWD/home lima/bin/limactl start --tty=false --name=ps5check ps5check.
 
 After the steps above, a PS5 build also needs:
 
-1. The graphics driver: PS5_Mesa, Meson and the packages in `docs/dependencies.md`, then `recompstudio-ps5-runtime/graphics/build-on-mac.sh`. The README there names the folders.
+1. The graphics driver: PS5_Mesa, Meson and the packages in `docs/dependencies.md`, then `xrecomp360-ps5-runtime/graphics/build-on-mac.sh`. The README there names the folders.
 2. The package tools in `ThirdParty/pkg-tools`, next to `ps5-check`: `ultrapack/PS5 UltraPack.app` and `packwright/Packwright.app`.
 
 The page lists each part as present or missing.

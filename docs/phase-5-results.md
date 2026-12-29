@@ -10,7 +10,7 @@ On this Mac everything is present except the Vulkan driver. The page was drawn o
 
 ## 5.2 Console test program: passed
 
-Source, instructions and expected result: `../recompstudio-ps5-runtime/README.md`. What was checked without a console:
+Source, instructions and expected result: `../xrecomp360-ps5-runtime/README.md`. What was checked without a console:
 
 - it compiles and links with the PS5 toolkit, and all its imported names exist in the toolkit's stubs;
 - it is a FreeBSD x86-64 program that asks for console libraries;
@@ -65,7 +65,7 @@ With type 0 and protection 0x33, 512 MB of guest memory were written at 11.0 GB/
 
 `RecompForgeReX` (build `1afd4e4e`) is ReXGlue 0.15.0 with the PS5 changes, linked with the made-up test program of `tools/static-prototype` into one 10 MB file. It has a null graphics driver and console stand-ins for screen, sound and controller, so it shows no picture.
 
-- The changes are in `recompstudio-ps5-runtime/rexglue`: a patch for 16 files of ReXGlue, and new files for memory, faults, fibers, files and Japanese text.
+- The changes are in `xrecomp360-ps5-runtime/rexglue`: a patch for 16 files of ReXGlue, and new files for memory, faults, fibers, files and Japanese text.
 - It compiles without errors, and all 260 names it imports exist in the toolkit's stubs, except one optional name (`__cxa_thread_atexit_impl`).
 - **On x86-64 Linux the same program passes 18 of 18 checks** with the PS5 files for memory, fibers, files and text and 16 KB pages. The PS5 code for faults, threads and the clock can only run on the console. This run says nothing about the PS5.
 - Not written or limited: disc images over 256 MB cannot be opened, thread priorities are stored and not applied, a restart of the program is refused, and SDL and the Vulkan driver are left out.
@@ -97,7 +97,7 @@ Build `f0caba77` passes 20 of 20 checks on Linux, which cannot show either fault
 
 ## The graphics driver
 
-Built on 24 December 2026. It is RADV, the open AMD Vulkan driver, from [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) `25771336`, compiled with our own toolkit. Code and build steps are in `recompstudio-ps5-runtime/graphics`.
+Built on 24 December 2026. It is RADV, the open AMD Vulkan driver, from [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) `25771336`, compiled with our own toolkit. Code and build steps are in `xrecomp360-ps5-runtime/graphics`.
 
 - PS5_Mesa expects its author's toolkit. Three small headers and two functions of our own replace it. Their values come from PS5_Vulkan, PS5_Mesa and our console test.
 - The author's notes name systems 12.02 and 13.40. **13.60 is an open question.**
@@ -202,7 +202,7 @@ What the first run showed, and what build `47890869` changes:
 
 ### First packages, 24 December 2026. **The test package installed and ran on the console the same day: 33 passed, 0 failed. The N3 package was installed and played there too.**
 
-`recompstudio-ps5-runtime/make-pkg.sh <app folder> <output folder>` packs an app folder with PS5 UltraPack 3.0.0 and then checks the result: UltraPack's own checks, every block's checksum, Packwright 1.5.3 as a second program, and a comparison of the unpacked files with the app folder. Both programs are in `ThirdParty/pkg-tools`, checksums as published.
+`xrecomp360-ps5-runtime/make-pkg.sh <app folder> <output folder>` packs an app folder with PS5 UltraPack 3.0.0 and then checks the result: UltraPack's own checks, every block's checksum, Packwright 1.5.3 as a second program, and a comparison of the unpacked files with the app folder. Both programs are in `ThirdParty/pkg-tools`, checksums as published.
 
 | Package | Result on the Mac |
 |---|---|

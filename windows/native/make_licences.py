@@ -44,7 +44,7 @@ save("LLVM.txt", (mingw / "LICENSE.TXT").read_text("utf-8"))  # clang, lld, libc
 runtime = mingw / "x86_64-w64-mingw32/share/mingw32"
 save("mingw-w64.txt", together([runtime / ("COPYING." + name + ".txt") for name in ("MinGW-w64", "MinGW-w64-runtime", "winpthreads")]))
 
-# MoltenVK is only in the Mac app. The changes are in SDKData/sdk-patches and recompstudio-ps5-runtime.
+# MoltenVK is only in the Mac app. The changes are in SDKData/sdk-patches and xrecomp360-ps5-runtime.
 for file in sorted((rexglue / "licenses").rglob("*")):
     name = file.relative_to(rexglue / "licenses")
     if file.is_file() and name.parts[0] not in ("MoltenVK", "changes.patch", "changes.txt"):

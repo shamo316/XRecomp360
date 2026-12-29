@@ -180,7 +180,7 @@ The app only reads the original game files. It refuses to put project data or ou
 | `tools/make_mac_sdk.sh` | Builds the Mac package of ReXGlue that the app carries |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
 | `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
-| `recompstudio-ps5-runtime` | Separate folder for PS5 code. Holds two console test programs |
+| `xrecomp360-ps5-runtime` | Separate folder for PS5 code. Holds two console test programs |
 | `docs` | [Building the app](docs/building.md), [design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |
 
@@ -215,7 +215,7 @@ The licence texts of the first five (Xenia's is in the one of ReXGlue) are in [`
 
 On Windows, the first three and LLVM are already in the installer.
 
-- [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom and contributors builds PS5 programs. GPL-3.0-or-later. One changed file of it is in `recompstudio-ps5-runtime`.
+- [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom and contributors builds PS5 programs. GPL-3.0-or-later. One changed file of it is in `xrecomp360-ps5-runtime`.
 - [PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa) by Mihawk-99, based on [Mesa](https://mesa3d.org), is the graphics driver. Mostly MIT.
 - [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by Mihawk-99 turns a program into the form that the PS5 starts. GPL-3.0-or-later.
 - [PS5 UltraPack](https://github.com/knutwurst/ps5-ultrapack) by knutwurst makes the `.pkg`. GPL-3.0-or-later.

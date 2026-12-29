@@ -13,7 +13,7 @@ printf '%s' "$VERSION" > "$A/app/VERSION"
 mkdir "$A/app/data"; for name in profiles known-problems.json ps5-setup sdk-patches xexinfo licences; do cp -R "$REPO/RecompStudio/SDKData/$name" "$A/app/data/"; done
 rm -f "$A/app/data/ps5-setup/machine.yaml" "$A/app/data/ps5-setup/start.sh" "$A/app/data/ps5-setup/vm.sh"
 # Only files that git knows, so that nothing that a build left there gets in.
-mkdir "$A/app/runtime"; (cd "$REPO" && git ls-files -z recompstudio-ps5-runtime/graphics recompstudio-ps5-runtime/rexglue recompstudio-ps5-runtime/selftest recompstudio-ps5-runtime/LICENSE | xargs -0 tar cf - ) | tar xf - -C "$A/app/runtime" --strip-components 1
+mkdir "$A/app/runtime"; (cd "$REPO" && git ls-files -z xrecomp360-ps5-runtime/graphics xrecomp360-ps5-runtime/rexglue xrecomp360-ps5-runtime/selftest xrecomp360-ps5-runtime/LICENSE | xargs -0 tar cf - ) | tar xf - -C "$A/app/runtime" --strip-components 1
 find "$A" \( -name .DS_Store -o -name __pycache__ -o -name '._*' \) -prune -exec rm -rf {} +
 find "$A" -type f -exec touch -t 202601010000 {} +
 CHECK=$(git rev-parse --git-common-dir)/privacy/check.py; 

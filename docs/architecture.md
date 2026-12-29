@@ -451,7 +451,7 @@ ReXGlue 0.15.0 already has driver interfaces for the main platform differences. 
 
 Every area, with the change it needs, is in `ps5-interfaces.md`.
 
-The backend lives in its own GPL-3.0 repository, `recompstudio-ps5-runtime`, created in Phase 4 or later. The PS5 page reads `ps5-status.json` from the folder of that repository, which the user chooses. While there is no such file, every area is missing. The areas come from `SDKData/ps5/0.15.0.json`.
+The backend lives in its own GPL-3.0 repository, `xrecomp360-ps5-runtime`, created in Phase 4 or later. The PS5 page reads `ps5-status.json` from the folder of that repository, which the user chooses. While there is no such file, every area is missing. The areas come from `SDKData/ps5/0.15.0.json`.
 
 ```json
 {"format": 1, "sdk_version": "0.15.0", "areas": {"sound": {"status": "tested on hardware", "note": "", "tests": [

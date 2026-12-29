@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds a game's recompiled project into an app folder for the PS5, on Windows or any other system with Clang 20 and Python 3.
-It does the work of recompstudio-ps5-runtime/rexglue/build.sh and graphics/pack-app.sh with the finished parts of make_parts.sh.
+It does the work of xrecomp360-ps5-runtime/rexglue/build.sh and graphics/pack-app.sh with the finished parts of make_parts.sh.
 The output holds code made from the game: it is for the owner of that copy only.
 usage: build_ps5.py <parts> <folder of clang, ld.lld and llvm-*> <converter> <project> <game name> <app id> <title> <work folder> <output folder>
 APP_VERSION is shown in game.log, JOBS is the number of files compiled at once."""

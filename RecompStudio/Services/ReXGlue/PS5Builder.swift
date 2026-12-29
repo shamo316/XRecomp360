@@ -189,7 +189,7 @@ public struct PS5Kit: Sendable {
         var folder = start.standardizedFileURL
         while folder.path != "/" {
             folder.deleteLastPathComponent()
-            let kit = PS5Kit(backend: folder.appending(path: "recompstudio-ps5-runtime", directoryHint: .isDirectory), toolchain: folder.appending(path: "ThirdParty/ps5-check", directoryHint: .isDirectory))
+            let kit = PS5Kit(backend: folder.appending(path: "xrecomp360-ps5-runtime", directoryHint: .isDirectory), toolchain: folder.appending(path: "ThirdParty/ps5-check", directoryHint: .isDirectory))
             if kit.isComplete { return kit }
         }
         return nil

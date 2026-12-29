@@ -4,7 +4,7 @@ Milestone 4.3. Date: 24 December 2026. For ReXGlue 0.15.0, `0a5135fa`. **No PS5 
 
 ## 1. The shape
 
-The backend is one library in its own GPL-3.0 repository, `recompstudio-ps5-runtime`. A game build links it with the ReXGlue libraries and the recompiled game into one program. It has two kinds of parts:
+The backend is one library in its own GPL-3.0 repository, `xrecomp360-ps5-runtime`. A game build links it with the ReXGlue libraries and the recompiled game into one program. It has two kinds of parts:
 
 1. **Drivers** for screen, sound and controller. They implement ReXGlue's own interfaces and need no change in ReXGlue. The Linux prototype has working examples in `tools/static-prototype/src/stub_drivers.cpp`.
 2. **Platform files** for memory, threads, clock and similar. ReXGlue already keeps these apart: each has a shared header and one file per system, such as `fiber_posix.cpp` and `fiber_win32.cpp`. The backend adds a `_ps5.cpp` file behind the same header.

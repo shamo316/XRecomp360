@@ -148,7 +148,7 @@ import Testing
         try sandbox.folder("tools/shared")
         func build(_ program: String) async throws -> ProcessResult {
             let environment = ToolFinder().environment.merging(["PS5_CHECK": sandbox.url("tools").path, "PROGRAM": program]) { $1 }
-            return try await ProcessRunner.capture(ToolCommand(LiveSDK.repository.appending(path: "recompstudio-ps5-runtime/rexglue/build-game.sh"), [project.path, "game", "PPSA90001", "A title"], folder: sandbox.root, environment: environment)).result
+            return try await ProcessRunner.capture(ToolCommand(LiveSDK.repository.appending(path: "xrecomp360-ps5-runtime/rexglue/build-game.sh"), [project.path, "game", "PPSA90001", "A title"], folder: sandbox.root, environment: environment)).result
         }
         func files() throws -> [String] { try FileManager.default.subpathsOfDirectory(atPath: app.path).sorted() }
         #expect(try await !build("").succeeded)

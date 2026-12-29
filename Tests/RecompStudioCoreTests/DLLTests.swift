@@ -73,7 +73,7 @@ import Testing
 
     private func game() async throws -> [String: Data] {
         let folder = way.sandbox.url("made")
-        let script = LiveSDK.repository.appending(path: "recompstudio-ps5-runtime/rexglue/tools/make_dll_test.py")
+        let script = LiveSDK.repository.appending(path: "xrecomp360-ps5-runtime/rexglue/tools/make_dll_test.py")
         #expect(try await ProcessRunner.run(ToolCommand(URL(filePath: "/usr/bin/python3"), ["-I", script.path, folder.path], folder: way.sandbox.root, environment: ToolFinder().environment)) { _ in }.succeeded)
         return try Dictionary(uniqueKeysWithValues: ["default.xex", "adder.dll", "first.dll", "second.dll", "one/plug.dll", "two/plug.dll"].map { ($0, try Data(contentsOf: folder.appending(path: $0))) })
     }

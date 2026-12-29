@@ -11,7 +11,7 @@ import Testing
         logger = AppLogger(folder: sandbox.url("logs"))
     }
 
-    private var repositoryRuntime: URL { LiveSDK.repository.appending(path: "recompstudio-ps5-runtime", directoryHint: .isDirectory) }
+    private var repositoryRuntime: URL { LiveSDK.repository.appending(path: "xrecomp360-ps5-runtime", directoryHint: .isDirectory) }
 
     @Test func usesOnlyTheExpectedDownload() async throws {
         let source = try sandbox.file("web/tool.zip", "the right file"), folder = try sandbox.folder("downloads")

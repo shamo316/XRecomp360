@@ -3,7 +3,7 @@
 # Collects what is the same for every game from a finished build in Linux, so that build_ps5.py needs neither Linux nor these sources:
 # the toolkit's headers and libraries, ReXGlue, the graphics driver, and the files that end up in each app.
 # Runs in the Linux machine after build-game.sh made any game. It holds nothing of that game.
-# usage: make_parts.sh <output folder>, with the folders of ../../recompstudio-ps5-runtime/rexglue/build-game.sh
+# usage: make_parts.sh <output folder>, with the folders of ../../xrecomp360-ps5-runtime/rexglue/build-game.sh
 set -e
 OUT=$1; SDK=${PS5_PAYLOAD_SDK:-/root/ps5sdk}; WORK=${WORK:-/root/ps5game}; DRIVER=${DRIVER:-/root/radv/work}; VULKAN=${VULKAN:-/root/radv/vulkan}; RUNTIME=${RUNTIME:-/root/ps5-game}
 [ -f "$WORK/build/whole.txt" ] && [ -f "$DRIVER/app/libc.prx" ] || { echo "Build a game first"; exit 1; }

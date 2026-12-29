@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# recompstudio-ps5-runtime/make-pkg.sh for Linux: packs an app folder into a fake-signed .pkg with PS5 UltraPack 3.0.0 and makes the same checks.
+# xrecomp360-ps5-runtime/make-pkg.sh for Linux: packs an app folder into a fake-signed .pkg with PS5 UltraPack 3.0.0 and makes the same checks.
 # Only a console that was opened for homebrew installs it. A package of a game holds that game's files: it is for the owner of that copy only.
 # usage: make-pkg.sh <app folder> <output folder>
 set -e

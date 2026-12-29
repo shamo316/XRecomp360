@@ -36,14 +36,14 @@ The path is short and has no space because the socket of Lima allows 103 bytes.
 
 1. Folders chosen under Build Tools and PS5 Backend.
 2. The setup in `~/Library/XRecomp360`.
-3. `ThirdParty` and `recompstudio-ps5-runtime`, when the app is still in the repository.
+3. `ThirdParty` and `xrecomp360-ps5-runtime`, when the app is still in the repository.
 
 ## Test it as on a Mac without developer tools
 
 Both tests hide Xcode's tools and skip the folders of Homebrew. The first needs 15 GB, an internet connection and about 25 minutes on an Apple silicon Mac. Use a short path without spaces.
 
 ```bash
-PS5_SETUP_ROOT=/short/folder PS5_BACKEND=$PWD/recompstudio-ps5-runtime swift test --filter realSetup
+PS5_SETUP_ROOT=/short/folder PS5_BACKEND=$PWD/xrecomp360-ps5-runtime swift test --filter realSetup
 ```
 
 ```bash

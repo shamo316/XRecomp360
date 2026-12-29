@@ -457,6 +457,6 @@ Two other games with the repair, one run each of about two minutes, compared in 
 
 The pictures of both games look the same with both settings. Splinter Cell: Blacklist was only looked at in its menus with `auto`, where it copied 88 MB in 5 seconds at 30 pictures a second.
 
-The test program of `recompstudio-ps5-runtime/rexglue` checks reading back as well, on Linux with the PS5 files for memory. **It was not run on a console yet.**
+The test program of `xrecomp360-ps5-runtime/rexglue` checks reading back as well, on Linux with the PS5 files for memory. **It was not run on a console yet.**
 
 For light, shadows and speed only N3 and Batman were tried. The hint from `game.log` was tested with made-up lines that follow these numbers, and gives no alarm for the real log of Batman.

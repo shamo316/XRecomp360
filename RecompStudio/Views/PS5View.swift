@@ -148,7 +148,7 @@ struct PS5View: View {
     private var backend: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("PS5 Backend").font(.headline)
-            Text(model.ps5.backend?.path ?? "None. Choose the folder recompstudio-ps5-runtime. The steps above run its scripts, and this page reads the status of each area from the file \(PS5Overview.fileName) in it.")
+            Text(model.ps5.backend?.path ?? "None. Choose the folder xrecomp360-ps5-runtime. The steps above run its scripts, and this page reads the status of each area from the file \(PS5Overview.fileName) in it.")
                 .foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Choose Folder…") { model.ps5.chooseBackend() }.accessibilityIdentifier("ps5.choose")
