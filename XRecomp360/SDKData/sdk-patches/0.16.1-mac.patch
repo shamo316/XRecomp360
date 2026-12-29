@@ -612,7 +612,7 @@
    accumulator += '\n';
 +  // The version stays the same when only this package changes the translation. A higher number
 +  // makes every title's code again.
-+  accumulator += "translation=4\n";
++  accumulator += "translation=5\n";
  
    for (const auto& flag : flag_values) {
      accumulator += "flag=";
@@ -1879,4 +1879,166 @@
 +  const std::string tree = GenerateFunctions({Conditional(kBdz, 0, 3), kLiR3 | 1, kBlr, kBlr},
 +                                             {{Address(0), 3}, {Address(3), 1}});
 +  CHECK(Has(Body(tree, "xstart"), std::format("sub_{:08X}(ctx, base);", Address(3))));
++}
+--- a/src/codegen/builder/vector.cpp
++++ b/src/codegen/builder/vector.cpp
+@@ -42,6 +42,33 @@ void EmitSaturation(BuilderContext& ctx, std::string_view function) {
+       function, ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
+ }
+ 
++/**
++ * Builds a dot product with host arithmetic. The guest gives a NaN where the host overflows to
++ * infinity, and titles compare against it. A result that is not finite is computed again exactly.
++ *
++ * @param mask The elements to use and to write, as simde_mm_dp_ps takes them.
++ * @param terms The number of elements, 3 or 4.
++ */
++void EmitFastDotProduct(BuilderContext& ctx, u32 mask, u32 terms) {
++  const auto a = ctx.V(ctx.insn.operands[1]);
++  const auto b = ctx.V(ctx.insn.operands[2]);
++  ctx.Println("\t{{");
++  ctx.Println(
++      "\t\tsimde__m128 dot = simde_mm_dp_ps(simde_mm_load_ps({}.f32), simde_mm_load_ps({}.f32), "
++      "0x{:X});",
++      a, b, mask);
++  ctx.Println(
++      "\t\tif ((simde_mm_cvtsi128_si32(simde_mm_castps_si128(dot)) & 0x7F800000) == 0x7F800000) "
++      "[[unlikely]] {{");
++  ctx.Println(
++      "\t\t\tdot = rex::ppc::simd::DotProduct{}(simde_mm_load_ps({}.f32), "
++      "simde_mm_load_ps({}.f32), ctx.vscr.nj);",
++      terms, a, b);
++  ctx.Println("\t\t}}");
++  ctx.Println("\t\tsimde_mm_store_ps({}.f32, dot);", ctx.V(ctx.insn.operands[0]));
++  ctx.Println("\t}}");
++}
++
+ }  // namespace
+ 
+ template <>
+@@ -151,7 +178,11 @@ bool Build<PPC_INST_VEXPTEFP>(BuilderContext& ctx) {
+   ctx.EmitSetFlushMode(true);
+   if (ctx.GetConfig().vector_math.vexptefp == VectorMath::kFast) {
+     ctx.Println("\t{{");
+-    ctx.Println("\t\tsimde__m128 x = simde_mm_load_ps({}.f32);", ctx.V(ctx.insn.operands[1]));
++    // The exponent has 8 bits. Beyond these bounds the guest gives zero or infinity. A NaN stays.
++    ctx.Println(
++        "\t\tsimde__m128 x = simde_mm_min_ps(simde_mm_set1_ps(128.0f), "
++        "simde_mm_max_ps(simde_mm_set1_ps(-127.0f), simde_mm_load_ps({}.f32)));",
++        ctx.V(ctx.insn.operands[1]));
+     ctx.Println(
+         "\t\tsimde__m128 n = simde_mm_round_ps(x, "
+         "SIMDE_MM_FROUND_TO_NEG_INF | SIMDE_MM_FROUND_NO_EXC);");
+@@ -186,10 +217,7 @@ template <>
+ bool Build<PPC_INST_VMSUM3FP128>(BuilderContext& ctx) {
+   ctx.EmitSetFlushMode(true);
+   if (ctx.GetConfig().vector_math.vmsum3fp128 == VectorMath::kFast) {
+-    ctx.Println(
+-        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
+-        "simde_mm_load_ps({}.f32), 0xEF));",
+-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
++    EmitFastDotProduct(ctx, 0xEF, 3);
+     return true;
+   }
+   ctx.Println(
+@@ -204,10 +232,7 @@ template <>
+ bool Build<PPC_INST_VMSUM4FP128>(BuilderContext& ctx) {
+   ctx.EmitSetFlushMode(true);
+   if (ctx.GetConfig().vector_math.vmsum4fp128 == VectorMath::kFast) {
+-    ctx.Println(
+-        "\tsimde_mm_store_ps({}.f32, simde_mm_dp_ps(simde_mm_load_ps({}.f32), "
+-        "simde_mm_load_ps({}.f32), 0xFF));",
+-        ctx.V(ctx.insn.operands[0]), ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
++    EmitFastDotProduct(ctx, 0xFF, 4);
+     return true;
+   }
+   ctx.Println(
+--- /dev/null
++++ b/tests/unit/codegen/vector_range_test.cpp
+@@ -0,0 +1,86 @@
++/**
++ * @file        tests/unit/codegen/vector_range_test.cpp
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "rex_test.h"
++#include "temp_folder.h"
++#include "ppc_words.h"
++
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "codegen/codegen_context.h"
++#include "codegen/codegen_writer.h"
++#include "codegen/module_stub.h"
++
++namespace fs = std::filesystem;
++using namespace rex::codegen;
++
++namespace {
++
++using rex::test::Encode;
++
++constexpr u32 kBase = 0x82000000;
++constexpr u32 kBlr = 0x4E800020;
++
++std::string EmitFunction(std::string_view name, u32 instruction) {
++  const rex::test::TempFolder folder(std::string("rexglue_vector_") + std::string(name) + "_");
++  const fs::path& root = folder.path;
++  const std::vector<u8> data = Encode({instruction, kBlr});
++  StubModule module;
++  module.Load(kBase, data.data(), data.size());
++
++  RecompilerConfig config;
++  config.project_name = "testproj";
++  config.out_directory_path = "generated";
++  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
++  ctx.SetConfigDir(root);
++  ctx.GetAnalysisState().format = "xex";
++  ctx.GetAnalysisState().load_address = kBase;
++  ctx.GetAnalysisState().entry_point = kBase;
++  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
++  auto* node = ctx.graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
++  REQUIRE(node != nullptr);
++  node->Discover({{kBase, 8}}, {}, {});
++  node->Seal();
++
++  CodegenWriter writer(ctx);
++  REQUIRE(writer.Write(false));
++  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
++  std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++  rex::test::RemoveTree(root);
++  return code;
++}
++
++bool Contains(const std::string& text, std::string_view needle) {
++  return text.find(needle) != std::string::npos;
++}
++
++}  // namespace
++
++REX_TEST_CASE("the fast dot products compute a result that is not finite again", "[codegen][vector]") {
++  // vmsum3fp128 v1,v2,v3 and vmsum4fp128 v1,v2,v3
++  const std::string three = EmitFunction("three", 0x14221990);
++  CHECK(Contains(three, "0xEF);"));
++  CHECK(Contains(three, "& 0x7F800000) == 0x7F800000"));
++  CHECK(Contains(three, "dot = rex::ppc::simd::DotProduct3("));
++  const std::string four = EmitFunction("four", 0x142219D0);
++  CHECK(Contains(four, "0xFF);"));
++  CHECK(Contains(four, "dot = rex::ppc::simd::DotProduct4("));
++}
++
++REX_TEST_CASE("the fast vexptefp keeps its exponent in range", "[codegen][vector]") {
++  // vexptefp v1,v2
++  const std::string code = EmitFunction("power", 0x1020118A);
++  CHECK(Contains(code, "simde_mm_min_ps(simde_mm_set1_ps(128.0f), simde_mm_max_ps(simde_mm_set1_ps(-127.0f)"));
 +}
