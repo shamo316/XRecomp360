@@ -190,6 +190,12 @@ Copyright (C) 2026 XRecomp360 contributors
 
 XRecomp360 is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE), version 3 or, at your option, any later version. It comes without any warranty. The parts from others keep their own licences, see [Credits](#credits).
 
+## Disclaimer
+
+XRecomp360 is not affiliated with nor endorsed by Microsoft or Xbox. It is an independent project created for educational and development purposes. All trademarks and copyrights belong to their respective owners.
+
+This project is not intended to promote piracy nor unauthorized use of copyrighted material. Any misuse of this software to endorse or enable this type of activity is strictly prohibited.
+
 ## Credits
 
 XRecomp360 stands on the work of many others. Thank you.
