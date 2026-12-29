@@ -40,7 +40,7 @@ All test projects of N3 were in temporary folders and are not in the app's proje
 
 ## Found and fixed while testing
 
-- After code was written despite errors, ReXGlue calls the project up to date and no longer reports the errors. RecompStudio remembers such a run, marks the builds made from it, and makes the next normal run check everything again.
+- After code was written despite errors, ReXGlue calls the project up to date and no longer reports the errors. XRecomp360 remembers such a run, marks the builds made from it, and makes the next normal run check everything again.
 - That mark was not saved at first. A test found it.
 - CMake prints on two streams that can mix, which gave an empty warning.
 - The first Generate button opened a menu instead of starting. It is now a plain button with a separate menu.
@@ -49,7 +49,7 @@ All test projects of N3 were in temporary folders and are not in the app's proje
 
 - A build is stored as a `run` with a configuration. There is no separate `build` table.
 - No TOML library was added. The app only changes two lines, and refuses a manifest in another form.
-- An imported project stays read only until you allow ReXGlue to write into it. RecompStudio never edits its manifest.
+- An imported project stays read only until you allow ReXGlue to write into it. XRecomp360 never edits its manifest.
 - The log of every run is in the project folder, in `logs`.
 
 ## Limits

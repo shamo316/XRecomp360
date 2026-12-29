@@ -1,5 +1,5 @@
 // Makes the smaller sizes of the app icon from its largest picture, icon_512@2x.png:
-// swift tools/make_icon.swift RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset
+// swift tools/make_icon.swift XRecomp360/Resources/Assets.xcassets/AppIcon.appiconset
 import AppKit
 
 let folder = URL(filePath: CommandLine.arguments[1])

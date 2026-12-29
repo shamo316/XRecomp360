@@ -328,13 +328,13 @@ SwiftUI views ── view models (@MainActor, @Observable)
 
 ### 6.3 Source layout
 
-The layout follows the brief. `Models` and `Services` compile as a local Swift package, `RecompStudioCore`, so they can be tested without starting the app.
+The layout follows the brief. `Models` and `Services` compile as a local Swift package, `XRecomp360Core`, so they can be tested without starting the app.
 
 ```
-RecompStudio/                      (repository root)
-  Package.swift                    RecompStudioCore: Models + Services
-  RecompStudio.xcodeproj           app target, uses the package
-  RecompStudio/
+XRecomp360/                        (repository root)
+  Package.swift                    XRecomp360Core: Models + Services
+  XRecomp360.xcodeproj             app target, uses the package
+  XRecomp360/
     App/  Views/  ViewModels/  Models/
     Services/ ProjectManager/ ReXGlue/ GameAnalyzer/ BuildSystem/
               Compatibility/ Runtime/ PS5Builder/ Logging/
@@ -502,7 +502,7 @@ Every error shown to the user has four parts: what failed, the exact command or 
 | Assumptions that only fit the first game | Test a second, unrelated game. Keep game names and addresses out of app code |
 | PS5 needs a static program and 0.15.0 loads modules | Settled on Linux by the prototype in `tools/static-prototype` |
 | The general renderer may be too slow on a PS5 | Unknown until hardware. One game needed much speed work in the reference |
-| The PS5 toolkit builds a C++ library too old for 0.15.0 | Settled: LLVM 20.1.8 builds with one changed line (`RecompStudio/SDKData/ps5-setup/linux.sh`) |
+| The PS5 toolkit builds a C++ library too old for 0.15.0 | Settled: LLVM 20.1.8 builds with one changed line (`XRecomp360/SDKData/ps5-setup/linux.sh`) |
 | Licence mixing | Separate GPL repository, no Crackdown patches |
 | 16 GB RAM with large generated files | Let the user limit build jobs, and measure real use |
 | Clean compile mistaken for working code | Status rules in 6.8 |

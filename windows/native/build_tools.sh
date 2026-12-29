@@ -5,7 +5,7 @@
 # usage: build_tools.sh <folder of llvm-mingw> <source of ReXGlue> <tooling/native of PS5_Vulkan> <work folder> <output folder>
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); MINGW=$(cd "$1" && pwd); SOURCE=$(cd "$2" && pwd); NATIVE=$(cd "$3" && pwd); mkdir -p "$4" "$5"; WORK=$(cd "$4" && pwd); OUT=$(cd "$5" && pwd)
-PATH=$MINGW/bin:$PATH; DATA=$REPO/RecompStudio/SDKData; VERSION=0.16.1; NAME=x86_64-w64-mingw32
+PATH=$MINGW/bin:$PATH; DATA=$REPO/XRecomp360/SDKData; VERSION=0.16.1; NAME=x86_64-w64-mingw32
 rm -rf "$WORK/new"; cp -R "$SOURCE" "$WORK/new"; rm -rf "$WORK/new/out"
 patch -s -p1 -d "$WORK/new" < "$DATA/sdk-patches/$VERSION-mac.patch"
 sed -i.old 's/set(REXGLUE_GPU_D3D12 ON)/set(REXGLUE_GPU_D3D12 OFF)/' "$WORK/new/CMakeLists.txt"; rm "$WORK/new/CMakeLists.txt.old"  # its shaders need Microsoft's compiler, and the tool draws nothing

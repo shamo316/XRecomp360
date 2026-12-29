@@ -34,7 +34,7 @@ ReXGlue publishes a Mac package for 0.16.1, but without this project's repairs f
 - ReXGlue brings its own libraries as Git submodules. They are listed in its `.gitmodules`, each with its own licence.
 - Building ReXGlue also created an entry in `~/.cmake/packages/rexglue`, so that CMake finds it.
 - ReXGlue's maintainers do not accept code, issues or pull requests written by AI. Keep changes to it out of this project.
-- The app pins one ReXGlue release in `RecompStudio/Services/ReXGlue/SDKCatalog.swift`. Each project records the version and commit it uses.
+- The app pins one ReXGlue release in `XRecomp360/Services/ReXGlue/SDKCatalog.swift`. Each project records the version and commit it uses.
 - Read ReXGlue's `LICENSE` before sharing anything built with it.
 
 ## Tools for the PS5 build

@@ -22,7 +22,7 @@ for only in --skip --filter; do
   swift test $only isFastForLargeLists > "$WORK/test.log" 2>&1 || { grep -E "✘|error:" "$WORK/test.log"; exit 1; }
   grep "Test run with" "$WORK/test.log"
 done
-echo "Building"; xcodebuild -project RecompStudio.xcodeproj -scheme RecompStudio -configuration Release -derivedDataPath "$WORK/data" build > "$WORK/build.log" 2>&1 || { grep -E "error:" "$WORK/build.log"; exit 1; }
+echo "Building"; xcodebuild -project XRecomp360.xcodeproj -scheme XRecomp360 -configuration Release -derivedDataPath "$WORK/data" build > "$WORK/build.log" 2>&1 || { grep -E "error:" "$WORK/build.log"; exit 1; }
 APP=$WORK/data/Build/Products/Release/XRecomp360.app
 [ -x "$APP/Contents/Helpers/xexinfo-0.16.1" ] || { echo "The helper xexinfo is not in the app"; exit 1; }
 [ -f "$APP/Contents/Resources/rexglue-sdk-0.16.1-mac-arm64.zip" ] || { echo "ReXGlue is not in the app"; exit 1; }

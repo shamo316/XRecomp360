@@ -3,7 +3,7 @@ Their licence texts are in app\data\licences, those of Python and Pillow in app\
 
 XRecomp360, and all changes to the programs below (GPL-3.0-or-later)
   Its source code is on the page of XRecomp360 on GitHub, where its releases are.
-  RecompStudio/SDKData has the changes to ReXGlue and the scripts of the toolkit, xrecomp360-ps5-runtime what runs on the PS5,
+  XRecomp360/SDKData has the changes to ReXGlue and the scripts of the toolkit, xrecomp360-ps5-runtime what runs on the PS5,
   and windows/native how these files were made.
 ps5-payload-sdk (GPL-3.0-or-later): headers and libraries in parts/toolkit
   https://github.com/ps5-payload-dev/sdk, commit dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0

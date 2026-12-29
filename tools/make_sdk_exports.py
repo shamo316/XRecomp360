@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Lists the console functions that one ReXGlue release exports, with what its source says about each.
 
-Usage: python3 -I tools/make_sdk_exports.py ThirdParty/rexglue-sdk RecompStudio/SDKData/exports/0.15.0.json
+Usage: python3 -I tools/make_sdk_exports.py ThirdParty/rexglue-sdk XRecomp360/SDKData/exports/0.15.0.json
 
 State of an export:
   code      its definition calls a host function. That does not prove that the function is complete or correct.
   stub      it only logs that it was called.
   variable  a data export. The table says nothing about its value.
-The category is RecompStudio's own grouping, made from the source file and the name.
+The category is XRecomp360's own grouping, made from the source file and the name.
 """
 import json, re, subprocess, sys
 from pathlib import Path

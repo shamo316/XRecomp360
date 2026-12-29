@@ -1,4 +1,4 @@
-# Static program prototype for ReXGlue 0.15.0 (RecompStudio roadmap 4.2).
+# Static program prototype for ReXGlue 0.15.0 (XRecomp360 roadmap 4.2).
 #
 # Links the SDK, every module it normally loads with dlopen, and one recompiled executable into one
 # program. The SDK source is used as it is: this file changes how it is built, not what it says.

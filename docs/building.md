@@ -1,6 +1,6 @@
 # Build the app from source
 
-You need Xcode with Swift 6. It was built only with Xcode 27.3. Open `RecompStudio.xcodeproj` in Xcode and press Run, or build it in Terminal:
+You need Xcode with Swift 6. It was built only with Xcode 27.3. Open `XRecomp360.xcodeproj` in Xcode and press Run, or build it in Terminal:
 
 ```bash
 tools/build.sh Release

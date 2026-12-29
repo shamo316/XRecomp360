@@ -8,12 +8,12 @@
 # For tests: TEST_KEY=<private key as .pem> signs with openssl, and VERSION and BUILD are those of the installer.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); EXE=$1; NOTES=$2; mkdir -p "$3"; OUT=$(cd "$3" && pwd)
-setting() { grep -o "$1 = [^;]*" "$REPO/RecompStudio.xcodeproj/project.pbxproj" | sort -u | sed 's/.* = //' | tail -1; }
+setting() { grep -o "$1 = [^;]*" "$REPO/XRecomp360.xcodeproj/project.pbxproj" | sort -u | sed 's/.* = //' | tail -1; }
 VERSION=${VERSION:-$(setting MARKETING_VERSION)}; BUILD=${BUILD:-$(setting CURRENT_PROJECT_VERSION)}
 [ "$(basename "$EXE")" = "XRecomp360-v$VERSION-Win.exe" ] || { echo "The installer is not of version $VERSION"; exit 1; }
 [ -s "$NOTES" ] || { echo "$NOTES is missing. The app shows it as What's New."; exit 1; }
 if [ -z "$TEST_KEY" ]; then
-  PUBLIC=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["SUPublicEDKey"])' "$REPO/RecompStudio/Info.plist")
+  PUBLIC=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["SUPublicEDKey"])' "$REPO/XRecomp360/Info.plist")
   [ "$("$SPARKLE/generate_keys" --account XRecomp360 -p)" = "$PUBLIC" ] || { echo "The signing key for updates is not in this Keychain, or it is not the one that the app knows"; exit 1; }
   # package.sh wrote this next to the installer: what the app inside knows.
   python3 -I -c 'import json, sys; known = json.load(open(sys.argv[1])); sys.exit(not (known["key"] == sys.argv[2] and known["feed"].startswith("https://github.com/") and known["build"] == int(sys.argv[3])))' "${EXE%.exe}.update.json" "$PUBLIC" "$BUILD" ||

@@ -13,8 +13,8 @@
 #   dl         python.zip (python-3.13.11-embed-amd64.zip) and pillow.whl (pillow-13.0.0-cp313-cp313-win_amd64.whl)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; OUT=$(cd "$1" && pwd); FROM=$(cd "$2" && pwd); REPO=$(cd "$HERE/../.." && pwd)
-setting() { grep -o "$1 = [^;]*" "$REPO/RecompStudio.xcodeproj/project.pbxproj" | sort -u | sed 's/.* = //' | tail -1; }
-info() { python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))[sys.argv[2]])' "$REPO/RecompStudio/Info.plist" "$1"; }
+setting() { grep -o "$1 = [^;]*" "$REPO/XRecomp360.xcodeproj/project.pbxproj" | sort -u | sed 's/.* = //' | tail -1; }
+info() { python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))[sys.argv[2]])' "$REPO/XRecomp360/Info.plist" "$1"; }
 VERSION=${VERSION:-$(setting MARKETING_VERSION)}; BUILD=${BUILD:-$(setting CURRENT_PROJECT_VERSION)}; [ -n "$VERSION" ] && [ -n "$BUILD" ]
 # The Windows list of updates lies next to the one of the Mac app and is signed with the same key.
 FEED=${FEED:-$(info SUFeedURL | sed 's|appcast.xml$|XRecomp360-Windows.json|')}; KEY=${KEY:-$(info SUPublicEDKey)}
@@ -35,7 +35,7 @@ names_nobody "$T"
 # Python, with Pillow and the app's own folder on its list. That list also keeps out other Pythons on the PC.
 (cd "$A/app/python" && unzip -q "$FROM/dl/python.zip" && unzip -q "$FROM/dl/pillow.whl" && printf 'python313.zip\r\n.\r\n..\\engine\r\n' > python313._pth)
 cp -R "$HERE/../app/engine" "$HERE/../app/web" "$A/app/"; cp "$HERE/build_ps5.py" "$A/app/native/"
-for name in profiles known-problems.json licences; do cp -R "$REPO/RecompStudio/SDKData/$name" "$A/app/data/"; done
+for name in profiles known-problems.json licences; do cp -R "$REPO/XRecomp360/SDKData/$name" "$A/app/data/"; done
 printf '%s' "$VERSION" > "$A/app/VERSION"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 FEED=$FEED KEY=$KEY BUILD=$BUILD python3 -I -c 'import json, os; print(json.dumps({"feed": os.environ["FEED"], "key": os.environ["KEY"], "build": int(os.environ["BUILD"])}, indent=1))' > "$A/app/data/update.json"
 sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$WORK/window"; cp "$WORK/window/XRecomp360.exe" "$WORK/window/WebView2Loader.dll" "$A/"; cp "$WORK/window/icon.png" "$A/app/web/"

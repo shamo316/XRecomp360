@@ -1,4 +1,4 @@
-<img src="RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset/icon_128@2x.png" width="128" alt="XRecomp360 icon">
+<img src="XRecomp360/Resources/Assets.xcassets/AppIcon.appiconset/icon_128@2x.png" width="128" alt="XRecomp360 icon">
 
 # XRecomp360
 
@@ -172,14 +172,14 @@ The app only reads the original game files. It refuses to put project data or ou
 
 | Folder | Contents |
 |---|---|
-| `RecompStudio/Models`, `Services` | The core, with no interface code. Built and tested as a Swift package |
-| `RecompStudio/App`, `ViewModels`, `Views` | The app |
-| `RecompStudio/SDKData` | Export lists of ReXGlue, its change for the Mac, the list of PS5 areas, game profiles, licences and the source of the helper |
+| `XRecomp360/Models`, `Services` | The core, with no interface code. Built and tested as a Swift package |
+| `XRecomp360/App`, `ViewModels`, `Views` | The app |
+| `XRecomp360/SDKData` | Export lists of ReXGlue, its change for the Mac, the list of PS5 areas, game profiles, licences and the source of the helper |
 | `windows` | The Windows app and its installer |
 | `Tests` | Core and interface tests |
 | `tools/make_mac_sdk.sh` | Builds the Mac package of ReXGlue that the app carries |
 | `tools/static-prototype` | Linux test that links ReXGlue into one program. Not for a console |
-| `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `RecompStudio/SDKData/ps5-setup` |
+| `tools/ps5-check` | Checks of the PS5 compiler and library with a prototype. The setup itself is in `XRecomp360/SDKData/ps5-setup` |
 | `xrecomp360-ps5-runtime` | Separate folder for PS5 code. Holds two console test programs |
 | `docs` | [Building the app](docs/building.md), [design](docs/architecture.md), [roadmap](docs/roadmap.md), [dependencies](docs/dependencies.md) and [ReXGlue on this Mac](docs/macos-toolchain-findings.md) |
 | `ThirdParty` | ReXGlue. Not part of this project's own code |
@@ -209,7 +209,7 @@ XRecomp360 stands on the work of many others. Thank you.
 - [N3 Recompiled](https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp) by Tzeentchnet is the source of known fixes for N3. BSD-3-Clause.
 - [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. Only facts were taken. BSD-3-Clause.
 
-The licence texts of the first five (Xenia's is in the one of ReXGlue) are in [`RecompStudio/SDKData/licences`](RecompStudio/SDKData/licences) and in the app.
+The licence texts of the first five (Xenia's is in the one of ReXGlue) are in [`XRecomp360/SDKData/licences`](XRecomp360/SDKData/licences) and in the app.
 
 **Downloaded by Set Up**
 

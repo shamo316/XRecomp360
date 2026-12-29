@@ -32,9 +32,9 @@ Rules for every phase:
 
 ### 2.2 Project setup
 
-- App target `RecompStudio`, bundle ID `com.recompstudio.app` (a placeholder, easy to change before release), macOS 14.0, arm64, Swift 6 language mode.
+- App target `XRecomp360`, bundle ID `com.recompstudio.app` (a placeholder, easy to change before release), macOS 14.0, arm64, Swift 6 language mode.
 - App Sandbox off. Hardened Runtime on. Signed to run locally.
-- `Package.swift` defines library `RecompStudioCore` with `path: "RecompStudio"` and `sources: ["Models", "Services"]`, plus a test target in `Tests/RecompStudioCoreTests`. It links the system SQLite library.
+- `Package.swift` defines library `XRecomp360Core` with `path: "XRecomp360"` and `sources: ["Models", "Services"]`, plus a test target in `Tests/XRecomp360CoreTests`. It links the system SQLite library.
 - The app target holds `App`, `Views`, `ViewModels` and `Resources`, and depends on the local package.
 - Create the project in a new folder. Add `ThirdParty/`, `.build/`, `DerivedData/` and `*.xcuserstate` to `.gitignore`. Leave the existing `ThirdParty/rexglue-sdk` alone.
 - No outside Swift packages in Phase 1.
@@ -42,28 +42,28 @@ Rules for every phase:
 ### 2.3 Files to write
 
 ```
-RecompStudio/App/
-  RecompStudioApp.swift        scene, menu commands, Settings scene
+XRecomp360/App/
+  XRecomp360App.swift          scene, menu commands, Settings scene
   AppEnvironment.swift         creates the services once and injects them
-RecompStudio/Models/
+XRecomp360/Models/
   Project.swift  ProjectDraft.swift  ProjectSummary.swift
   GameSource.swift  SourceFile.swift  LogEntry.swift  Availability.swift  AppError.swift
-RecompStudio/Services/ProjectManager/
+XRecomp360/Services/ProjectManager/
   ProjectStore.swift           actor: create, import, open, save, list, remove
   LibraryDatabase.swift  ProjectDatabase.swift
   SQLiteConnection.swift  Migrations.swift
   PathValidator.swift  GameSourceDetector.swift  FileFingerprinter.swift  RexManifestReader.swift
-RecompStudio/Services/Logging/
+XRecomp360/Services/Logging/
   AppLogger.swift  LogFileWriter.swift
-RecompStudio/ViewModels/
+XRecomp360/ViewModels/
   AppModel.swift  DashboardModel.swift  ProjectsModel.swift
   ProjectEditorModel.swift  LogsModel.swift  SettingsModel.swift
-RecompStudio/Views/
+XRecomp360/Views/
   RootView.swift  SidebarView.swift  DashboardView.swift
   ProjectsView.swift  ProjectEditorView.swift  ProjectDetailView.swift
   LogsView.swift  SettingsView.swift  NotBuiltYetView.swift
   Components/  WarningPanel.swift  StatTile.swift  PathField.swift  StatusBadge.swift
-Tests/RecompStudioCoreTests/
+Tests/XRecomp360CoreTests/
 ```
 
 Create folders for later services only when their phase starts. Empty classes would look like finished features.

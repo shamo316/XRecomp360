@@ -51,7 +51,7 @@ The projects were in temporary folders. Your own projects were not opened.
 
 - The size of a function comes from its generated body, not from the debug log.
 - Imports and compatibility have no tables of their own. They are worked out from the executable's record, notes and tests.
-- Hints go into `config` files in the project, which the manifest includes. RecompStudio still never edits an imported project's manifest.
+- Hints go into `config` files in the project, which the manifest includes. XRecomp360 still never edits an imported project's manifest.
 
 ## Limits
 

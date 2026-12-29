@@ -1,0 +1,128 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2730; TargetAttributes = { A00000000000000000000011 = { TestTargetID = A00000000000000000000010; }; }; };
+			buildConfigurationList = A00000000000000000000020;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A00000000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (A00000000000000000000030 /* XCLocalSwiftPackageReference "." */, A00000000000000000000033 /* XCRemoteSwiftPackageReference "Sparkle" */);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A00000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A00000000000000000000010 /* XRecomp360 */, A00000000000000000000011 /* XRecomp360UITests */);
+		};
+		A00000000000000000000002 = {isa = PBXGroup; children = (A00000000000000000000004 /* XRecomp360 */, A00000000000000000000009 /* XRecomp360UITests */, A00000000000000000000003 /* Products */); sourceTree = "<group>"; };
+		A00000000000000000000003 /* Products */ = {isa = PBXGroup; children = (A00000000000000000000012 /* XRecomp360.app */, A00000000000000000000013 /* XRecomp360UITests.xctest */); name = Products; sourceTree = "<group>"; };
+		A00000000000000000000004 /* XRecomp360 */ = {isa = PBXGroup; children = (A00000000000000000000005 /* App */, A00000000000000000000006 /* ViewModels */, A00000000000000000000007 /* Views */, A00000000000000000000008 /* Resources */); path = XRecomp360; sourceTree = "<group>"; };
+		A00000000000000000000005 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+		A00000000000000000000006 /* ViewModels */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ViewModels; sourceTree = "<group>"; };
+		A00000000000000000000007 /* Views */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Views; sourceTree = "<group>"; };
+		A00000000000000000000008 /* Resources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Resources; sourceTree = "<group>"; };
+		A00000000000000000000009 /* XRecomp360UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests/XRecomp360UITests; sourceTree = "<group>"; };
+		A00000000000000000000012 /* XRecomp360.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "XRecomp360.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000013 /* XRecomp360UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = XRecomp360UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000010 /* XRecomp360 */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000021;
+			buildPhases = (A00000000000000000000040, A00000000000000000000041, A00000000000000000000042, A00000000000000000000045);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A00000000000000000000005, A00000000000000000000006, A00000000000000000000007, A00000000000000000000008);
+			name = XRecomp360;
+			packageProductDependencies = (A00000000000000000000031 /* XRecomp360Core */, A00000000000000000000034 /* Sparkle */);
+			productName = XRecomp360;
+			productReference = A00000000000000000000012;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000011 /* XRecomp360UITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000022;
+			buildPhases = (A00000000000000000000043, A00000000000000000000044);
+			buildRules = ();
+			dependencies = (A00000000000000000000050);
+			fileSystemSynchronizedGroups = (A00000000000000000000009);
+			name = XRecomp360UITests;
+			productName = XRecomp360UITests;
+			productReference = A00000000000000000000013;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A00000000000000000000050 = {isa = PBXTargetDependency; target = A00000000000000000000010; targetProxy = A00000000000000000000051; };
+		A00000000000000000000051 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000010; remoteInfo = XRecomp360; };
+		A00000000000000000000030 /* XCLocalSwiftPackageReference "." */ = {isa = XCLocalSwiftPackageReference; relativePath = .; };
+		A00000000000000000000031 /* XRecomp360Core */ = {isa = XCSwiftPackageProductDependency; productName = XRecomp360Core; };
+		A00000000000000000000032 /* XRecomp360Core in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000031; };
+		A00000000000000000000033 /* XCRemoteSwiftPackageReference "Sparkle" */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.11.1; }; };
+		A00000000000000000000034 /* Sparkle */ = {isa = XCSwiftPackageProductDependency; package = A00000000000000000000033 /* XCRemoteSwiftPackageReference "Sparkle" */; productName = Sparkle; };
+		A00000000000000000000035 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000034; };
+		A00000000000000000000040 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000041 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000032, A00000000000000000000035); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000042 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000045 /* Add the PS5 runtime and the helper */ = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = (); name = "Add the PS5 runtime and the helper"; outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "exec \"$SRCROOT/tools/add_app_parts.sh\"\n"; };
+		A00000000000000000000043 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000044 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000060 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO; ARCHS = arm64; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_STRICT_OBJC_MSGSEND = YES; ENABLE_TESTABILITY = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0; ONLY_ACTIVE_ARCH = YES; SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A00000000000000000000061 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO; ARCHS = arm64; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; ENABLE_NS_ASSERTIONS = NO; ENABLE_STRICT_OBJC_MSGSEND = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		A00000000000000000000062 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 23; ENABLE_APP_SANDBOX = NO; ENABLE_HARDENED_RUNTIME = YES; ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				CODE_SIGN_ENTITLEMENTS = XRecomp360/XRecomp360.entitlements; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = XRecomp360/Info.plist; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MARKETING_VERSION = 0.5.9;
+				PRODUCT_BUNDLE_IDENTIFIER = com.recompstudio.app; PRODUCT_MODULE_NAME = XRecomp360; PRODUCT_NAME = "XRecomp360";
+			};
+			name = Debug;
+		};
+		A00000000000000000000063 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 23; ENABLE_APP_SANDBOX = NO; ENABLE_HARDENED_RUNTIME = YES; ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				CODE_SIGN_ENTITLEMENTS = XRecomp360/XRecomp360.entitlements; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = XRecomp360/Info.plist; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO; OTHER_CODE_SIGN_FLAGS = "--options=runtime"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MARKETING_VERSION = 0.5.9;
+				PRODUCT_BUNDLE_IDENTIFIER = com.recompstudio.app; PRODUCT_MODULE_NAME = XRecomp360; PRODUCT_NAME = "XRecomp360";
+			};
+			name = Release;
+		};
+		A00000000000000000000064 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.recompstudio.app.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = XRecomp360; };
+			name = Debug;
+		};
+		A00000000000000000000065 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = com.recompstudio.app.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = XRecomp360; };
+			name = Release;
+		};
+		A00000000000000000000020 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000060, A00000000000000000000061); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A00000000000000000000021 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000062, A00000000000000000000063); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A00000000000000000000022 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000064, A00000000000000000000065); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = A00000000000000000000001;
+}

@@ -5,12 +5,12 @@
 set -e
 cd "$(dirname "$0")"; VERSION=$1; mkdir -p "$2"; OUT=$(cd "$2" && pwd); REPO=$(cd .. && pwd); [ -n "$VERSION" ]
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; A=$WORK/XRecomp360; mkdir "$A"
-cp -R app "$A/app"; cp "$REPO/RecompStudio/Resources/Assets.xcassets/AppIcon.appiconset/icon_32@2x.png" "$A/app/web/icon.png"; mv "$A/app/linux/README.txt" "$A/README.txt"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
+cp -R app "$A/app"; cp "$REPO/XRecomp360/Resources/Assets.xcassets/AppIcon.appiconset/icon_32@2x.png" "$A/app/web/icon.png"; mv "$A/app/linux/README.txt" "$A/README.txt"; cp "$REPO/LICENSE" "$A/LICENSE.txt"
 # cmd.exe and Notepad want the line ends of Windows.
 for file in XRecomp360.cmd Uninstall.cmd; do sed 's/$/\r/' "$file" > "$A/$file"; done
 sed 's/$/\r/' app/launcher.ps1 > "$A/app/launcher.ps1"
 printf '%s' "$VERSION" > "$A/app/VERSION"
-mkdir "$A/app/data"; for name in profiles known-problems.json ps5-setup sdk-patches xexinfo licences; do cp -R "$REPO/RecompStudio/SDKData/$name" "$A/app/data/"; done
+mkdir "$A/app/data"; for name in profiles known-problems.json ps5-setup sdk-patches xexinfo licences; do cp -R "$REPO/XRecomp360/SDKData/$name" "$A/app/data/"; done
 rm -f "$A/app/data/ps5-setup/machine.yaml" "$A/app/data/ps5-setup/start.sh" "$A/app/data/ps5-setup/vm.sh"
 # Only files that git knows, so that nothing that a build left there gets in.
 mkdir "$A/app/runtime"; (cd "$REPO" && git ls-files -z xrecomp360-ps5-runtime/graphics xrecomp360-ps5-runtime/rexglue xrecomp360-ps5-runtime/selftest xrecomp360-ps5-runtime/LICENSE | xargs -0 tar cf - ) | tar xf - -C "$A/app/runtime" --strip-components 1

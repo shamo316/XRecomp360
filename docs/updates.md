@@ -4,14 +4,14 @@ From version 0.3.0 on, the app can update itself. [Sparkle](https://sparkle-proj
 
 ## What the app does
 
-- It reads `appcast.xml` of the latest GitHub release of this repository when it opens (`SUFeedURL` in `RecompStudio/Info.plist`), and once a day while it is open. That works only while the repository is public. When the list cannot be read, the app says nothing, unless the check was asked for.
+- It reads `appcast.xml` of the latest GitHub release of this repository when it opens (`SUFeedURL` in `XRecomp360/Info.plist`), and once a day while it is open. That works only while the repository is public. When the list cannot be read, the app says nothing, unless the check was asked for.
 - **Update and Restart** downloads the disk image, checks it and restarts. When a tool runs or a window waits for input, the restart waits until that is done.
 - Projects, settings and the PS5 tools are outside the app and stay as they are.
 - An app that runs from the disk image cannot replace itself. It asks to be moved to Applications.
 
 ## The signature
 
-The app has no Apple signature. So the list and each disk image are signed with a key of this project (Ed25519). `SUPublicEDKey` in `RecompStudio/Info.plist` is the public half. The app refuses a list or disk image that was changed or signed with another key.
+The app has no Apple signature. So the list and each disk image are signed with a key of this project (Ed25519). `SUPublicEDKey` in `XRecomp360/Info.plist` is the public half. The app refuses a list or disk image that was changed or signed with another key.
 
 The private half is only in the Keychain of the release Mac, under the account `XRecomp360`. It never belongs in the repository, the app or a log. **Without it, no copy of the app that is out there can be updated any more**, so it needs a backup.
 
