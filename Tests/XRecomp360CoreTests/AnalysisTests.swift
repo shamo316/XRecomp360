@@ -88,6 +88,9 @@ import Testing
         #expect(found[0].instructions == 5 && found[0].calls == ["Helper", "__imp__DbgPrint"] && found[0].unresolved == ["0x82001600"])
         #expect(found[0].firstLine == 3 && found[0].lastLine == 16)
         #expect(found[1].instructions == 1 && found[1].untranslated == ["strange"])
+        #expect(found[0].losesItsWay && !found[1].losesItsWay)
+        let branches = try FunctionImporter.scan(Data("DEFINE_REX_FUNC(a) {\n\t// bdz 0x82001600\n\tif (ctx.ctr.u32 == 0) { /* branch to 0x82001600 outside function */ return; }\n}\nDEFINE_REX_FUNC(b) {\n\tif (ctx.cr0.eq) REXCPU_FATAL(\"Unresolved branch from 0x82001000 to 0x82001600\");\n}\nDEFINE_REX_FUNC(c) {\n\t// blr\n\treturn;\n}\n".utf8), file: "x_recomp.0.cpp")
+        #expect(branches.map(\.losesItsWay) == [true, true, false])
         #expect(found[0].digest.count == 24 && found[0].digest != found[1].digest)
     }
 

@@ -291,7 +291,7 @@ public struct AutomaticPackager: Sendable {
                 }
                 continue
             }
-            var isRight = true, untranslated = 0
+            var isRight = true, untranslated = 0, unknown: Set<String> = [], lost: [UInt32] = []
             for module in modules {
                 let known = hints[module.id, default: [:]], folder = project.rexFolder.appending(path: "generated/\(module.name)", directoryHint: .isDirectory)
                 let check = try await FunctionImporter.check(folder)
@@ -311,6 +311,8 @@ public struct AutomaticPackager: Sendable {
                     throw AppError(title: "The code calls places that hold no code", explanation: "There is nothing to translate at \(Self.list(wrong.map(\.hexAddress)))\(place(module)).", suggestion: "The executable may be damaged or packed in a way that ReXGlue does not know. Check your copy of the game.")
                 }
                 untranslated += check.untranslated
+                unknown.formUnion(check.unknownInstructions)
+                lost += check.lost
                 if check.broken.isEmpty {
                     guard usesPointers else { continue }
                     let new = Self.pointedStarts(module.info, starts: check.starts, without: notCode[module.id, default: []].union(known.keys))
@@ -331,7 +333,8 @@ public struct AutomaticPackager: Sendable {
             }
             if isRight {
                 for repair in repairs { try await note(.fixed, repair) }
-                if untranslated > 0 { try await note(.warning, "ReXGlue could not translate every instruction in \(Self.count(untranslated, "function")). The game stops if it reaches one of them.") }
+                if untranslated > 0 { try await note(.warning, "ReXGlue could not translate every instruction in \(Self.count(untranslated, "function")) (\(Self.list(unknown.sorted()))). The game stops if it reaches one of them.") }
+                if !lost.isEmpty { try await note(.warning, "In \(Self.count(lost.count, "function")), a jump leads to a place where ReXGlue found no code: \(Self.list(lost.map(\.hexAddress))). The game can stop there.") }
                 return
             }
         }
