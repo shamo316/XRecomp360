@@ -3,6 +3,7 @@
 // Xbox 360 program that was recompiled with ReXGlue 0.16.1. It shows a moving picture through ReXGlue's graphics code and the
 // console's Vulkan driver. It also plays tones, reads the pad and reads
 // a large file. There is no game data in it.
+#include "filesystem/file_system.h"
 #include "gpu/xenos/host/picture_counts.h"
 #include "gpu/xenos/host/title_picture.h"
 
@@ -105,6 +106,29 @@ void TestFiles(const std::filesystem::path& game) {
   if (FILE* file = std::fopen(place.c_str(), "w")) std::fputs("text", file), std::fclose(file);
   std::filesystem::rename(place, place.parent_path() / "renamed.txt", error);
   Check(!error && std::filesystem::file_size(place.parent_path() / "renamed.txt", error) == 4, "a file was written and renamed in " DATA_FOLDER);
+  // Mass Effect gives a finished save its name and asks that no other file is replaced.
+  {
+    using namespace rex::filesystem;
+    const auto put = [&](const char* name, const char* text) {
+      if (FILE* file = std::fopen((place.parent_path() / name).c_str(), "w")) std::fputs(text, file), std::fclose(file);
+    };
+    put("save.tmp", "progress"), put("taken.sav", "old");
+    FileSystem files;
+    std::string why = "it was not mounted";
+    bool moved = false, kept = false;
+    if (auto mounted = files.Mount({"\\Device\\Try", ProviderType::kHostDirectory, place.parent_path(), MountFlags::kWritable, {}, {}, {}, {}}); mounted) {
+      const auto refused = files.Rename("\\Device\\Try\\save.tmp", "\\Device\\Try\\taken.sav", false);
+      kept = !refused && std::filesystem::file_size(place.parent_path() / "taken.sav", error) == 3;
+      const auto renamed = files.Rename("\\Device\\Try\\save.tmp", "\\Device\\Try\\new.sav", false);
+      why = renamed ? "" : renamed.error().message;
+      moved = renamed && std::filesystem::file_size(place.parent_path() / "new.sav", error) == 8 && !std::filesystem::exists(place.parent_path() / "save.tmp", error);
+    } else {
+      why = mounted.error().message;
+    }
+    Check(moved, "a game can rename its finished save %s", why.c_str());
+    Check(kept, "and that replaces no other file");
+    std::filesystem::remove(place.parent_path() / "new.sav", error), std::filesystem::remove(place.parent_path() / "taken.sav", error);
+  }
   // A game deletes its old save, a folder with files, before it writes the new one.
   error.clear();
   const auto removed = std::filesystem::remove_all(place.parent_path(), error);

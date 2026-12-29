@@ -1,0 +1,106 @@
+--- a/src/filesystem/host_file_posix.cpp
++++ b/src/filesystem/host_file_posix.cpp
+@@ -45,7 +45,7 @@
+       std::format("{} '{}' failed, {}", what, string::PathToUTF8(path), std::strerror(errno)));
+ }
+ 
+-bool NoNativeExclusiveMove(int error) {
++[[maybe_unused]] bool NoNativeExclusiveMove(int error) {
+   return error == EINVAL || error == ENOSYS || error == ENOTSUP;
+ }
+ 
+@@ -69,24 +69,21 @@
+     return errno;
+   }
+ #endif
+-  struct stat st{};
+-  if (lstat(from.c_str(), &st) != 0) {
+-    return errno;
+-  }
+-  if (!S_ISDIR(st.st_mode)) {
+-    if (link(from.c_str(), to.c_str()) == 0) {
+-      if (unlink(from.c_str()) == 0) {
+-        return 0;
+-      }
+-      const int error = errno;
+-      unlink(to.c_str());
+-      return error;
++  if (link(from.c_str(), to.c_str()) == 0) {
++    if (unlink(from.c_str()) == 0) {
++      return 0;
+     }
+-    if (errno == EEXIST || !(errno == EPERM || errno == EMLINK || NoNativeExclusiveMove(errno))) {
+-      return errno;
+-    }
++    const int error = errno;
++    unlink(to.c_str());
++    return error;
+   }
+-  if (lstat(to.c_str(), &st) == 0) {
++  if (errno == EEXIST) {
++    return EEXIST;
++  }
++  // A folder has no hard links, and an app on the PS5 may use neither link nor lstat. The answer of
++  // stat is enough there, and rename tells what else is wrong.
++  struct stat st{};
++  if (lstat(to.c_str(), &st) == 0 || stat(to.c_str(), &st) == 0) {
+     return EEXIST;
+   }
+   return MoveReplace(from, to);
+--- a/src/kernel/object/file_object.cpp
++++ b/src/kernel/object/file_object.cpp
+@@ -343,6 +343,10 @@
+   std::lock_guard<std::mutex> lock(file_lock);
+   auto status =
+       file_system.Rename(*file, path, replace_existing, root ? root->file.get() : nullptr);
++  if (!status) {
++    REXKRNL_WARN("The title may not rename {} to {}: {}", file->GetInfo().absolute_path, path,
++                 status.error().message);
++  }
+   return status ? X_STATUS_SUCCESS : ToXStatus(status.error(), X_STATUS_NOT_SUPPORTED);
+ }
+ 
+--- a/src/kernel/shim/file.cpp
++++ b/src/kernel/shim/file.cpp
+@@ -58,8 +58,7 @@
+   const char* dst = static_cast<const char*>(lpNewFileName);
+ 
+   if (auto renamed = kernel::GetCurrentState().GetFileSystem()->Rename(src, dst, false); !renamed) {
+-    REXKRNL_DEBUG("rexshim_MoveFileA: rename failed '{}' -> '{}': {:#x}", src, dst,
+-                  rex::kernel::ToXStatus(renamed.error(), X_STATUS_NOT_SUPPORTED));
++    REXKRNL_WARN("The title may not rename {} to {}: {}", src, dst, renamed.error().message);
+     SetLastErrorFrom(renamed.error());
+     return 0;
+   }
+--- a/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io_info.cpp
+@@ -242,13 +242,18 @@
+       // The name can have the same prefix as in an open.
+       auto target_path = StripDosDevicePrefix(kernel::TranslateAnsiPath(
+           kernel::GetCurrentState().GetAddressSpace(), &info->ansi_string));
++      const auto refuse = [&](const char* why, X_STATUS status) {
++        REXKRNL_WARN("The title may not rename {} to {}: {}", file->file->GetInfo().absolute_path,
++                     target_path, why);
++        return status;
++      };
+       if (!IsValidPath(target_path, PathUse::kNewName)) {
+-        return X_STATUS_OBJECT_NAME_INVALID;
++        return refuse("the name is not allowed", X_STATUS_OBJECT_NAME_INVALID);
+       }
+ 
+       auto target_file_path = rex::string::to_path(target_path);
+       if (!target_file_path.has_filename()) {
+-        return X_STATUS_INVALID_PARAMETER;
++        return refuse("the name is empty", X_STATUS_INVALID_PARAMETER);
+       }
+ 
+       Pinned<FileObject> root;
+@@ -256,7 +261,7 @@
+       if (info->root_dir_handle != 0 && info->root_dir_handle != 0xFFFFFFFD) {
+         root = kernel::GetCurrent().GetObjectTable().Get<FileObject>(info->root_dir_handle);
+         if (!root) {
+-          return X_STATUS_INVALID_HANDLE;
++          return refuse("the handle of the folder is unknown", X_STATUS_INVALID_HANDLE);
+         }
+       }
+       result = file->Rename(*kernel::GetCurrentState().GetFileSystem(), target_path,
