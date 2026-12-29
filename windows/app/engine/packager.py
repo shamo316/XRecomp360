@@ -684,7 +684,9 @@ def is_code(address, info):
 def pointed_starts(info, starts, known):
     """Small functions that ReXGlue took for a part of another one. It stops the game when the game calls one of them."""
     everything = set(starts) | set((info.get("fiber_functions") or {}).values()) | set(known) | {f["thunk"] for lib in info["imports"] for f in lib["functions"] if f["thunk"]}
-    return [a for a in info.get("pointed_code") or [] if a not in everything and is_code(a, info)]
+    # A section without a single function holds data, such as shaders, although the game marks it as code.
+    code = [s for s in info["sections"] if any(s["address"] <= a < s["address"] + s["size"] for a in starts)]
+    return [a for a in info.get("pointed_code") or [] if a not in everything and is_code(a, info) and any(s["address"] <= a < s["address"] + s["size"] for s in code)]
 
 
 def longer_functions(check, known):

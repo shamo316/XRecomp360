@@ -12,6 +12,14 @@ import Testing
         return info
     }
 
+    @Test func pointersIntoASectionWithoutFunctionsAreNoSignOfOne() {
+        var shaders = code(0x82001000, 0x1000)
+        shaders.sections.append(.init(name: ".shad", address: 0x82010000, size: 0x1000, executable: true, writable: false))
+        shaders.pointedCode = [0x82001200, 0x82010000]
+        #expect(AutomaticPackager.pointedStarts(shaders, starts: [0x82001000], without: []).map(\.address) == [0x82001200])
+        #expect(AutomaticPackager.pointedStarts(shaders, starts: [0x82001000, 0x82010800], without: []).map(\.address) == [0x82001200, 0x82010000])
+    }
+
     @Test func addsOnlyMissingStartsThatCanBeCode() {
         func call(_ address: String, category: String = "UnresolvedCall") -> Diagnostic { Diagnostic(.error, "x", address: address, callSite: "0x82001000", category: category) }
         let problems = [call("0x82001600"), call("0x82001600"), call("0x82001602"), call("0x82002000"), call("0x82001100"), call("0x82001200", category: "Millicode"), Diagnostic(.error, "no address")]

@@ -2609,6 +2609,63 @@
    }
  
    REXCG_WARN("Unimplemented: {} at 0x{:08X}", ctx.insn.opcode->name, ctx.base);
+--- a/src/codegen/phase_gapfill.cpp
++++ b/src/codegen/phase_gapfill.cpp
+@@ -197,6 +197,34 @@
+   return true;
+ }
+ 
++/**
++ * Reports whether an executable section holds data, such as compiled shaders, rather than code.
++ *
++ * Some games mark such a section as executable. No function is known in it before the gaps are
++ * filled, and what looks like branches leads out of the code of the image. In real code that does
++ * not happen.
++ */
++bool IsDataSection(const BinaryView& binary, const FunctionGraph& graph,
++                   const SectionView& section) {
++  for (const auto& [addr, node] : graph.GetFunctions()) {
++    if (section.Contains(addr))
++      return false;
++  }
++  size_t inside = 0;
++  size_t outside = 0;
++  for (u32 offset = 0; offset + 4 <= section.size; offset += 4) {
++    const u32 insn = memory::load<be_u32>(section.data + offset);
++    if (PPC_OP(insn) != PPC_OP_B)
++      continue;
++    const u32 base = PPC_BA(insn) ? 0 : section.base_address + offset;
++    if (binary.IsExecutable(base + static_cast<u32>(PPC_BI(insn))))
++      ++inside;
++    else
++      ++outside;
++  }
++  return outside > inside;
++}
++
+ Coverage BuildCoverage(const FunctionGraph& graph) {
+   Coverage coverage;
+   for (const auto& [addr, node] : graph.GetFunctions()) {
+@@ -225,7 +253,19 @@
+   auto known = BuildKnownFunctions(graph);
+   size_t registered = 0;
+ 
++  std::vector<const SectionView*> data_sections;
++  for (const auto& section : binary.GetSections()) {
++    if (section.executable && IsDataSection(binary, graph, section)) {
++      REXCG_INFO("Section '{}' at 0x{:08X} is marked as code but holds data, it is left out",
++                 section.name, section.base_address);
++      data_sections.push_back(&section);
++    }
++  }
++
+   for (const auto& region : ctx.scan.code_regions) {
++    if (std::any_of(data_sections.begin(), data_sections.end(),
++                    [&](const SectionView* section) { return section->Contains(region.start); }))
++      continue;
+     u32 addr = region.start;
+     while (addr < region.end) {
+       if (u32 end = coverage.GetCoveredEnd(addr)) {
 --- a/src/codegen/phase_register.cpp
 +++ b/src/codegen/phase_register.cpp
 @@ -119,7 +119,8 @@
@@ -2634,6 +2691,53 @@
    if (instr.IsCall()) {
      effects.gpr_def = RegisterRange(3, 12);
      effects.fpr_def = RegisterRange(0, 13);
+--- a/tests/unit/codegen/gap_fill_test.cpp
++++ b/tests/unit/codegen/gap_fill_test.cpp
+@@ -332,3 +332,44 @@
+   for (u32 index = 3; index < 9; ++index)
+     CHECK_FALSE(HasFunction(tree, index));
+ }
++
++namespace {
++
++/** Translates an image whose second section with these words is marked as code too, and stops at errors. */
++rex::Result<void> GenerateWithSecondCodeSection(const rex::test::TempFolder& folder,
++                                                const std::vector<u32>& second) {
++  constexpr size_t kThirdSectionFlags = 0x80 + 24 + 224 + 2 * 40 + 36;
++  constexpr rex::u8 kExecuteFlag = 0x20;
++  const rex::test::PDataEntry pdata[] = {{Address(0), 2}};
++  auto image = rex::test::BuildCodeImage(std::vector<u32>{kLiR3One, kBlr, kLiR3Two, kBlr}, pdata, second);
++  image[kThirdSectionFlags + 3] |= kExecuteFlag;
++  return rex::test::GenerateFromImage(folder, std::move(image), {}, false);
++}
++
++constexpr std::string_view kFirstOfSecond = "DEFINE_REX_FUNC(sub_82003000)";
++
++}  // namespace
++
++REX_TEST_CASE("Shaders in a section that is marked as code are no functions",
++              "[codegen][gapfill]") {
++  // The second word is the text "Inst", which reads as a branch far out of the image.
++  constexpr u32 kText = 0x496E7374;
++  rex::test::TempFolder folder;
++  const auto result = GenerateWithSecondCodeSection(folder, {kLiR3One, kText, kLiR3Two, kBlr});
++  INFO((result ? std::string() : result.error().message));
++  REQUIRE(result);
++  const auto tree = rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
++  CHECK(HasFunction(tree, 2));
++  CHECK(tree.find(kFirstOfSecond) == std::string::npos);
++  CHECK(tree.find("DEFINE_REX_FUNC(sub_82003008)") == std::string::npos);
++}
++
++REX_TEST_CASE("A second section with code keeps its functions", "[codegen][gapfill]") {
++  rex::test::TempFolder folder;
++  const auto result =
++      GenerateWithSecondCodeSection(folder, {kLiR3One, Branch(1, 2), kLiR3Two, kBlr});
++  INFO((result ? std::string() : result.error().message));
++  REQUIRE(result);
++  const auto tree = rex::test::ReadGeneratedTree(folder.path / "generated" / "entry");
++  CHECK(tree.find(kFirstOfSecond) != std::string::npos);
++}
 --- a/tests/unit/codegen/missing_instruction_test.cpp
 +++ b/tests/unit/codegen/missing_instruction_test.cpp
 @@ -0,0 +1,134 @@

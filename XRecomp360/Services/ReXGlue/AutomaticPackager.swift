@@ -375,7 +375,9 @@ public struct AutomaticPackager: Sendable {
         // The game's jumps to the console's functions are not among the starts, and ReXGlue has them already.
         let jumps = info.imports.flatMap(\.functions).compactMap(\.thunk)
         let all = Set(starts).union(info.fiberFunctions?.values.map { $0 } ?? []).union(known).union(jumps)
-        return pointed.filter { !all.contains($0) && isCode($0, info) }.map { FunctionHint(address: $0, reason: pointerReason) }
+        // A section without a single function holds data, such as shaders, although the game marks it as code.
+        let code = info.sections.filter { section in starts.contains { $0 >= section.address && $0 - section.address < section.size } }
+        return pointed.filter { address in !all.contains(address) && isCode(address, info) && code.contains { address >= $0.address && address - $0.address < $0.size } }.map { FunctionHint(address: $0, reason: pointerReason) }
     }
 
     static func isCode(_ address: UInt32, _ info: ExecutableInfo) -> Bool {

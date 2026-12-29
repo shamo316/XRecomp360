@@ -129,6 +129,8 @@ DEFINE_REX_FUNC(sub_82B60000) {
     found = types.SimpleNamespace(cut_short=[(0x82B5ECC8, [0x82B5F124])], starts=[0x82B5ECC8, 0x82B5F068, 0x82B5F0C4, 0x82B5F144])
     whole = packager.whole_functions(found, {})
     check([(h["address"], h["size"]) for h in whole] == [(0x82B5ECC8, 0x47C)] and packager.whole_functions(found, {str(0x82B5ECC8): whole[0]}) == [], "a function keeps its last part, and this is tried once")
+    info = {"sections": [{"address": start, "size": 0x1000, "executable": True} for start in (0x82001000, 0x82010000)], "imports": [], "pointed_code": [0x82001200, 0x82010000]}
+    check(packager.pointed_starts(info, [0x82001000], []) == [0x82001200] and packager.pointed_starts(info, [0x82001000, 0x82010800], []) == [0x82001200, 0x82010000], "pointers into a section without functions are no sign of one")
 
 
 def project(*paths):
