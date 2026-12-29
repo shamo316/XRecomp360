@@ -31,7 +31,7 @@ final class AppEnvironment {
         } else {
             support = URL.applicationSupportDirectory.appending(path: "RecompStudio")
             logs = URL.libraryDirectory.appending(path: "Logs/RecompStudio")
-            // Up to v0.5.9 this was "RecompStudio Projects". Projects there stay: the list has the full path of each.
+            // Up to build 23 this was "RecompStudio Projects". Projects there stay: the list has the full path of each.
             projects = URL.homeDirectory.appending(path: "XRecomp360 Projects", directoryHint: .isDirectory)
             ps5Tools = URL.libraryDirectory.appending(path: "XRecomp360", directoryHint: .isDirectory)
             suite = nil
