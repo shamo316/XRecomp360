@@ -29,6 +29,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Name and picture:** the PS5 library shows the game's own name and picture.
 - **Game log:** each game writes a `game.log`. The app can repair some games with it, and you can [send it in](#send-in-a-game-log) so that more games work.
 - **Sets itself up:** the app gets the tools it needs with one button. You need no Terminal and no other programs.
+- **Clean Up** in Settings removes what finished games leave on your computer. It shows the games and sizes and asks first. Your `.pkg` files stay.
 - **Updates in the app:** it tells you about a new version and installs it when you say so.
 - **Private:** there is no account. The app goes online only to get its tools and to look for updates, and sends nothing about you or your games.
 
@@ -38,7 +39,6 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Game Analyzer:** look at the functions, imports and exports of a game, add notes, and write hooks that ReXGlue never overwrites.
 - **Compatibility:** see which console functions a game uses, and what ReXGlue has for each.
 - Build a Mac program from the game, import a ReXGlue project, and save reports as Markdown or CSV.
-- **Clean Up** in Settings removes what finished games leave on your Mac. Your `.pkg` files stay.
 
 ## How it works
 
@@ -76,7 +76,7 @@ The app looks for a new version when it opens and shows a banner with **Update a
 ## Make a .pkg
 
 1. The app opens on **Make .pkg**. The first time on each computer, choose **Set Up**. On a Mac the app downloads and builds all PS5 tools by itself. It took about 25 minutes in the test and asks for 15 GB of free space. You need no Xcode, Homebrew or Terminal. On Windows it downloads about 115 MB and takes a few minutes. After some updates the page shows **Continue Setup**, which adds only what is new.
-2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. Check the list, then press **Start**. The games move to the **Queue** page. The app does the rest there, one game after another, and shows each step.
+2. Choose **Choose Games…** and pick one or more games: disc images, packages or folders. The app shows what it found, and nothing is made yet. If you own add-ons (DLC) of a game, choose **Add…** on its line **Add-ons (DLC)**. Check the list, then press **Start**. The games move to the **Queue** page. The app does the rest there, one game after another, and shows each step.
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there. **Cancel** stops the present game, and the ones that wait go on after **Continue**.
 4. **Show in Finder**, or **Open Folder** on Windows, shows the finished `.pkg`. Install it on your PS5.
 
