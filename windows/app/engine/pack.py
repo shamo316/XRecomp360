@@ -71,7 +71,7 @@ def main(app, out):
             os.mkdir(folder)
         for name in os.listdir(app):
             source, target = os.path.join(app, name), os.path.join(copy, name)
-            if re.fullmatch(r"game|disc[1-9]\d*", name):
+            if re.fullmatch(r"game|addons|disc[1-9]\d*", name):
                 link_tree(source, target)
             elif os.path.isdir(source):
                 shutil.copytree(source, target)

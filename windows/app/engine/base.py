@@ -22,6 +22,11 @@ def version():
         return "unknown"
 
 
+def build():
+    """The build number of the installed app, which goes up also when the version stays. None in a version without an installer."""
+    return (read_json(os.path.join(APP, "data", "update.json")) or {}).get("build")
+
+
 class AppError(Exception):
     def __init__(self, title, explanation="", suggestion="", details=""):
         super().__init__(title)

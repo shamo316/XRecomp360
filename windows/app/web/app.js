@@ -31,12 +31,16 @@ function tell(error) {
   if (!box.open) box.showModal();
 }
 
-/** Asks in the app's own look. Escape and Cancel mean no. */
-function ask(title, text, yes) {
+/** Asks in the app's own look, with a list if there is one. Escape and Cancel mean no. */
+function ask(title, text, yes, list = [], more = "") {
   const box = $("ask");
   if (box.open) return Promise.resolve(false);
   box.querySelector("h3").textContent = title;
   box.querySelector("p").textContent = text;
+  box.querySelector("ul").hidden = !list.length;
+  box.querySelector("ul").replaceChildren(...list.map(item => el("li", { textContent: item })));
+  box.querySelector("p.quiet").hidden = !more;
+  box.querySelector("p.quiet").textContent = more;
   box.querySelector("button.main").textContent = yes;
   box.showModal();
   return new Promise(done => {
@@ -61,12 +65,13 @@ async function add(name, body, button) {
   const result = await act(name, body, button);
   if (result?.problems?.length) {
     const [first, ...others] = result.problems;
-    tell({ ...first, title: `${first.file}: ${first.title}`, details: [first.details, ...others.map(p => `${p.file}: ${p.title}. ${p.explanation} ${p.suggestion}`)].filter(Boolean).join("\n\n") });
+    const title = p => p.file ? `${p.file}: ${p.title}` : p.title;  // problems of add-ons name theirs
+    tell({ ...first, title: others.length ? `${title(first)}, and ${others.length} more` : title(first), details: [first.details, ...others.map(p => `${title(p)}. ${p.explanation} ${p.suggestion}`)].filter(Boolean).join("\n\n") });
   }
   return result;
 }
 
-const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + " GB" : (n / 1e6).toFixed(0) + " MB";
+const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : n > 1e9 ? (n / 1e9).toFixed(1) + " GB" : (n / 1e6).toFixed(0) + " MB";
 const time = seconds => seconds < 60 ? "less than a minute" : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`;
 
 function open(name) {
@@ -111,8 +116,19 @@ function newGame(game) {
   const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
   return el("div", { className: "game" }, name, ...game.path.map(path => el("p", { className: "quiet path", textContent: path })),
     game.missing.length ? el("p", { className: "warn", textContent: `This game has ${game.discs} discs. Disc ${game.missing.join(" and ")} is missing. Choose it too, or the game stops when it asks for it.` }) : null, notes(game.notes),
+    addOns(game),
     check("buttons", "Show PS5 buttons in place of A, B, X and Y"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
     el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), removeButton(game)));
+}
+
+/** The add-ons (DLC) that go into the .pkg. Windows has no window that takes files and folders together, so there are two buttons. */
+function addOns(game) {
+  const list = game.add_ons, button = (text, kind, help) => el("button", { className: "small", textContent: text, title: help, ariaLabel: `${kind === "folder" ? "Add a folder with add-ons" : "Add add-ons"} to ${game.name}`, "data-id": "add-ons-" + kind + game.id, onclick: event => add("add_ons", { id: game.id, kind }, event.target) });
+  return el("div", { className: "add-ons" },
+    el("div", { className: "row" }, el("span", { textContent: list.length ? `Add-ons (DLC): ${list.length}, ${size(list.reduce((sum, one) => sum + one.size, 0))}` : "Add-ons (DLC): none" }),
+      button("Add…", "files", "Choose one or more files. They go into the .pkg, and the game finds them installed."), button("Add a Folder…", "folder", "Choose a folder with add-ons. The folders in it are searched too.")),
+    list.length ? el("ul", {}, ...list.map(one => el("li", {}, el("span", { title: one.path, textContent: `${one.name}, ${size(one.size)}` }),
+      el("button", { className: "small", textContent: "Remove", title: "Make the .pkg without this add-on. A save may need it.", ariaLabel: `Remove ${one.name}`, "data-id": "remove-add-on" + game.id + one.file, onclick: event => act("edit", { id: game.id, remove_add_on: one.file }, event.target) })))) : null);
 }
 
 function removeButton(game) {
@@ -134,14 +150,27 @@ function queued(game) {
       running || game.state === "waiting" ? null : removeButton(game)));
 }
 
+/** The notes of a release are Markdown. This shows what they use: headings, lists, bold, code, and the text of links. */
+function news(text) {
+  const words = line => line.replace(/\[([^\]]+)\]\([^)\s]*\)/g, "$1").split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(part => part.length > 4 && part.startsWith("**") ? el("strong", { textContent: part.slice(2, -2) }) : part.length > 2 && part.startsWith("`") ? el("code", { textContent: part.slice(1, -1) }) : part);
+  const box = el("div", { className: "news" });
+  for (const line of text.split(/\r?\n/)) {
+    const item = line.match(/^\s*[-*] (.+)/), heading = line.match(/^#+ (.+)/);
+    if (item) { if (box.lastChild?.tagName !== "UL") box.append(el("ul")); box.lastChild.append(el("li", {}, ...words(item[1]))); }
+    else if (heading) box.append(el("p", {}, el("strong", {}, ...words(heading[1]))));
+    else if (line.trim()) box.append(el("p", {}, ...words(line)));
+  }
+  return box;
+}
+
 /** Says at the top that there is a new version, and shows how far its installation is. */
 function updateBox(update) {
   const button = (text, what, main) => el("button", { textContent: text, className: main ? "main" : "", "data-id": "update-" + what, onclick: event => act("update", { do: what }, event.target) });
   const row = (...children) => [el("div", { className: "box row" }, ...children)];
   switch (update?.state) {
     case "checking": return row(el("span", { textContent: "Looking for updates…" }));
-    case "available": return row(el("strong", { textContent: `XRecomp360 ${update.version} is available` }), button("Update and Restart", "install", true), button("Later", "close"),
-      update.notes && el("details", {}, el("summary", { textContent: "What’s New" }), el("div", { className: "news", textContent: update.notes })));
+    case "available": return row(el("strong", { textContent: `XRecomp360 ${update.version}${update.version === state.version ? `, build ${update.build},` : ""} is available` }), button("Update and Restart", "install", true), button("Later", "close"),
+      update.notes && el("details", {}, el("summary", { textContent: "What’s New" }), news(update.notes)));
     case "downloading": return row(el("span", { textContent: `Downloading XRecomp360 ${update.version}, ${size(update.done)} of ${size(update.size)}` }), el("progress", { max: update.size, value: update.done }), button("Cancel", "close"));
     case "waiting": return row(el("span", { textContent: "The update is ready. XRecomp360 restarts when its current work is done and no game is waiting." }), button("Cancel", "close"));
     case "installing": return row(el("span", { textContent: "The update is being installed. XRecomp360 opens again in a moment." }));
@@ -155,12 +184,13 @@ function show() {
   const fresh = state.queue.filter(game => game.state === "new"), rest = state.queue.filter(game => game.state !== "new"), setup = state.setup, installing = state.now && state.now.id === null;
   const order = { running: 0, waiting: 1 };
   rest.sort((a, b) => (order[a.state] ?? 2) - (order[b.state] ?? 2) || (b.finished || 0) - (a.finished || 0));
-  $("about").textContent = `Version ${state.version} for Windows, ReXGlue ${state.sdk}. For games that you own.`;
+  $("about").textContent = `Version ${state.version}${state.build ? ` (${state.build})` : ""} for Windows, ReXGlue ${state.sdk}. For games that you own.`;
   const active = rest.filter(game => ["running", "waiting"].includes(game.state)).length;
   $("count").textContent = active ? `(${active})` : "";
   $("mark").textContent = installing ? "…" : setup.ready ? "✓" : "•";
   $("needs").hidden = setup.ready; $("chooser").hidden = !setup.ready;
   $("choose").disabled = $("choose-folder").disabled = !state.windows;
+  $("clean").disabled = !state.cleanable;
   $("updates").hidden = !state.updates;
   if (state.updates) $("automatic").checked = state.updates.automatic;
   draw("update", state.updates && { ...state.updates, automatic: null }, () => updateBox(state.updates));
@@ -222,6 +252,15 @@ $("choose-folder").onclick = event => add("choose", { kind: "folder" }, event.ta
 $("add").onclick = async event => { const result = await add("add", { paths: $("paths").value }, event.target); if (result && !result.problems.length) $("paths").value = ""; };
 $("start").onclick = async event => { document.activeElement.blur(); if (await act("start", {}, event.target)) open("queue"); };
 $("show").onclick = event => act("show", {}, event.target);
+$("clean").onclick = async event => {
+  const button = event.target, found = await act("clean", {}, button);
+  if (!found) return;
+  const { games } = found, all = games.reduce((sum, game) => sum + game.size, 0), kept = found.kept.length ? `These stay as they are: ${found.kept.map(game => `${game.name}, because ${game.reason}`).join("; ")}.` : "";
+  if (!games.length) return tell({ title: "There is nothing to clean up", explanation: "No finished game has files that can go.", suggestion: kept });
+  if (!await ask(`Free ${size(all)}?`, "These files go. If you make one of these games again, all of its code is compiled again, which takes longer.", "Clean Up", games.map(game => `${game.name}, ${size(game.size)}`), kept)) return;
+  const done = await act("clean", { ids: games.map(game => game.id) }, button);
+  if (done) tell(done.problems[0] || { title: `${size(done.freed)} are free again`, explanation: "Your .pkg files are untouched.", suggestion: "" });
+};
 $("change").onclick = event => act("output", {}, event.target);
 $("reload").onclick = loadLogs;
 $("check").onclick = event => act("update", { do: "check" }, event.target);

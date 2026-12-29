@@ -49,7 +49,7 @@ class Updates:
         if not self.settings:
             return None
         found = self.found or {}
-        return {"state": self.state, "version": found.get("version"), "notes": found.get("notes", ""), "message": self.message, "done": self.done, "automatic": self.automatic, "size": found.get("size", 0)}
+        return {"state": self.state, "version": found.get("version"), "build": found.get("build"), "notes": found.get("notes", ""), "message": self.message, "done": self.done, "automatic": self.automatic, "size": found.get("size", 0)}
 
     @property
     def automatic(self):

@@ -99,7 +99,7 @@ def choose(kind, title, shown=None):
             raise OSError(code, "Windows could not make the window for files")
         options = wintypes.DWORD()
         method(dialog, 10, ctypes.POINTER(wintypes.DWORD))(ctypes.byref(options))
-        method(dialog, 9, wintypes.DWORD)(options.value | FILE_SYSTEM | MUST_EXIST | (FOLDERS if kind == "folder" else 0) | (SEVERAL if kind == "files" else 0))
+        method(dialog, 9, wintypes.DWORD)(options.value | FILE_SYSTEM | MUST_EXIST | (FOLDERS if kind == "folder" else 0) | (SEVERAL if kind in ("files", "addons") else 0))
         method(dialog, 17, ctypes.c_wchar_p)(title)
         if kind in FILTERS:
             method(dialog, 4, ctypes.c_uint, ctypes.POINTER(Filter))(len(FILTERS[kind]), (Filter * len(FILTERS[kind]))(*FILTERS[kind]))
