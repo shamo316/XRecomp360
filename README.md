@@ -99,7 +99,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Game | Result | Version |
 |---|---|---|
 | Elder Scrolls V, The - Skyrim | Playable | v0.5.9+ |
-| Mass Effect | Playable, saving fails in the first mission | v0.5.9+ |
+| Mass Effect | Playable | v0.5.9+ |
 | Call of Duty - Modern Warfare 2 | Playable | v0.5.9+ |
 | Bayonetta | Playable | v0.5.9+ |
 | Forza Horizon | Playable | v0.5.7+ |
@@ -117,7 +117,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Batman: Arkham Asylum | Playable | v0.4.2+ |
 | N3: Ninety-Nine Nights | Playable | v0.5.5+ |
 
-No game was played to its end. Known problems with version 0.5.9: in Mass Effect the game could be saved at first, but not in the first mission. The first start of a game can take long, about 40 seconds in Halo 3. Later starts are short.
+No game was played to its end. The first start of a game can take long, about 40 seconds in Halo 3. Later starts are short.
 
 The app adds fixes for some of these games by itself, for exactly the tested release. Batman has fixes for light, shadows and stutter, N3 for its speed, and Batman and Blacklist have PS5 button icons of their own.
 
