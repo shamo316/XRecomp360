@@ -131,7 +131,13 @@ void SayPictures(WhatRuns& what_runs) {
 
 /// A game can copy gigabytes from its disc to the hard disk of the Xbox 360. In memory they left Skyrim's graphics almost nothing.
 /// /download0 has room for 1 GB, so the file goes next to the copies of the saves. It has no name while the game runs and is gone afterwards.
-void KeepCacheInFile() {
+/// Skyrim copies its whole disc as fast as it can, and the console's drive takes about 1 MB a second after the first gigabyte. The game then
+/// waited for its copy. With a full hard disk it reads from the disc, which is quick here. How other games take a full hard disk is not known.
+void KeepCacheInFile(uint32_t title) {
+  if (title == 0x425307E6) {
+    rex::filesystem::cache_full_at_limit = true;
+    return;
+  }
   const std::filesystem::path place = std::filesystem::path(COPIES_FOLDER).parent_path() / "cache.bin";
   std::error_code error;
   std::filesystem::create_directories(place.parent_path(), error);
@@ -197,7 +203,9 @@ void ChooseButtonIcons(std::vector<std::string>& words) {
     words.push_back(name + "false");
   }
   ps5_button_search = on && !ps5_button_icons;
-  Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures");
+  // Titles that draw them in Flash movies often have those of the PS5 too.
+  if (ps5_button_search) words.push_back("--runtime.ps5_movie_buttons=true");
+  Say("PS5 buttons: %s", !on ? "off" : ps5_button_icons ? "made for this game" : "looked for in textures and Flash movies");
 }
 
 /// Keeps copies of the saves until the game ends. The game never waits for this, except for putting saves back before it starts.
@@ -252,6 +260,7 @@ void RunGame(const char* argument) {
   const std::filesystem::path kept_shaders = std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders";
   ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", kept_shaders, FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
+  if (shaders.IsLongStart()) Notify("this first start prepares the effects and takes up to a minute, the next ones should be shorter");
   WhatRuns what_runs;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
@@ -281,7 +290,7 @@ void RunGame(const char* argument) {
   if (!std::erase_if(settings, [&](const std::string& word) { return word.starts_with(results); })) settings.push_back(results + kept_shaders.string());
   ChooseButtonIcons(settings);
   LetScreenSetPace();
-  KeepCacheInFile();
+  KeepCacheInFile(FindTitleId(folder));
   int code = -1;
   {
     const SaveKeeper keeper(folder);

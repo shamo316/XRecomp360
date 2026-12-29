@@ -1,0 +1,1916 @@
+--- a/include/rex/kernel/runtime_settings.h
++++ b/include/rex/kernel/runtime_settings.h
+@@ -30,6 +30,10 @@
+   REX_SETTING(bool, ignore_thread_priorities, true, "Ignore guest thread priorities");
+   REX_SETTING(bool, ignore_thread_affinities, true, "Ignore guest thread affinities");
+   REX_SETTING(bool, ffmpeg_verbose, false, "Log FFmpeg messages for XMA decoding");
++  REX_SETTING(bool, ps5_movie_buttons, false,
++              "Show the buttons of a PS5 controller in place of A, B, X and Y, in titles whose "
++              "Flash movies hold both",
++              kLockedInGame);
+   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
+               Range{0, 60000});
+ 
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -22,6 +22,11 @@
+ /// The buttons of the games that were tried have 0.82 and more. Other letters stay below 0.76.
+ constexpr float kLeastScore = 0.79f;
+ 
++bool SameBox(const Found& a, const Found& b) {
++  const auto near = [](u32 x, u32 y) { return (x > y ? x - y : y - x) <= 1; };
++  return near(a.left, b.left) && near(a.top, b.top) && near(a.right, b.right) && near(a.bottom, b.bottom);
++}
++
+ /// Sums of grey buttons of known titles. Such a title shows only A and B at first, which could be other signs as well.
+ constexpr u64 kKnownButtons[] = {
+     0x102E616CEAF96E2F, 0x8927532E5F6094CF,  // Forza Motorsport 3, A and B of the menus
+@@ -354,21 +359,38 @@
+     ++search.small;
+     if (found.score < kLeastScore && found.score > search.miss.score) search.miss = {found.score, found.letter, t.width, t.height};
+   }
++  const int colour = UsualLetter(pixels);
++  // It can also hold many things, with one button among them.
++  if ((found.score < kLeastScore || (found.right - found.left) * 2 <= t.width) && t.width >= 64 && t.height >= 32 && CodingOf(t.format) != Coding::kColour) {
++    LookInSheet(t, changed);
++    if (!changed.empty()) return changed;
++  }
+   if (found.score < kLeastScore) {
++    if (colour >= 0 && found.right) {
++      auto& unsure = coloured_[Kind(t)].unsure;
++      std::erase_if(unsure, [&](const auto& u) { return u.seen.texture.base_address == t.base_address; });
++      if (unsure.size() < 64) unsure.push_back({{t, sum, found, true}, stored, static_cast<size_t>(colour)});
++    }
+     if (others_.size() < 65536) others_.insert(sum);
+     settle();
++    ReplaceByColour(Kind(t), changed);
+     return changed;
+   }
+   constexpr u32 kFlipped = 1 << 24;
+   const size_t letter = static_cast<size_t>(std::find(std::begin(kLetters), std::end(kLetters), found.letter) - std::begin(kLetters));
+   const bool either_way = found.letter == 'B' || found.letter == 'X';
+-  const Seen now{t, sum, found, UsualLetter(pixels) == static_cast<int>(letter)};
++  const Seen now{t, sum, found, colour == static_cast<int>(letter)};
++  if (now.usual_colour && !found.flipped) {
++    auto& coloured = coloured_[Kind(t)];
++    coloured.certain[letter] = true, coloured.box = found;
++  }
+   for (const bool flipped : {false, true}) {
+     if (!either_way && flipped != found.flipped) continue;
+     const u32 kind = Kind(t) | (flipped ? kFlipped : 0);
+     if (!flipped && std::find(std::begin(kKnownButtons), std::end(kKnownButtons), sum) != std::end(kKnownButtons) && !kinds_.contains(kind)) Keep(kind);
+     if (kinds_.contains(kind)) {
+       Replace(now, flipped, changed);
++      ReplaceByColour(Kind(t), changed);
+       return changed;
+     }
+   }
+@@ -388,7 +410,12 @@
+     // A and Y tell which way up they are. An A alone could be a V the other way up, so those that are upside down need both.
+     const bool a = !letters[0].empty(), x = !letters[2].empty(), y = !letters[3].empty();
+     const bool two_are_enough = coloured && there >= 2 && (flipped ? a && y : y || (a && x));
+-    if (there < 4 && !two_are_enough) {
++    // Three without colours, of one size at one place in their pictures. A and B alone are also signs on maps.
++    const auto has = [&](const Found& box) {
++      return std::count_if(letters.begin(), letters.end(), [&](const auto& list) { return std::any_of(list.begin(), list.end(), [&](const Seen& s) { return SameBox(s.found, box); }); });
++    };
++    const bool three_are_enough = there == 3 && (flipped ? a && y : x || y) && has(now.found) == 3;
++    if (there < 4 && !two_are_enough && !three_are_enough) {
+       std::lock_guard lock(button_search.mutex);
+       auto& waiting = button_search.search.waiting;
+       if (there > waiting.letters.size()) {
+@@ -403,6 +430,7 @@
+     for (const auto& list : letters)
+       for (const Seen& s : list) Replace(s, flipped, changed);
+     waiting_.erase(kind);
++    ReplaceByColour(Kind(t), changed);
+     return changed;
+   }
+   return changed;
+@@ -438,6 +466,22 @@
+ }
+ 
+ }  // namespace
++
++void ButtonIcons::ReplaceByColour(u32 kind, Ranges& changed) {
++  const auto found = coloured_.find(kind);
++  if (found == coloured_.end() || !kinds_.contains(kind)) return;
++  Coloured& coloured = found->second;
++  if (std::count(coloured.certain.begin(), coloured.certain.end(), true) < 2) return;
++  std::erase_if(coloured.unsure, [&](Coloured::Unsure& u) {
++    u64& first = coloured.by_colour[u.letter];
++    if (coloured.certain[u.letter] || (first && first != u.seen.sum) || !SameBox(u.seen.found, coloured.box)) return false;
++    first = u.seen.sum;
++    u.seen.found.letter = kLetters[u.letter], u.seen.found.flipped = false;
++    others_.erase(u.seen.sum), settled_.erase(u.stored);
++    Replace(u.seen, false, changed);
++    return true;
++  });
++}
+ 
+ void ButtonIcons::LookInSheet(const Texture& t, Ranges& changed) {
+   const auto clear = ClearPart(memory_, t);
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -52,7 +52,8 @@
+ /// Every small texture is looked at once when it is loaded. Nothing is changed until all four letters were seen in textures of one size and
+ /// format: one round picture with an A in it can be anything, four of one kind are the buttons. Then their pixels in the title's memory are
+ /// drawn anew. The kinds that were found can be kept in a file, so that the next start does not have to see all four again.
+-/// Two of them are enough when they have their usual colours and one is X or Y. Some titles keep all pictures upside down, which is a kind of
++/// Two of them are enough when they have their usual colours and one is X or Y, and three without colours. The others then only need the same
++/// size and their colour, as letters can have unusual shapes. Some titles keep all pictures upside down, which is a kind of
+ /// its own.
+ /// A larger texture can hold the buttons among other things. They are found there as a set, and nothing else in it is changed.
+ class ButtonIcons {
+@@ -97,12 +98,27 @@
+   static u64 SheetKind(const Texture& texture, bool flipped);
+   void Keep(u64 kind);
+   bool Replace(const Seen& seen, bool flipped, Ranges& changed);
++  /// Changes the buttons of a kind that are known by their colour alone, once two others are certain.
++  void ReplaceByColour(u32 kind, Ranges& changed);
+   void LookInSheet(const Texture& texture, Ranges& changed);
+ 
+   IPhysicalMemory& memory_;
+   std::string file_;
+   std::unordered_set<u64> kinds_;  // sizes and formats of which all four were seen, or enough
+   std::unordered_map<u32, std::array<std::vector<Seen>, 4>> waiting_;
++  /// The coloured buttons of a kind, upright.
++  struct Coloured {
++    struct Unsure {
++      Seen seen;
++      u64 stored;
++      size_t letter;
++    };
++    std::array<bool, 4> certain{};
++    button_icons::Found box;           // of a certain one
++    std::array<u64, 4> by_colour{};    // sums of those that were changed for their colour
++    std::vector<Unsure> unsure;
++  };
++  std::unordered_map<u32, Coloured> coloured_;
+   std::unordered_set<u64> drawn_;   // sums of the pictures drawn here: a cross looks like an X
+   std::unordered_set<u64> others_;  // sums of pictures that are no buttons
+   std::unordered_set<u64> settled_; // sums of the memory of pictures that are in one of these two
+--- a/src/gpu/xenos/pipeline/texture/button_letter.h
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -436,6 +436,8 @@
+ /// letters are certain, the fourth only has to fit best. Some titles put their letters and buttons into such a picture when they need them, so that it never holds all four.
+ /// There two are enough, in the usual colours and with clear letters, when no other sign of that size has such a colour. In a picture that is
+ /// "known" to hold buttons, upright or upside down, a single one is enough.
++/// Buttons that touch each other are found when they stand in the cells of a grid, side by side in the order A, B, X and Y and in the usual
++/// colours. Order, colours and size prove them, so two certain letters are enough.
+ /// "colours" gets the letter that usually has the colour of each round thing, or -1.
+ inline std::vector<std::vector<Found>> FindSets(const std::vector<Rgba>& pixels, u32 width, u32 height, std::array<bool, 2> known = {}, std::vector<int>* colours = nullptr) {
+   struct Button {
+@@ -567,6 +569,51 @@
+       set.push_back(f);
+     }
+     sets.push_back(set);
++  }
++  for (u32 cell = 16; sets.empty() && cell <= 128 && cell * 4 <= width; cell += cell < 64 ? 4 : 16) {
++    // A disc leaves the corners of its cell clear. That is quickly seen.
++    const auto round = [&](u32 left, u32 top) {
++      const auto solid = [&](u32 x, u32 y) { return pixels[(top + y) * width + left + x].a >= 128; };
++      const u32 in = cell / 5, end = cell - 1;
++      return !solid(0, 0) && !solid(end, 0) && !solid(0, end) && !solid(end, end) && solid(in, in) && solid(end - in, in) && solid(in, end - in) && solid(end - in, end - in);
++    };
++    for (u32 top = 0; sets.empty() && top + cell <= height; top += cell)
++      for (u32 left = 0; sets.empty() && left + cell * 4 <= width; left += cell) {
++        if (!round(left, top) || !round(left + cell, top) || !round(left + 2 * cell, top) || !round(left + 3 * cell, top)) continue;
++        std::vector<Button> row;
++        for (u32 k = 0; k < 4; ++k) {
++          std::vector<Rgba> own((cell + 4) * (cell + 4), Rgba{0, 0, 0, 0});
++          for (u32 i = 0; i < cell * cell; ++i)
++            if (const Rgba& p = pixels[(top + i / cell) * width + left + k * cell + i % cell]; p.a >= 128) own[(i / cell + 2) * (cell + 4) + i % cell + 2] = p;
++          if (UsualLetter(own) != static_cast<int>(k)) break;
++          const Found at = Recognise(own, cell + 4, cell + 4, true);
++          if (!at.right) break;
++          const u32 w = at.right - at.left + 4, h = at.bottom - at.top + 4;
++          if (k && (std::abs(static_cast<int>(at.left - row[0].at.left)) > 1 || std::abs(static_cast<int>(at.top - row[0].at.top)) > 1 || std::abs(static_cast<int>(at.right - row[0].at.right)) > 1 || std::abs(static_cast<int>(at.bottom - row[0].at.bottom)) > 1)) break;
++          Button b{at, std::vector<Rgba>(w * h, Rgba{0, 0, 0, 0}), static_cast<int>(k)};
++          for (u32 i = 0; i < w * h; ++i)
++            if (const u32 x = at.left - 2 + i % w, y = at.top - 2 + i / w; x < cell + 4 && y < cell + 4) b.alone[i] = own[y * (cell + 4) + x];
++          row.push_back(std::move(b));
++        }
++        if (row.size() < 4) continue;
++        // A and Y tell which way up they are.
++        std::array<float, 2> looks{};
++        for (const bool flipped : {false, true})
++          for (size_t k : {0, 3}) {
++            const u32 w = row[k].at.right - row[k].at.left + 4, h = row[k].at.bottom - row[k].at.top + 4;
++            looks[flipped] += Recognise(flipped ? Flip(row[k].alone, w, h) : row[k].alone, w, h, true).scores[k];
++          }
++        const bool flipped = looks[1] > looks[0];
++        if (std::count_if(row.begin(), row.end(), [&](Button& b) { return judge(b, flipped, true).fits; }) < 2) continue;
++        std::vector<Found> set;
++        for (u32 k = 0; k < 4; ++k) {
++          Found f = row[k].at;
++          f.left += left + k * cell - 2, f.right += left + k * cell - 2, f.top += top - 2, f.bottom += top - 2;
++          f.letter = "ABXY"[k], f.flipped = flipped;
++          set.push_back(f);
++        }
++        sets.push_back(set);
++      }
+   }
+   return sets;
+ }
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -95,6 +95,8 @@
+     title_debug_output.cpp
+     stfs_device_registry.cpp
+     title_state.cpp
++    movie_buttons.cpp
++    movie_shapes.cpp
+     thread_state.cpp
+     kernel_thread.cpp
+     thread_registry.cpp
+--- a/src/kernel/movie_buttons.cpp
++++ b/src/kernel/movie_buttons.cpp
+@@ -0,0 +1,531 @@
++/**
++ * @file        kernel/movie_buttons.cpp
++ *
++ * Many titles draw their menus with Scaleform, a player for Flash movies. Its movies often hold the buttons of every console the title was made
++ * for, each under a name. When the title opens a movie, the rest of it is read at once, and the buttons get each other's name. The title then
++ * asks for its A and gets the cross. In a movie without buttons of another console, the shapes of A, B, X and Y are drawn anew
++ * (movie_shapes.cpp). The files of the title stay as they are.
++ */
++
++#include "kernel/movie_buttons.h"
++#include "kernel/movie_shapes.h"
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <set>
++#include <unordered_map>
++#include <utility>
++
++#include <rex/kernel/function_dispatcher.h>
++#include <rex/kernel/heap.h>
++#include <rex/logging/log_category.h>
++#include <rex/memory.h>
++#include <rex/ppc/context.h>
++
++namespace rex::kernel {
++namespace movie_buttons {
++namespace {
++
++u32 Little(const u8* p, int bytes) {
++  u32 v = 0;
++  for (int i = bytes; i--;) v = v << 8 | p[i];
++  return v;
++}
++u32 Big(const u8* p) { return static_cast<u32>(p[0]) << 24 | static_cast<u32>(p[1]) << 16 | static_cast<u32>(p[2]) << 8 | p[3]; }
++
++struct Tag {
++  u32 type;
++  size_t body, size;
++};
++/// The tag at "at". Its body can lie outside the bytes, its head cannot.
++std::optional<Tag> ReadTag(std::span<const u8> bytes, size_t at) {
++  if (at + 2 > bytes.size()) return {};
++  const u32 head = Little(&bytes[at], 2);
++  Tag tag{head >> 6, at + 2, head & 63};
++  if (tag.size == 63) {
++    if (at + 6 > bytes.size()) return {};
++    tag.size = Little(&bytes[at + 2], 4), tag.body += 4;
++  }
++  return tag;
++}
++
++constexpr u32 kExport = 56;
++
++}  // namespace
++
++std::optional<ButtonName> ParseButtonName(std::string_view name) {
++  std::string rest(name);
++  for (char& c : rest) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++  ButtonName out{};
++  constexpr std::pair<const char*, bool> kConsoles[] = {{"xbox360", true}, {"xbox_360", true}, {"xb360", true}, {"x360", true},
++                                                        {"xbox", true},    {"360", true},      {"ps3", false},  {"playstation3", false}, {"playstation", false}};
++  bool found = false;
++  for (const auto& [console, xbox] : kConsoles) {
++    const size_t at = rest.find(console);
++    if (at == std::string::npos) continue;
++    rest.replace(at, std::strlen(console), "#"), out.xbox = xbox, found = true;
++    break;
++  }
++  if (!found) return {};
++  // The words of the name. Exactly one of them is the button, "#" stands for the console.
++  size_t start = 0, buttons = 0;
++  const auto word_end = [&](size_t i) { return i == rest.size() || !std::isalnum(static_cast<unsigned char>(rest[i])); };
++  for (size_t i = 0; i <= rest.size(); ++i) {
++    if (!word_end(i)) continue;
++    std::string_view word(rest.data() + start, i - start);
++    std::string_view core = word;
++    for (std::string_view more : {"button", "btn"}) {
++      if (core.size() > more.size() && core.ends_with(more)) core.remove_suffix(more.size());
++      if (core.size() > more.size() && core.starts_with(more)) core.remove_prefix(more.size());
++    }
++    char button = 0;
++    if (core == "a" || core == "b" || core == "x" || core == "y") button = core[0];
++    if (!out.xbox) {
++      if (core == "cross") button = 'c';
++      if (core == "circle" || core == "o") button = 'o';
++      if (core == "square") button = 's';
++      if (core == "triangle") button = 't';
++    }
++    if (button) {
++      out.button = button, ++buttons;
++      out.style += word.substr(0, static_cast<size_t>(core.data() - word.data())), out.style += '*', out.style += word.substr(static_cast<size_t>(core.data() - word.data()) + core.size());
++    } else {
++      out.style += word;
++    }
++    if (i < rest.size() && rest[i] != ' ' && rest[i] != '_' && rest[i] != '-') out.style += rest[i];
++    start = i + 1;
++  }
++  if (buttons != 1) return {};
++  return out;
++}
++
++int SwapButtonNames(std::vector<u8>& tags) {
++  struct Place {
++    size_t tag, at, length;  // of the name, without its end
++  };
++  std::map<std::string, std::array<std::map<char, Place>, 2>> sets;  // by style, first the PlayStation's
++  const auto first = ReadTag(tags, 0);
++  if (!first) return 0;
++  for (size_t at = first->body + first->size;;) {
++    const auto tag = ReadTag(tags, at);
++    if (!tag || !tag->type || tag->body + tag->size > tags.size()) break;
++    if (tag->type == kExport && tag->size >= 2) {
++      const size_t end = tag->body + tag->size;
++      size_t p = tag->body + 2;
++      for (u32 n = Little(&tags[tag->body], 2); n-- && p + 2 < end;) {
++        const auto* zero = static_cast<const u8*>(std::memchr(&tags[p + 2], 0, end - p - 2));
++        if (!zero) break;
++        const size_t length = static_cast<size_t>(zero - &tags[p + 2]);
++        if (const auto name = ParseButtonName({reinterpret_cast<const char*>(&tags[p + 2]), length})) sets[name->style][name->xbox].emplace(name->button, Place{at, p + 2, length});
++        p += 2 + length + 1;
++      }
++    }
++    at = tag->body + tag->size;
++  }
++  struct Change {
++    Place at;
++    std::vector<u8> name;
++  };
++  std::vector<Change> changes;
++  int swapped = 0;
++  for (auto& [style, set] : sets) {
++    auto& [ps, xbox] = set;
++    // "X" can be the cross, or the button in the place of the X. The other names of the set tell which.
++    const bool shapes = ps.contains('c') || ps.contains('o') || ps.contains('s') || ps.contains('t');
++    const bool letters = ps.contains('a') || ps.contains('b') || ps.contains('y');
++    if (shapes == letters) continue;
++    const std::string_view of = !shapes ? "abxy" : ps.contains('c') ? "cost" : "xost";
++    for (int i = 0; i < 4; ++i) {
++      const auto x = xbox.find("abxy"[i]), p = ps.find(of[static_cast<size_t>(i)]);
++      if (x == xbox.end() || p == ps.end()) continue;
++      const Place a = x->second, b = p->second;
++      const auto copy = [&](const Place& from) { return std::vector<u8>(tags.begin() + static_cast<std::ptrdiff_t>(from.at), tags.begin() + static_cast<std::ptrdiff_t>(from.at + from.length)); };
++      changes.push_back({a, copy(b)}), changes.push_back({b, copy(a)});
++      ++swapped;
++    }
++  }
++  if (!swapped) return 0;
++  // Names have several lengths, so tags change their size. All of them together stay as long as before.
++  std::ranges::sort(changes, {}, [](const Change& c) { return c.at.at; });
++  std::vector<u8> out;
++  out.reserve(tags.size());
++  size_t from = 0;
++  for (size_t i = 0; i < changes.size();) {
++    const size_t at = changes[i].at.tag;
++    const Tag tag = *ReadTag(tags, at);
++    size_t size = tag.size, end = i;
++    for (; end < changes.size() && changes[end].at.tag == at; ++end) size = size - changes[end].at.length + changes[end].name.size();
++    const bool long_form = tag.body - at == 6;
++    if (!long_form && size >= 63) return 0;
++    out.insert(out.end(), tags.begin() + static_cast<std::ptrdiff_t>(from), tags.begin() + static_cast<std::ptrdiff_t>(at));
++    const u32 head = kExport << 6 | (long_form ? 63 : static_cast<u32>(size));
++    out.push_back(static_cast<u8>(head)), out.push_back(static_cast<u8>(head >> 8));
++    if (long_form)
++      for (int k = 0; k < 4; ++k) out.push_back(static_cast<u8>(size >> (8 * k)));
++    from = tag.body;
++    for (; i < end; ++i) {
++      out.insert(out.end(), tags.begin() + static_cast<std::ptrdiff_t>(from), tags.begin() + static_cast<std::ptrdiff_t>(changes[i].at.at));
++      out.insert(out.end(), changes[i].name.begin(), changes[i].name.end());
++      from = changes[i].at.at + changes[i].at.length;
++    }
++  }
++  out.insert(out.end(), tags.begin() + static_cast<std::ptrdiff_t>(from), tags.end());
++  if (out.size() != tags.size()) return 0;
++  tags = std::move(out);
++  return swapped;
++}
++
++std::optional<size_t> FindEnd(std::span<const u8> tags, size_t& at) {
++  while (const auto tag = ReadTag(tags, at)) {
++    const size_t next = tag->body + tag->size;
++    if (next > tags.size()) return {};
++    at = next;
++    if (!tag->type) return next;
++  }
++  return {};
++}
++
++std::optional<Player> FindPlayer(std::span<const u8> image, u32 image_base, u32 code_base, u32 code_size) {
++  const size_t words = image.size() / 4;
++  const auto word = [&](size_t i) { return Big(&image[i * 4]); };
++  const auto is_code = [&](u32 a) { return a >= code_base && a - code_base < code_size && !(a & 3); };
++  const auto code_word = [&](u32 a) { return a >= image_base && a - image_base + 4 <= image.size() ? Big(&image[a - image_base]) : 0; };
++  // The shapes of all versions of Flash have one function, and nothing else has it.
++  const auto fits = [&](const auto& of) {
++    const u32 shape = of(2);
++    if (!is_code(shape) || of(22) != shape || of(32) != shape || !is_code(of(kExport)) || !is_code(of(26)) || !is_code(of(39)) || of(kExport) == of(39)) return false;
++    for (u32 tag : {1u, 3u, 16u, 23u, 25u, 27u})
++      if (of(tag)) return false;
++    for (u32 tag = 0; tag < 60; ++tag) {
++      if (tag != 2 && tag != 22 && tag != 32 && of(tag) == shape) return false;
++      if (of(tag) && !is_code(of(tag))) return false;
++    }
++    return true;
++  };
++  // Tags without use have a function that returns at once. The title shares it with many other places, which call it with anything.
++  const auto does_something = [&](u32 a) {
++    for (u32 k = 0; k < 4; ++k)
++      if (code_word(a + 4 * k) == 0x4E800020) return false;
++    return true;
++  };
++  Player player;
++  int found = 0;
++  constexpr u32 kTags = 92;
++  for (size_t i = 0; i + kTags <= words; ++i) {
++    const u32 shape = word(i + 2);
++    if (!is_code(shape) || word(i + 22) != shape || word(i + 32) != shape || !fits([&](u32 tag) { return word(i + tag); })) continue;
++    if (++found > 1) return {};
++    for (u32 tag = 0; tag < kTags; ++tag)
++      if (const u32 f = word(i + tag); is_code(f) && does_something(f)) player.loaders.emplace_back(tag, f);
++  }
++  const auto op = [](u32 w) { return w >> 26; };
++  const auto d = [](u32 w) { return w >> 21 & 31; };
++  const auto a = [](u32 w) { return w >> 16 & 31; };
++  const auto offset = [](u32 w) { return static_cast<rex::i32>(static_cast<rex::i16>(w & 0xFFFF)); };
++  constexpr u32 kAddi = 14, kLis = 15, kBranch = 18, kLwz = 32;
++  const auto call_to = [&](u32 at) -> u32 {  // the target of a call, or 0
++    const u32 w = code_word(at);
++    if (op(w) != kBranch || !(w & 1)) return 0;
++    const u32 far = w & 0x03FFFFFC;
++    return at + far - ((far & 0x02000000) << 1);
++  };
++  if (found) {
++    // The function that reads two bytes tells where the stream is and what it looks like.
++    const u32 loader = std::ranges::find(player.loaders, kExport, &std::pair<u32, u32>::first)->second;
++    for (u32 at = loader; at < loader + 64; at += 4) {
++      const u32 read = call_to(at);
++      if (!is_code(read)) continue;
++      std::vector<std::pair<u32, u32>> loads;  // from which register, and the offset
++      u32 other = 0, own = 0, stream = 0;
++      for (u32 k = read; k < read + 23 * 4; k += 4) {
++        const u32 w = code_word(k);
++        if (!other && op(w) == kLwz && a(w) == 3) other = static_cast<u32>(offset(w)), stream = d(w);
++        else if (other && !own && op(w) == kAddi && a(w) == 3 && d(w) == stream) own = static_cast<u32>(offset(w));
++        else if (own && op(w) == kLwz && a(w) == stream) loads.emplace_back(a(w), static_cast<u32>(offset(w)));
++      }
++      if (loads.size() < 4 || loads[0].second != loads[1].second + 4 || loads[2].second != loads[1].second || loads[3].second <= loads[0].second) continue;
++      player.other = other, player.own = own, player.file = 16, player.position = loads[1].second, player.size = loads[0].second, player.buffer = loads[3].second;
++      return player;
++    }
++    return {};
++  }
++  // Version 2 adds each function with a call: the tag in r5, and the function's address put together shortly before.
++  std::map<u32, std::map<u32, u32>> tables;  // by the function that is called
++  for (u32 at = code_base; at + 4 <= code_base + code_size; at += 4) {
++    if (code_word(at) >> 16 != 0x38A0) continue;  // li r5, tag
++    const u32 tag = code_word(at) & 0xFFFF;
++    if (tag >= kTags) continue;
++    u32 adder = 0, function = 0;
++    for (u32 k = at + 4; k < at + 48 && !adder; k += 4) adder = call_to(k);
++    if (!adder) continue;
++    for (u32 k = at - 8; k < at + 12 && !function; k += 4) {
++      const u32 w = code_word(k);
++      if (op(w) != kAddi || a(w) != d(w) || !a(w)) continue;
++      for (u32 j = k - 4; j >= k - 20 && !function; j -= 4)
++        if (const u32 high = code_word(j); op(high) == kLis && !a(high) && d(high) == a(w)) {
++          const u32 address = (high << 16) + static_cast<u32>(offset(w));
++          if (is_code(address)) function = address;
++        }
++    }
++    if (function) tables[adder].emplace(tag, function);
++  }
++  for (const auto& [adder, table] : tables) {
++    if (!fits([&](u32 tag) { const auto f = table.find(tag); return f == table.end() ? 0 : f->second; })) continue;
++    player.old = true, player.file = 8, player.position = 28, player.size = 32, player.buffer = 40;
++    for (const auto& [tag, f] : table)
++      if (does_something(f)) player.loaders.emplace_back(tag, f);
++    return player;
++  }
++  return {};
++}
++
++}  // namespace movie_buttons
++
++namespace {
++
++using namespace movie_buttons;
++
++enum Slot : u32 { kDestroy = 0, kTell = 4, kLongTell = 5, kRead = 10, kSkip = 11, kAvailable = 12, kSeek = 14, kLongSeek = 15, kSlots = 32 };
++
++/// The part of a movie's file that was read ahead. After it the file goes on by itself.
++struct Ahead {
++  u32 methods = 0;  // the file's own ones
++  u32 start = 0;    // where the bytes begin in the file
++  size_t at = 0;
++  std::vector<u8> bytes;
++};
++
++/// A function of the title that reads tags.
++struct Loader {
++  ::PPCFunc* function = nullptr;
++  std::set<u32> tags;
++};
++constexpr size_t kMostLoaders = 92;
++
++struct State {
++  FunctionDispatcher* dispatcher = nullptr;
++  GuestAddressSpace* memory = nullptr;
++  Player player;
++  std::array<Loader, kMostLoaders> loaders;
++  std::array<u32, kSlots> own{};                // addresses of the functions below
++  std::mutex mutex;                             // for the rest
++  std::unordered_map<u32, u32> methods;         // a file's own ones to those with the functions below
++  std::set<u32> changed_methods;
++  std::unordered_map<u32, Ahead> files;
++};
++State* state = nullptr;
++
++u8* At(u8* base, u32 address) { return rex::memory::GuestPtr<u8*>(base, address); }
++u32 Load(u8* base, u32 address) { return Big(At(base, address)); }
++void Store(u8* base, u32 address, u32 v) {
++  u8* p = At(base, address);
++  p[0] = static_cast<u8>(v >> 24), p[1] = static_cast<u8>(v >> 16), p[2] = static_cast<u8>(v >> 8), p[3] = static_cast<u8>(v);
++}
++
++/// Calls a method of a file and leaves the registers as they were.
++u64 Call(PPCContext& ctx, u8* base, u32 methods, Slot slot, u32 file, u64 r4 = 0, u64 r5 = 0) {
++  ::PPCFunc* f = state->dispatcher->GetFunction(Load(base, methods + 4 * slot));
++  if (!f) return 0;
++  const PPCContext before = ctx;
++  ctx.r1.u64 = ctx.r1.u32 - 256;
++  Store(base, ctx.r1.u32, before.r1.u32);
++  ctx.r3.u64 = file, ctx.r4.u64 = r4, ctx.r5.u64 = r5;
++  f(ctx, base);
++  const u64 result = ctx.r3.u64;
++  ctx = before;
++  return result;
++}
++
++/// Reads the rest of the movie when a loader is called for the first time with its stream.
++void ReadAhead(PPCContext& ctx, u8* base, u32 stream, u32 type) {
++  const Player& p = state->player;
++  const u32 file = Load(base, stream + p.file), position = Load(base, stream + p.position), size = Load(base, stream + p.size);
++  if (!file || !state->memory->IsAddressMapped(file) || position > size || size > 0x10000 || position < 2) return;
++  const u32 methods = Load(base, file);
++  {
++    std::lock_guard lock(state->mutex);
++    if (state->changed_methods.contains(methods)) return;
++  }
++  if (!state->memory->IsAddressMapped(methods) || !state->dispatcher->GetFunction(Load(base, methods + 4 * kRead)) || !state->dispatcher->GetFunction(Load(base, methods + 4 * kTell))) return;
++  const u32 buffer = p.old ? stream + p.buffer : Load(base, stream + p.buffer);
++  if (!buffer || !state->memory->IsAddressMapped(buffer)) return;
++  // The head of the tag stands right before the position, unless the buffer was filled in between. Then the next tag will do.
++  u32 head = 0;
++  if (const u32 h = Little(At(base, buffer + position - 2), 2); h >> 6 == type && (h & 63) != 63) head = 2;
++  else if (position >= 6 && Little(At(base, buffer + position - 6), 2) == (type << 6 | 63)) head = 6;
++  if (!head) return;
++
++  Ahead ahead;
++  ahead.methods = methods;
++  const u8* begin = At(base, buffer + position - head);
++  ahead.bytes.assign(begin, begin + (size - position + head));
++  const size_t in_buffer = ahead.bytes.size();
++  ahead.start = Load(base, stream + p.size + 4) - static_cast<u32>(in_buffer);
++  constexpr u32 kPiece = 0x10000;
++  const u32 piece = state->memory->SystemHeapAlloc(kPiece);
++  if (!piece) return;
++  size_t at = 0;
++  while (!FindEnd(ahead.bytes, at) && ahead.bytes.size() < 64u << 20) {
++    const auto got = static_cast<rex::i32>(Call(ctx, base, methods, kRead, file, piece, kPiece));
++    if (got <= 0) break;
++    ahead.bytes.insert(ahead.bytes.end(), At(base, piece), At(base, piece) + std::min<u32>(static_cast<u32>(got), kPiece));
++  }
++  state->memory->SystemHeapFree(piece);
++  int swapped = SwapButtonNames(ahead.bytes);
++  if (!swapped) swapped = ReplaceShapes(ahead.bytes);
++  if (swapped) {
++    std::memcpy(At(base, buffer + position - head), ahead.bytes.data(), in_buffer);
++    REXSYS_INFO("PS5 buttons: changed {} in a movie of {} bytes", swapped, ahead.bytes.size());
++  }
++  ahead.at = in_buffer;
++
++  std::lock_guard lock(state->mutex);
++  u32& changed = state->methods[methods];
++  if (!changed) {
++    changed = state->memory->SystemHeapAlloc(4 * kSlots);
++    for (u32 i = 0; i < kSlots; ++i) Store(base, changed + 4 * i, state->own[i] ? state->own[i] : Load(base, methods + 4 * i));
++    state->changed_methods.insert(changed);
++  }
++  state->files[file] = std::move(ahead);
++  Store(base, file, changed);
++}
++
++/// The title calls this in place of one of its loaders, for each tag of a movie.
++template <size_t kNumber>
++void Load(PPCContext& ctx, u8* base) {
++  const Player& p = state->player;
++  const Loader& loader = state->loaders[kNumber];
++  // The first 64 KB are set aside, and reading them is an error.
++  const auto there = [&](u32 address) { return address >= 0x10000 && !(address & 3) && state->memory->IsAddressMapped(address); };
++  const u32 info = ctx.r4.u32;
++  u32 stream = ctx.r3.u32;
++  if (there(stream) && (p.old || there(info))) {
++    const u32 type = p.old ? info : Load(base, info);
++    if (loader.tags.contains(type)) {
++      if (!p.old) {
++        const u32 other = there(stream + p.other) ? Load(base, stream + p.other) : 0;
++        stream = other ? other : stream + p.own;
++      }
++      if (there(stream) && there(stream + p.buffer)) ReadAhead(ctx, base, stream, type);
++    }
++  }
++  loader.function(ctx, base);
++}
++
++template <size_t... kNumbers>
++constexpr std::array<::PPCFunc*, sizeof...(kNumbers)> Loads(std::index_sequence<kNumbers...>) {
++  return {&Load<kNumbers>...};
++}
++
++/// Runs "with" on what was read ahead of the file in r3. When that says no, the file is as it was before, and its own method does the work.
++template <Slot kSlot, typename F>
++void Method(PPCContext& ctx, u8* base, F with) {
++  const u32 file = ctx.r3.u32;
++  u32 methods = 0;
++  {
++    std::lock_guard lock(state->mutex);
++    const auto found = state->files.find(file);
++    if (found == state->files.end()) return;
++    if (with(found->second)) return;
++    methods = found->second.methods;
++    Store(base, file, methods);
++    state->files.erase(found);
++  }
++  if (::PPCFunc* f = state->dispatcher->GetFunction(Load(base, methods + 4 * kSlot))) f(ctx, base);
++}
++
++void Destroy(PPCContext& ctx, u8* base) {
++  Method<kDestroy>(ctx, base, [](Ahead&) { return false; });
++}
++
++template <Slot kSlot>
++void Tell(PPCContext& ctx, u8* base) {
++  Method<kSlot>(ctx, base, [&](Ahead& a) {
++    ctx.r3.u64 = a.start + a.at;
++    return true;
++  });
++}
++
++void Read(PPCContext& ctx, u8* base) {
++  // At the end of what was read ahead the file itself stands at the same place.
++  Method<kRead>(ctx, base, [&](Ahead& a) {
++    const size_t left = a.bytes.size() - a.at;
++    if (!left) return false;
++    const u32 n = static_cast<u32>(std::min<size_t>(left, static_cast<u32>(std::max(ctx.r5.s32, 0))));
++    std::memcpy(At(base, ctx.r4.u32), a.bytes.data() + a.at, n);
++    a.at += n, ctx.r3.u64 = n;
++    return true;
++  });
++}
++
++void Skip(PPCContext& ctx, u8* base) {
++  Method<kSkip>(ctx, base, [&](Ahead& a) {
++    const size_t left = a.bytes.size() - a.at;
++    if (!left) return false;
++    const u32 n = static_cast<u32>(std::min<size_t>(left, static_cast<u32>(std::max(ctx.r4.s32, 0))));
++    a.at += n, ctx.r3.u64 = n;
++    return true;
++  });
++}
++
++void Available(PPCContext& ctx, u8* base) {
++  Method<kAvailable>(ctx, base, [&](Ahead& a) {
++    if (a.at == a.bytes.size()) return false;
++    ctx.r3.u64 = a.bytes.size() - a.at;
++    return true;
++  });
++}
++
++template <Slot kSlot>
++void Seek(PPCContext& ctx, u8* base) {
++  Method<kSlot>(ctx, base, [&](Ahead& a) {
++    const rex::i64 by = kSlot == kSeek ? ctx.r4.s32 : ctx.r4.s64;
++    const rex::i64 to = by + (ctx.r5.u32 == 1 ? static_cast<rex::i64>(a.at) : -static_cast<rex::i64>(a.start));
++    if (ctx.r5.u32 > 1 || to < 0 || to > static_cast<rex::i64>(a.bytes.size())) {
++      if (ctx.r5.u32 == 1) ctx.r4.s64 = by + a.start + static_cast<rex::i64>(a.at), ctx.r5.u64 = 0;  // from the start, as the file stands elsewhere
++      return false;
++    }
++    a.at = static_cast<size_t>(to), ctx.r3.u64 = a.start + a.at;
++    return true;
++  });
++}
++
++}  // namespace
++
++void ShowPS5ButtonsInMovies(FunctionDispatcher& dispatcher, GuestAddressSpace& memory, u32 image_base, u32 image_size, u32 code_base, u32 code_size) {
++  const u8* image = memory.TranslateVirtual<const u8*>(image_base);
++  auto player = FindPlayer({image, image_size}, image_base, code_base, code_size);
++  if (!player) return;
++  static State title;
++  title.dispatcher = &dispatcher, title.memory = &memory;
++  title.methods.clear(), title.changed_methods.clear(), title.files.clear();
++  std::map<u32, std::set<u32>> functions;
++  for (const auto& [tag, address] : player->loaders) functions[address].insert(tag);
++  std::vector<std::pair<u32, ::PPCFunc*>> replaced;
++  constexpr auto kLoads = Loads(std::make_index_sequence<kMostLoaders>());
++  for (auto& [address, tags] : functions) {
++    ::PPCFunc* f = dispatcher.GetFunction(address);
++    if (!f || replaced.size() == kMostLoaders) continue;
++    title.loaders[replaced.size()] = {f, std::move(tags)};
++    replaced.emplace_back(address, kLoads[replaced.size()]);
++  }
++  title.own = {};
++  title.own[kDestroy] = dispatcher.AllocateThunk(&Destroy, 0);
++  title.own[kTell] = dispatcher.AllocateThunk(&Tell<kTell>, 0);
++  title.own[kLongTell] = dispatcher.AllocateThunk(&Tell<kLongTell>, 0);
++  title.own[kRead] = dispatcher.AllocateThunk(&Read, 0);
++  title.own[kSkip] = dispatcher.AllocateThunk(&Skip, 0);
++  title.own[kAvailable] = dispatcher.AllocateThunk(&Available, 0);
++  title.own[kSeek] = dispatcher.AllocateThunk(&Seek<kSeek>, 0);
++  title.own[kLongSeek] = dispatcher.AllocateThunk(&Seek<kLongSeek>, 0);
++  title.player = std::move(*player);
++  state = &title;
++  for (const auto& [address, f] : replaced) dispatcher.SetFunction(address, f);
++  REXSYS_INFO("PS5 buttons: this title draws with Flash movies (version {} of the player), {} functions", title.player.old ? "2" : "3 or later", replaced.size());
++}
++
++}  // namespace rex::kernel
+--- a/src/kernel/movie_buttons.h
++++ b/src/kernel/movie_buttons.h
+@@ -0,0 +1,55 @@
++/**
++ * @file        kernel/movie_buttons.h
++ * @brief       PS5 buttons in place of A, B, X and Y in titles that draw them in Flash movies
++ */
++
++#pragma once
++
++#include <optional>
++#include <span>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::kernel {
++
++class FunctionDispatcher;
++class GuestAddressSpace;
++
++namespace movie_buttons {
++
++/// What the name of a symbol says: the button of which console, and the rest of the name.
++struct ButtonName {
++  bool xbox;
++  char button;        ///< 'a', 'b', 'x' or 'y', or for a PlayStation also 'c'ross, 'o' (circle), 's'quare and 't'riangle
++  std::string style;  ///< the name without console and button, to tell several sets apart
++};
++REX_KERNEL_API std::optional<ButtonName> ParseButtonName(std::string_view name);
++
++/// Gives the A, B, X and Y of the Xbox and the PlayStation buttons of the same set each other's name, in the tags of a movie. Only names in
++/// export tags change, never the number of bytes, and never the first tag.
++/// @return How many buttons changed.
++REX_KERNEL_API int SwapButtonNames(std::vector<u8>& tags);
++
++/// The length of the tags from "at" on, up to and with the end tag. Nothing when more bytes are needed.
++REX_KERNEL_API std::optional<size_t> FindEnd(std::span<const u8> tags, size_t& at);
++
++/// Where the player of a title keeps the stream of a movie, and the functions that read its tags.
++struct Player {
++  bool old = false;                              ///< version 2, which hands over the stream itself
++  u32 other = 0, own = 0;                        ///< version 3 and later: the place of the pointer to another stream, and of the own stream
++  u32 file = 0, position = 0, size = 0, buffer = 0;  ///< within the stream. "buffer" is the buffer itself in version 2, else its pointer
++  std::vector<std::pair<u32, u32>> loaders;      ///< tag and function
++};
++/// Looks for the player in the program of a title.
++REX_KERNEL_API std::optional<Player> FindPlayer(std::span<const u8> image, u32 image_base, u32 code_base, u32 code_size);
++
++}  // namespace movie_buttons
++
++/// Watches the movies that the title loads, when it has such a player. To be called when its program is in memory and before it runs.
++REX_KERNEL_API void ShowPS5ButtonsInMovies(FunctionDispatcher& dispatcher, GuestAddressSpace& memory, u32 image_base, u32 image_size, u32 code_base, u32 code_size);
++
++}  // namespace rex::kernel
+--- a/src/kernel/movie_shapes.cpp
++++ b/src/kernel/movie_shapes.cpp
+@@ -0,0 +1,401 @@
++/**
++ * @file        kernel/movie_shapes.cpp
++ *
++ * Some titles have no buttons of another console in their movies. Their A, B, X and Y are shapes: a round area with a letter. Each shape is
++ * drawn small here, and the search for buttons in pictures tells whether it is one. The new shape takes no more bytes than the old one, so
++ * nothing in the movie moves.
++ */
++
++#include "kernel/movie_shapes.h"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <utility>
++
++#include "gpu/xenos/pipeline/texture/button_letter.h"
++
++namespace rex::kernel::movie_buttons {
++namespace {
++
++using gpu::button_icons::Rgba;
++
++/// Reads bits from the highest on, as shapes have them. After the end everything is 0 and "bad" is set.
++struct BitReader {
++  std::span<const u8> bytes;
++  size_t at = 0;  // in bits
++  bool bad = false;
++
++  u32 Get(u32 n) {
++    u32 v = 0;
++    for (; n--; ++at) {
++      if (at / 8 >= bytes.size()) bad = true;
++      v = v << 1 | (bad ? 0u : bytes[at / 8] >> (7 - at % 8) & 1u);
++    }
++    return v;
++  }
++  i32 Signed(u32 n) {
++    const u32 v = Get(n);
++    return n && v >> (n - 1) ? static_cast<i32>(static_cast<rex::i64>(v) - (rex::i64{1} << n)) : static_cast<i32>(v);
++  }
++  void Align() { at = (at + 7) / 8 * 8; }
++  u32 Byte() { return Align(), Get(8); }
++  u32 Short() {
++    const u32 low = Byte();
++    return low | Byte() << 8;
++  }
++};
++
++struct Rect {
++  i32 left = 0, right = 0, top = 0, bottom = 0;
++};
++Rect ReadRect(BitReader& in) {
++  in.Align();
++  const u32 n = in.Get(5);
++  Rect r;
++  r.left = in.Signed(n), r.right = in.Signed(n), r.top = in.Signed(n), r.bottom = in.Signed(n);
++  in.Align();
++  return r;
++}
++void SkipMatrix(BitReader& in) {
++  in.Align();
++  for (int i = 0; i < 2; ++i)
++    if (in.Get(1)) in.at += 2 * in.Get(5);
++  in.at += 2 * in.Get(5);
++  in.Align();
++}
++
++/// The version of a shape's tag, or 0 for another tag.
++u32 VersionOf(u32 type) { return type == 2 ? 1 : type == 22 ? 2 : type == 32 ? 3 : type == 83 ? 4 : 0; }
++
++struct Point {
++  float x, y;
++};
++struct Edge {
++  Point a, b;
++  u32 left, right;  // the areas on both sides
++};
++struct Colour {
++  float r, g, b, a;
++};
++/// Areas and edges that belong together. A later one lies on top.
++struct Group {
++  std::vector<Colour> fills;
++  std::vector<Edge> edges;
++};
++
++Colour ReadColour(BitReader& in, u32 version) {
++  Colour c{};
++  c.r = static_cast<float>(in.Byte()), c.g = static_cast<float>(in.Byte()), c.b = static_cast<float>(in.Byte());
++  c.a = version >= 3 ? static_cast<float>(in.Byte()) / 255 : 1;
++  return c;
++}
++
++/// Colours of areas and lines. False when there is a picture in it, or something unknown.
++bool ReadStyles(BitReader& in, u32 version, Group& group) {
++  const auto read_fill = [&](Colour& out) {
++    const u32 kind = in.Byte();
++    if (!kind) return out = ReadColour(in, version), true;
++    if (kind != 0x10 && kind != 0x12 && kind != 0x13) return false;
++    SkipMatrix(in);
++    const u32 count = in.Byte() & 15;
++    // The middle of its colours stands for a gradient.
++    out = {};
++    for (u32 i = 0; i < count; ++i) {
++      in.Byte();
++      const Colour c = ReadColour(in, version);
++      const float part = 1 / static_cast<float>(count);
++      out.r += c.r * part, out.g += c.g * part, out.b += c.b * part, out.a += c.a * part;
++    }
++    if (kind == 0x13) in.Short();
++    return true;
++  };
++  const auto read_count = [&] {
++    const u32 n = in.Byte();
++    return n == 255 ? in.Short() : n;
++  };
++  for (u32 n = read_count(); n-- && !in.bad;)
++    if (!read_fill(group.fills.emplace_back())) return false;
++  for (u32 n = read_count(); n-- && !in.bad;) {
++    in.Short();
++    if (version < 4) {
++      ReadColour(in, version);
++      continue;
++    }
++    in.Align();
++    in.Get(2);
++    const u32 join = in.Get(2);
++    const bool filled = in.Get(1);
++    in.Get(11);
++    if (join == 2) in.Short();
++    Colour unused{};
++    if (!filled) ReadColour(in, version);
++    else if (!read_fill(unused)) return false;
++  }
++  in.Align();
++  return !in.bad;
++}
++
++struct Shape {
++  Rect bounds;
++  std::vector<Group> groups;
++};
++
++std::optional<Shape> ReadShape(u32 version, std::span<const u8> body) {
++  BitReader in{body};
++  in.Short();
++  Shape shape;
++  shape.bounds = ReadRect(in);
++  // Buttons are round. This leaves out most shapes before anything else is read.
++  const i32 wide = shape.bounds.right - shape.bounds.left, tall = shape.bounds.bottom - shape.bounds.top;
++  if (in.bad || wide < 60 || tall < 60 || wide * 8 > tall * 9 || tall * 8 > wide * 9) return {};
++  if (version == 4) ReadRect(in), in.Byte();
++  if (!ReadStyles(in, version, shape.groups.emplace_back())) return {};
++  u32 fill_bits = in.Get(4), line_bits = in.Get(4), left = 0, right = 0;
++  float x = 0, y = 0;
++  const auto to = [&](Point p) {
++    if (left != right) shape.groups.back().edges.push_back({{x, y}, p, left, right});
++    x = p.x, y = p.y;
++  };
++  while (!in.bad) {
++    if (!in.Get(1)) {
++      const u32 flags = in.Get(5);
++      if (!flags) return in.bad ? std::nullopt : std::optional(std::move(shape));
++      if (flags & 1) {
++        const u32 n = in.Get(5);
++        x = static_cast<float>(in.Signed(n)), y = static_cast<float>(in.Signed(n));
++      }
++      if (flags & 2) left = in.Get(fill_bits);
++      if (flags & 4) right = in.Get(fill_bits);
++      if (flags & 8) in.Get(line_bits);
++      if (flags & 16) {
++        if (!ReadStyles(in, version, shape.groups.emplace_back())) return {};
++        fill_bits = in.Get(4), line_bits = in.Get(4), left = right = 0;
++      }
++      continue;
++    }
++    const bool straight = in.Get(1);
++    const u32 n = in.Get(4) + 2;
++    const auto next = [&] { return static_cast<float>(in.Signed(n)); };
++    if (straight) {
++      Point p{x, y};
++      if (in.Get(1)) p.x += next(), p.y += next();
++      else if (in.Get(1)) p.y += next();
++      else p.x += next();
++      to(p);
++      continue;
++    }
++    const Point a{x, y};
++    Point c = a;
++    c.x += next(), c.y += next();
++    Point b = c;
++    b.x += next(), b.y += next();
++    constexpr int kSteps = 4;
++    for (int i = 1; i <= kSteps; ++i) {
++      const float t = static_cast<float>(i) / kSteps, s = 1 - t;
++      to({s * s * a.x + 2 * s * t * c.x + t * t * b.x, s * s * a.y + 2 * s * t * c.y + t * t * b.y});
++    }
++  }
++  return {};
++}
++
++constexpr u32 kSide = 48;
++/// Real buttons reach 0.8 and more here, other round signs with something in them stay below 0.6.
++constexpr float kSure = 0.7f;
++
++/// Draws the areas on black, without lines. Everything that is covered is solid, so that a see-through button looks as it does on a dark ground.
++std::vector<Rgba> Draw(const Shape& shape) {
++  constexpr u32 kFine = 3;  // rows and columns in a pixel
++  constexpr u32 kAll = kSide * kFine;
++  std::vector<Colour> fine(kAll * kAll);
++  std::vector<bool> covered(kAll * kAll);
++  const Rect& r = shape.bounds;
++  const float left = static_cast<float>(r.left), top = static_cast<float>(r.top);
++  const float across = kAll / static_cast<float>(r.right - r.left), down = kAll / static_cast<float>(r.bottom - r.top);
++  std::vector<float> crossings;
++  for (const Group& group : shape.groups) {
++    for (u32 fill = 1; fill <= group.fills.size(); ++fill) {
++      const Colour& c = group.fills[fill - 1];
++      if (c.a <= 0) continue;
++      for (u32 row = 0; row < kAll; ++row) {
++        const float at = top + (static_cast<float>(row) + 0.5f) / down;
++        crossings.clear();
++        for (const Edge& e : group.edges)
++          if ((e.left == fill || e.right == fill) && (e.a.y > at) != (e.b.y > at)) crossings.push_back((e.a.x + (e.b.x - e.a.x) * (at - e.a.y) / (e.b.y - e.a.y) - left) * across);
++        std::ranges::sort(crossings);
++        for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
++          const u32 end = static_cast<u32>(std::clamp(crossings[i + 1] + 0.5f, 0.f, static_cast<float>(kAll)));
++          for (u32 x = static_cast<u32>(std::clamp(crossings[i] + 0.5f, 0.f, static_cast<float>(kAll))); x < end; ++x) {
++            Colour& p = fine[row * kAll + x];
++            p = {p.r + (c.r - p.r) * c.a, p.g + (c.g - p.g) * c.a, p.b + (c.b - p.b) * c.a, 1};
++          }
++        }
++      }
++    }
++  }
++  std::vector<Rgba> out(kSide * kSide);
++  for (u32 y = 0; y < kSide; ++y)
++    for (u32 x = 0; x < kSide; ++x) {
++      Colour sum{};
++      for (u32 k = 0; k < kFine * kFine; ++k) {
++        const Colour& p = fine[(y * kFine + k / kFine) * kAll + x * kFine + k % kFine];
++        sum.r += p.r, sum.g += p.g, sum.b += p.b, sum.a += p.a;
++      }
++      if (sum.a <= 0) continue;
++      out[y * kSide + x] = {static_cast<u8>(sum.r / sum.a), static_cast<u8>(sum.g / sum.a), static_cast<u8>(sum.b / sum.a), static_cast<u8>(sum.a * 255 / (kFine * kFine))};
++    }
++  return out;
++}
++
++struct BitWriter {
++  std::vector<u8> bytes;
++  u32 free = 0;  // bits left in the last byte
++  void Put(u32 v, u32 n) {
++    while (n--) {
++      if (!free) bytes.push_back(0), free = 8;
++      bytes.back() = static_cast<u8>(bytes.back() | (v >> n & 1) << --free);
++    }
++  }
++  void Signed(i32 v, u32 n) { Put(static_cast<u32>(v) & (n < 32 ? (1u << n) - 1 : ~0u), n); }
++  void Byte(u32 v) { free = 0, bytes.push_back(static_cast<u8>(v)); }
++};
++u32 BitsFor(std::initializer_list<i32> values) {
++  u32 n = 2;
++  for (const i32 v : values)
++    while (v < -(1 << (n - 1)) || v >= 1 << (n - 1)) ++n;
++  return n;
++}
++
++struct Pen {
++  BitWriter& out;
++  i32 x = 0, y = 0;
++  /// Starts an outline. It runs clockwise, with the area "right" inside of it.
++  void Start(i32 to_x, i32 to_y, u32 left, u32 right) {
++    const u32 n = BitsFor({to_x, to_y});
++    out.Put(0, 1), out.Put(0b00111, 5), out.Put(n, 5), out.Signed(to_x, n), out.Signed(to_y, n), out.Put(left, 2), out.Put(right, 2);
++    x = to_x, y = to_y;
++  }
++  void Line(i32 to_x, i32 to_y) {
++    const i32 dx = to_x - x, dy = to_y - y;
++    if (!dx && !dy) return;
++    const u32 n = BitsFor({dx, dy});
++    out.Put(0b11, 2), out.Put(n - 2, 4);
++    if (dx && dy) out.Put(1, 1), out.Signed(dx, n), out.Signed(dy, n);
++    else out.Put(dx ? 0b00 : 0b01, 2), out.Signed(dx ? dx : dy, n);
++    x = to_x, y = to_y;
++  }
++  void Curve(i32 c_x, i32 c_y, i32 to_x, i32 to_y) {
++    const u32 n = BitsFor({c_x - x, c_y - y, to_x - c_x, to_y - c_y});
++    out.Put(0b10, 2), out.Put(n - 2, 4), out.Signed(c_x - x, n), out.Signed(c_y - y, n), out.Signed(to_x - c_x, n), out.Signed(to_y - c_y, n);
++    x = to_x, y = to_y;
++  }
++};
++
++}  // namespace
++
++std::optional<ShapeButton> RecogniseShape(u32 type, std::span<const u8> body) {
++  const u32 version = VersionOf(type);
++  if (!version || body.size() < 60 || body.size() > 4000) return {};
++  const auto shape = ReadShape(version, body);
++  if (!shape) return {};
++  const auto pixels = Draw(*shape);
++  const auto found = gpu::button_icons::Recognise(pixels, kSide, kSide);
++  if (!found.letter) return {};
++  // The button has to be all there is in the shape.
++  if (found.left > 4 || found.top > 4 || found.right + 4 < kSide || found.bottom + 4 < kSide) return {};
++  const int usual = gpu::button_icons::UsualLetter(pixels);
++  return ShapeButton{found.letter, found.score, usual >= 0 && "ABXY"[usual] == found.letter};
++}
++
++bool DrawShape(u32 type, std::span<u8> body, char letter) {
++  const u32 version = VersionOf(type);
++  if (!version) return false;
++  BitReader in{body};
++  in.Short();
++  const Rect r = ReadRect(in);
++  if (in.bad) return false;
++  const float middle_x = static_cast<float>(r.left + r.right) / 2, middle_y = static_cast<float>(r.top + r.bottom) / 2;
++  const float radius = static_cast<float>(std::min(r.right - r.left, r.bottom - r.top)) / 2;
++  const auto at = [&](float x, float y) { return std::pair{static_cast<i32>(std::lround(middle_x + x * radius)), static_cast<i32>(std::lround(middle_y + y * radius))}; };
++
++  BitWriter out;
++  out.bytes.assign(body.begin(), body.begin() + 2);
++  const auto write_bounds = [&] {
++    const u32 n = BitsFor({r.left, r.right, r.top, r.bottom});
++    out.free = 0;
++    out.Put(n, 5), out.Signed(r.left, n), out.Signed(r.right, n), out.Signed(r.top, n), out.Signed(r.bottom, n);
++  };
++  write_bounds();
++  if (version == 4) write_bounds(), out.Byte(1);
++  out.Byte(2);
++  for (const u32 grey : {0u, 255u}) {
++    out.Byte(0), out.Byte(grey), out.Byte(grey), out.Byte(grey);
++    if (version >= 3) out.Byte(grey ? 255 : 0xBE);
++  }
++  out.Byte(0), out.free = 0;
++  out.Put(2, 4), out.Put(0, 4);
++
++  Pen pen{out};
++  const auto circle = [&](float size, u32 left, u32 right) {
++    constexpr int kParts = 8;
++    constexpr float kStep = 3.14159265f / kParts;
++    const auto on = [&](int half, float far) { return at(size * far * std::cos(kStep * static_cast<float>(half)), size * far * std::sin(kStep * static_cast<float>(half))); };
++    const auto [x, y] = on(0, 1);
++    pen.Start(x, y, left, right);
++    for (int i = 0; i < kParts; ++i) {
++      const auto [c_x, c_y] = on(2 * i + 1, 1 / std::cos(kStep));
++      const auto [to_x, to_y] = on((2 * i + 2) % (2 * kParts), 1);
++      pen.Curve(c_x, c_y, to_x, to_y);
++    }
++  };
++  const auto outline = [&](std::initializer_list<Point> points, u32 left, u32 right) {
++    const Point& last = *(points.end() - 1);
++    const auto [x, y] = at(last.x, last.y);
++    pen.Start(x, y, left, right);
++    for (const Point& p : points) {
++      const auto [to_x, to_y] = at(p.x, p.y);
++      pen.Line(to_x, to_y);
++    }
++  };
++  circle(1, 0, 1);
++  const auto square = [&](float s, u32 left, u32 right) { outline({{-s, -s}, {s, -s}, {s, s}, {-s, s}}, left, right); };
++  /// "s" is the distance of the sides from the middle.
++  const auto triangle = [&](float s, u32 left, u32 right) { outline({{0, -2 * s - 0.08f}, {1.732f * s, s - 0.08f}, {-1.732f * s, s - 0.08f}}, left, right); };
++  switch (letter) {
++    case 'A': {
++      constexpr float kEnd = 0.45f, kThick = 0.095f, a = kEnd + kThick / 2, b = kEnd - kThick / 2, c = kThick;
++      outline({{-b, -a}, {0, -c}, {b, -a}, {a, -b}, {c, 0}, {a, b}, {b, a}, {0, c}, {-b, a}, {-a, b}, {-c, 0}, {-a, -b}}, 1, 2);
++      break;
++    }
++    case 'B': circle(0.56f, 1, 2), circle(0.43f, 2, 1); break;
++    case 'X': square(0.47f, 1, 2), square(0.35f, 2, 1); break;
++    case 'Y': triangle(0.33f, 1, 2), triangle(0.2f, 2, 1); break;
++    default: return false;
++  }
++  out.Put(0, 6);
++  if (out.bytes.size() > body.size()) return false;
++  std::ranges::fill(std::ranges::copy(out.bytes, body.begin()).out, body.end(), u8{0});
++  return true;
++}
++
++int ReplaceShapes(std::span<u8> tags) {
++  int changed = 0;
++  bool first = true;
++  for (size_t at = 0; at + 2 <= tags.size();) {
++    const u32 head = tags[at] | static_cast<u32>(tags[at + 1]) << 8, type = head >> 6;
++    size_t body = at + 2, size = head & 63;
++    if (size == 63) {
++      if (at + 6 > tags.size()) break;
++      size = tags[at + 2] | static_cast<u32>(tags[at + 3]) << 8 | static_cast<u32>(tags[at + 4]) << 16 | static_cast<u32>(tags[at + 5]) << 24, body += 4;
++    }
++    if (!type || size > tags.size() - body) break;
++    if (!std::exchange(first, false)) {
++      const auto shape = tags.subspan(body, size);
++      if (const auto button = RecogniseShape(type, shape); button && button->usual && button->score >= kSure && DrawShape(type, shape, button->letter)) ++changed;
++    }
++    at = body + size;
++  }
++  return changed;
++}
++
++}  // namespace rex::kernel::movie_buttons
+--- a/src/kernel/movie_shapes.h
++++ b/src/kernel/movie_shapes.h
+@@ -0,0 +1,34 @@
++/**
++ * @file        kernel/movie_shapes.h
++ * @brief       PS5 buttons in place of A, B, X and Y that a Flash movie draws as shapes
++ */
++
++#pragma once
++
++#include <optional>
++#include <span>
++#include <vector>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::kernel::movie_buttons {
++
++/// What a shape looks like as a button.
++struct ShapeButton {
++  char letter;  ///< 'A', 'B', 'X' or 'Y'
++  float score;  ///< how well the letter fits, 1 being best
++  bool usual;   ///< in the colour that this button has on an Xbox controller
++};
++/// Looks whether a shape is a round button with one letter, and nothing else. "type" is its tag, "body" the tag without its head.
++REX_KERNEL_API std::optional<ShapeButton> RecogniseShape(u32 type, std::span<const u8> body);
++
++/// Writes the cross, circle, square or triangle over the shape of A, B, X or Y, in the same place and with the same number of bytes.
++/// @return False when the shape has too few bytes. It is unchanged then.
++REX_KERNEL_API bool DrawShape(u32 type, std::span<u8> body, char letter);
++
++/// Changes all buttons that are drawn as shapes in the tags of a movie. A button has to have its usual colour. The first tag never changes.
++/// @return How many shapes changed.
++REX_KERNEL_API int ReplaceShapes(std::span<u8> tags);
++
++}  // namespace rex::kernel::movie_buttons
+--- a/src/kernel/title_state.cpp
++++ b/src/kernel/title_state.cpp
+@@ -8,6 +8,7 @@
+ #include <rex/filesystem/mount.h>
+ #include <rex/filesystem/file_system.h>
+ #include "gpu/graphics_control.h"
++#include "kernel/movie_buttons.h"
+ #include <rex/kernel/types/thread.h>
+ #include <rex/ppc/mmio.h>
+ #include <rex/logging/log_category.h>
+@@ -587,6 +588,11 @@
+   if (image_ != nullptr && image_->GetImage().variant != nullptr) {
+     REXSYS_INFO("Variant {}, media ID {:08X}, disc {} of {}", image_->GetImage().variant, media_id,
+                 disc_number, disc_count);
++  }
++  if (image_ != nullptr && GetRuntimeSettings().ps5_movie_buttons.Get()) {
++    const rex::ppc::PPCImage& image = image_->GetImage();
++    ShowPS5ButtonsInMovies(*function_dispatcher_, *memory_, image.image_base, image.image_size,
++                           image.code_base, image.code_size);
+   }
+   REXSYS_DEBUG("  XEX image loaded successfully");
+   return Ok();
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -122,7 +122,7 @@
+ 
+ }  // namespace
+ 
+-REX_TEST_CASE_METHOD(Fixture, "Buttons without colours change only when all four letters were seen", "[gpu]") {
++REX_TEST_CASE_METHOD(Fixture, "Buttons without colours change only when three letters were seen", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
+   for (const bool tiled : {true, false}) {
+@@ -138,10 +138,11 @@
+           Put(title, textures[i], Button(letters[i], size, false));
+           before.push_back(Bytes(title, textures[i].base_address, textures[i].layout.base.level_data_extent_bytes));
+         }
+-        for (u32 i = 0; i < 3; ++i) CHECK(icons.Look(textures[i]).empty());
++        for (u32 i = 0; i < 2; ++i) CHECK(icons.Look(textures[i]).empty());
+         CHECK(icons.replaced() == 0);
+         CHECK(Bytes(title, textures[0].base_address, static_cast<u32>(before[0].size())) == before[0]);
+-        CHECK(icons.Look(textures[3]).size() == 4);
++        CHECK(icons.Look(textures[2]).size() == 3);
++        CHECK(icons.Look(textures[3]).size() == 1);
+         CHECK(icons.replaced() == 4);
+         std::vector<std::vector<u8>> after;
+         for (u32 i = 0; i < 4; ++i) {
+@@ -174,7 +175,7 @@
+   }
+   for (u32 i = 0; i < 4; ++i) {
+     Put(title, textures[i], Button(letters[i], 64, false));
+-    CHECK(icons.Look(textures[i]).size() == (i == 3 ? 4 : 0));
++    CHECK(icons.Look(textures[i]).size() == (i == 3 ? 1 : i == 2 ? 3 : 0));
+   }
+   CHECK(icons.replaced() == 4);
+ }
+@@ -185,7 +186,7 @@
+   ButtonIcons icons(title);
+   const char letters[] = {'A', 'B', 'X', 'Y'};
+   for (u32 i = 0; i < 4; ++i) {
+-    const auto t = Describe(kBase + i * kStride, i == 3 ? 32 : 64, Format::k_DXT4_5, true);
++    const auto t = Describe(kBase + i * kStride, i > 1 ? 32 : 64, Format::k_DXT4_5, true);
+     Put(title, t, Button(letters[i], t.width, false));
+     CHECK(icons.Look(t).empty());
+   }
+@@ -197,15 +198,15 @@
+   ButtonIcons icons(title);
+   auto& search = rex::gpu::button_search.search;
+   search = {};
+-  const char letters[] = {'A', 'B', 'X'};
+-  for (u32 i = 0; i < 3; ++i) {
++  const char letters[] = {'A', 'B'};
++  for (u32 i = 0; i < 2; ++i) {
+     const auto t = Describe(kBase + i * kStride, 64, Format::k_DXT4_5, true);
+     Put(title, t, Button(letters[i], 64, false));
+     CHECK(icons.Look(t).empty());
+   }
+-  CHECK(search.small == 3);
++  CHECK(search.small == 2);
+   CHECK(search.changed == 0);
+-  CHECK(search.waiting.letters == "ABX");
++  CHECK(search.waiting.letters == "AB");
+   CHECK(search.waiting.width == 64);
+   ButtonIcons::Pass(100, 30, Format::k_16_FLOAT);
+   ButtonIcons::Pass(100, 30, Format::k_16_FLOAT);
+@@ -222,14 +223,118 @@
+   for (u32 i = 0; i < 4; ++i) {
+     textures.push_back(Describe(kBase + i * kStride, 64, Format::k_DXT4_5, true));
+     Put(title, textures[i], Button(letters[i], 64, false));
+-    if (i < 3) CHECK(icons.Look(textures[i]).empty());
++    if (i < 2) CHECK(icons.Look(textures[i]).empty());
+   }
+   u8* first = rex::gpu::GetPhysicalForWrite(title, kBase, 4096);
+   std::memset(first, 0x5A, 4096);
+-  CHECK(icons.Look(textures[3]).size() == 3);
++  CHECK(icons.Look(textures[2]).size() == 2);
+   CHECK(Bytes(title, kBase, 4096) == std::vector<u8>(4096, 0x5A));
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "Three round signs are no buttons without X or Y, or when one is of another size", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const auto place = [&](u32 number, char letter, u32 size) {  // in a picture of 64x64
++    const auto t = Describe(kBase + number * kStride, 64, Format::k_8_8_8_8, true);
++    const auto button = Button(letter, size, false);
++    std::vector<Rgba> pixels(64 * 64, Rgba{0, 0, 0, 0});
++    for (u32 i = 0; i < size * size; ++i) pixels[((64 - size) / 2 + i / size) * 64 + (64 - size) / 2 + i % size] = button[i];
++    Put(title, t, pixels);
++    return icons.Look(t).size();
++  };
++  CHECK(place(0, 'A', 48) == 0);
++  CHECK(place(1, 'B', 48) == 0);
++  CHECK(place(2, 'A', 48) == 0);
++  CHECK(place(3, 'X', 36) == 0);
++  CHECK(place(4, 'Y', 48) == 5);
++}
++
++REX_TEST_CASE_METHOD(Fixture, "A small picture can hold the four buttons too", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const auto t = Describe(kBase, 128, Format::k_DXT4_5, true);
++  std::vector<Rgba> pixels(128 * 128, Rgba{0, 0, 0, 0});
++  for (u32 k = 0; k < 4; ++k) {
++    const auto button = Button("ABXY"[k], 32);
++    for (u32 i = 0; i < 32 * 32; ++i) pixels[i / 32 * 128 + k * 32 + i % 32] = button[i];
++  }
++  Put(title, t, pixels);
++  CHECK(icons.Look(t).size() == 1);
++  CHECK(icons.Look(t).empty());
++}
++
++/** One whose letter has a shape of its own: a thick bar. */
++std::vector<Rgba> OddButton(char letter, u32 size) {
++  auto pixels = Button(letter, size);
++  const Rgba ground = pixels[size / 2 * size + size / 10];
++  for (u32 i = 0; i < pixels.size(); ++i) {
++    if (!pixels[i].a) continue;
++    const u32 x = i % size * 100 / size, y = i / size * 100 / size;
++    pixels[i] = x >= 32 && x < 68 && y >= 22 && y < 78 ? Rgba{255, 255, 255, 255} : ground;
++  }
++  return pixels;
++}
++
++REX_TEST_CASE_METHOD(Fixture, "A button with an unusual letter changes for its colour when two others are certain", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  ButtonIcons icons(title);
++  const auto look = [&](u32 number, const std::vector<Rgba>& pixels) {
++    const auto t = Describe(kBase + number * kStride, 32, Format::k_8_8_8_8, true);
++    Put(title, t, pixels);
++    return icons.Look(t).size();
++  };
++  CHECK(look(0, OddButton('B', 32)) == 0);
++  CHECK(look(1, Button('A', 32)) == 0);
++  CHECK(look(2, Button('X', 32)) == 3);  // the two, and the B from before
++  CHECK(look(3, OddButton('B', 32)) == 1);  // once more, elsewhere
++  // Another thing in green is no second A, and another red one no second B.
++  CHECK(look(4, OddButton('A', 32)) == 0);
++  auto other = OddButton('B', 32);
++  other[16 * 32 + 16] = {0, 0, 0, 255};
++  CHECK(look(5, other) == 0);
++  CHECK(look(6, OddButton('Y', 32)) == 1);
++}
++
++REX_TEST_CASE("Buttons that touch each other are found in the cells of a grid", "[gpu]") {
++  const auto sheet = [](const std::string& letters, const std::string& odd, u32 cell, u32 left, u32 top, bool flipped) {
++    std::vector<Rgba> pixels(256 * 128, Rgba{0, 0, 0, 0});
++    for (u32 k = 0; k < letters.size(); ++k) {
++      auto button = odd.find(letters[k]) == std::string::npos ? Button(letters[k], cell) : OddButton(letters[k], cell);
++      for (u32 i = 0; i < cell; ++i) {  // to its neighbours
++        for (u32 row : {cell / 2 - 1, cell / 2}) {
++          Rgba& p = button[row * cell + i];
++          if (!p.a) p = button[cell / 2 * cell + cell / 10];
++        }
++      }
++      if (flipped) button = Flip(button, cell, cell);
++      for (u32 i = 0; i < cell * cell; ++i) pixels[(top + i / cell) * 256 + left + k * cell + i % cell] = button[i];
++    }
++    return pixels;
++  };
++  for (const bool flipped : {false, true}) {
++    for (const u32 cell : {24u, 32u, 40u}) {
++      INFO("flipped " << flipped << ", cell " << cell);
++      const auto sets = FindSets(sheet("ABXY", "BY", cell, cell, cell, flipped), 256, 128);
++      REQUIRE(sets.size() == 1);
++      REQUIRE(sets[0].size() == 4);
++      for (u32 k = 0; k < 4; ++k) {
++        CHECK(sets[0][k].letter == "ABXY"[k]);
++        CHECK(sets[0][k].flipped == flipped);
++        CHECK(sets[0][k].left >= (k + 1) * cell);
++        CHECK(sets[0][k].right <= (k + 2) * cell);
++        CHECK(sets[0][k].top >= cell);
++        CHECK(sets[0][k].bottom <= 2 * cell);
++      }
++    }
++  }
++  CHECK(FindSets(sheet("BAXY", "", 32, 0, 0, false), 256, 128).empty());     // another order
++  CHECK(FindSets(sheet("ABX", "", 32, 0, 0, false), 256, 128).empty());      // one is missing
++  CHECK(FindSets(sheet("ABXY", "ABXY", 32, 0, 0, false), 256, 128).empty());  // no letter is certain
++}
++
+ REX_TEST_CASE_METHOD(Fixture, "Two buttons in their usual colours are enough when one is X or Y", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
+@@ -300,8 +405,9 @@
+     std::memset(rex::gpu::GetPhysicalForWrite(title, kBase + i * kRoom, kRoom), 0xEE, kRoom);
+     Put(title, textures[i], Button(letters[i], 64, false));
+   }
+-  for (u32 i = 0; i < 3; ++i) icons.Look(textures[i]);
+-  const auto changed = icons.Look(textures[3]);
++  std::vector<rex::PhysicalRange> changed;
++  for (const auto& t : textures)
++    for (const auto& range : icons.Look(t)) changed.push_back(range);
+   CHECK(changed.size() == 4 * 7);
+   const u32 mips = textures[0].mip_address;
+   const auto small = Bytes(title, mips, textures[0].layout.mips_total_extent_bytes);
+@@ -520,7 +626,7 @@
+   CHECK(icons.Look(t).empty());
+ }
+ 
+-REX_TEST_CASE_METHOD(Fixture, "Grey buttons on a white ground change when all four were seen", "[gpu]") {
++REX_TEST_CASE_METHOD(Fixture, "Grey buttons on a white ground change when three were seen", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
+   constexpr u32 kSize = 40, kButton = 30;
+@@ -545,7 +651,7 @@
+   for (u32 i = 0; i < 4; ++i) {
+     all.push_back(Describe(kBase + i * 0x10000, kSize, Format::k_8_8_8_8, true));
+     Put(title, all[i], picture("ABXY"[i]));
+-    CHECK(icons.Look(all[i]).size() == (i == 3 ? 4u : 0u));
++    CHECK(icons.Look(all[i]).size() == (i == 3 ? 1u : i == 2 ? 3u : 0u));
+   }
+   for (const auto& t : all) {
+     CHECK(pixel(t, 0, 0) == std::array<u8, 4>{255, 255, 255, 255});
+@@ -554,7 +660,7 @@
+   }
+ }
+ 
+-REX_TEST_CASE_METHOD(Fixture, "See-through buttons next to a line change when all four were seen", "[gpu]") {
++REX_TEST_CASE_METHOD(Fixture, "See-through buttons next to a line change when three were seen", "[gpu]") {
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
+   constexpr u32 kSize = 40, kButton = 30;
+@@ -578,7 +684,7 @@
+   for (u32 i = 0; i < 4; ++i) {
+     const auto t = Describe(kBase + i * 0x10000, kSize, Format::k_8_8_8_8, true);
+     Put(title, t, picture("ABXY"[i]));
+-    CHECK(icons.Look(t).size() == (i == 3 ? 4u : 0u));
++    CHECK(icons.Look(t).size() == (i == 3 ? 1u : i == 2 ? 3u : 0u));
+   }
+   CHECK(icons.replaced() == 4);
+ }
+--- a/tests/unit/kernel/movie_buttons_test.cpp
++++ b/tests/unit/kernel/movie_buttons_test.cpp
+@@ -0,0 +1,400 @@
++/**
++ * @file        tests/unit/kernel/movie_buttons_test.cpp
++ * @brief       PS5 buttons in Flash movies, with movies, a file and a player made here
++ */
++
++#include "rex_test.h"
++
++#include <array>
++#include <cmath>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include <rex/kernel/function_dispatcher.h>
++#include <rex/kernel/heap.h>
++#include <rex/kernel/thread_state.h>
++#include <rex/ppc/context.h>
++
++#include "kernel/movie_buttons.h"
++#include "kernel/movie_shapes.h"
++#include "test_memory.h"
++
++namespace {
++
++using rex::u32;
++using rex::u64;
++using rex::u8;
++using namespace rex::kernel::movie_buttons;
++using Bytes = std::vector<u8>;
++
++void Put(Bytes& out, u32 v, int bytes) {
++  for (int i = 0; i < bytes; ++i) out.push_back(static_cast<u8>(v >> (8 * i)));
++}
++void PutTag(Bytes& out, u32 type, const Bytes& body) {
++  Put(out, type << 6 | (body.size() < 63 ? static_cast<u32>(body.size()) : 63), 2);
++  if (body.size() >= 63) Put(out, static_cast<u32>(body.size()), 4);
++  out.insert(out.end(), body.begin(), body.end());
++}
++Bytes Export(const std::vector<std::pair<u32, std::string>>& symbols) {
++  Bytes body;
++  Put(body, static_cast<u32>(symbols.size()), 2);
++  for (const auto& [id, name] : symbols) {
++    Put(body, id, 2);
++    body.insert(body.end(), name.begin(), name.end()), body.push_back(0);
++  }
++  return body;
++}
++/// Tags with a background colour first, a tag of "filler" bytes and one export tag for each group.
++Bytes Movie(const std::vector<std::vector<std::pair<u32, std::string>>>& groups, size_t filler = 10) {
++  Bytes out;
++  PutTag(out, 9, {1, 2, 3});
++  for (const auto& group : groups) PutTag(out, 32, Bytes(filler, 7)), PutTag(out, 56, Export(group));
++  PutTag(out, 0, {});
++  return out;
++}
++
++void Big(u8* p, u32 v) { p[0] = static_cast<u8>(v >> 24), p[1] = static_cast<u8>(v >> 16), p[2] = static_cast<u8>(v >> 8), p[3] = static_cast<u8>(v); }
++u32 Big(const u8* p) { return static_cast<u32>(p[0]) << 24 | static_cast<u32>(p[1]) << 16 | static_cast<u32>(p[2]) << 8 | p[3]; }
++
++constexpr u32 kImage = 0x82000000, kCode = 0x82010000, kCodeSize = 0x10000, kImageSize = 0x40000;
++constexpr u32 LoaderOf(u32 tag) { return kCode + 0x1000 + 0x100 * (tag == 22 || tag == 32 ? 2 : tag); }
++constexpr u32 kTags[] = {0, 2, 9, 22, 26, 32, 39, 56};
++
++/// A program with the table of version 3, or with the calls of version 2.
++Bytes Program(bool old) {
++  Bytes image(kImageSize, 0);
++  const auto put = [&](u32 address, std::initializer_list<u32> words) {
++    for (u32 w : words) Big(&image[address - kImage], w), address += 4;
++  };
++  put(LoaderOf(0), {0x4E800020});  // does nothing, and the title uses it elsewhere
++  if (old) {
++    u32 at = kCode + 0x4000;
++    for (u32 tag : kTags) {
++      const u32 f = LoaderOf(tag);
++      // lis r11, high; li r5, tag; addi r11, r11, low; stw r11, 80(r1); bl adder
++      put(at, {0x3D600000 | ((f + 0x8000) >> 16), 0x38A00000 | tag, 0x396B0000 | (f & 0xFFFF), 0x91610050, 0x48000001 | ((kCode + 0x100 - (at + 16)) & 0x03FFFFFC)});
++      at += 20;
++    }
++    return image;
++  }
++  for (u32 tag : kTags) put(kImage + 0x800 + 4 * tag, {LoaderOf(tag)});
++  // The export loader calls the function that reads two bytes: another stream at 804, the own one at 40, and in it the position at 44, the size
++  // at 48 and the buffer at 60.
++  const u32 read = kCode + 0x200, loader = LoaderOf(56);
++  put(loader, {0x7D8802A6, 0x7C7E1B78, 0x48000001 | ((read - (loader + 8)) & 0x03FFFFFC)});
++  put(read, {0x7D8802A6, 0x83E30324, 0x2B1F0000, 0x409A0008, 0x3BE30028, 0x817F0030, 0x39400000, 0x813F002C, 0x995F0015, 0x7D695850, 0x2F0B0002, 0x40980010, 0x38800002, 0x7FE3FB78,
++             0x48000101, 0x817F002C, 0x815F003C, 0x392B0002});
++  return image;
++}
++
++// The title's side: a file with 13 methods of its own, and what its loaders saw.
++Bytes file_bytes;
++u32 file_at = 0;
++int destroyed = 0;
++std::string seen;
++constexpr u32 kMethods = kImage + 0x100, kMethodCode = kCode + 0x8000;
++
++void FileDestroy(PPCContext&, u8*) { ++destroyed; }
++void FileTell(PPCContext& ctx, u8*) { ctx.r3.u64 = file_at; }
++void FileRead(PPCContext& ctx, u8* base) {
++  const u32 n = std::min<u32>(std::min(ctx.r5.u32, 300u + ctx.r5.u32 / 2), static_cast<u32>(file_bytes.size()) - file_at);
++  std::memcpy(base + ctx.r4.u32, file_bytes.data() + file_at, n);
++  file_at += n;
++  ctx.r3.u64 = n, ctx.r5.u64 = ctx.r11.u64 = 0xBAD;
++}
++void FileSeek(PPCContext& ctx, u8*) {
++  file_at = ctx.r5.u32 == 1 ? file_at + ctx.r4.u32 : ctx.r4.u32;
++  ctx.r3.u64 = file_at;
++}
++void Record(PPCContext& ctx, u8*) { seen += std::to_string(ctx.r4.u32 < 100 ? ctx.r4.u32 : 0) + ' '; }
++
++u32 Method(rex::kernel::FunctionDispatcher& dispatcher, u8* base, u32 file, u32 slot, PPCContext& ctx, u64 r4 = 0, u64 r5 = 0) {
++  ctx.r3.u64 = file, ctx.r4.u64 = r4, ctx.r5.u64 = r5;
++  dispatcher.GetFunction(Big(base + Big(base + file) + 4 * slot))(ctx, base);
++  return ctx.r3.u32;
++}
++
++}  // namespace
++
++REX_TEST_CASE("Names of buttons tell the console and the button", "[kernel][movie_buttons]") {
++  const auto is = [](const char* name, bool xbox, char button) {
++    const auto n = ParseButtonName(name);
++    return n && n->xbox == xbox && n->button == button;
++  };
++  CHECK(is("360_A", true, 'a'));
++  CHECK(is("PS3_A", false, 'a'));
++  CHECK(is("mXbox_Y", true, 'y'));
++  CHECK(is("X xb360", true, 'x'));
++  CHECK(is("Square ps3", false, 's'));
++  CHECK(is("O ps3", false, 'o'));
++  CHECK(is("Xbox360_ButtonB", true, 'b'));
++  CHECK(is("360_A.png", true, 'a'));
++  CHECK(ParseButtonName("360_A")->style == ParseButtonName("PS3_A")->style);
++  CHECK(ParseButtonName("360_A.png")->style != ParseButtonName("PS3_A")->style);
++  for (const char* name : {"A", "360_LT", "360_LB", "360_Start", "PS3_L3", "360", "Button", "xboxlive", "360_A_B", "MouseButton", "PS3_Back", ""}) {
++    INFO(name);
++    CHECK_FALSE(ParseButtonName(name));
++  }
++}
++
++REX_TEST_CASE("The buttons of a movie get each other's name", "[kernel][movie_buttons]") {
++  auto tags = Movie({{{1, "360_A"}, {2, "Other"}}, {{3, "PS3_A"}, {4, "360_LT"}, {5, "PS3_LT"}}, {{6, "360_X"}}, {{7, "PS3_X"}}});
++  const auto before = tags;
++  CHECK(SwapButtonNames(tags) == 2);
++  CHECK(tags == Movie({{{1, "PS3_A"}, {2, "Other"}}, {{3, "360_A"}, {4, "360_LT"}, {5, "PS3_LT"}}, {{6, "PS3_X"}}, {{7, "360_X"}}}));
++  CHECK(SwapButtonNames(tags) == 2);
++  CHECK(tags == before);
++}
++
++REX_TEST_CASE("Buttons are found by their shapes, and names may have several lengths", "[kernel][movie_buttons]") {
++  // Here "X ps3" is the cross.
++  auto tags = Movie({{{1, "A xb360"}, {2, "B xb360"}, {3, "X xb360"}, {4, "Y xb360"}}, {{5, "X ps3"}, {6, "O ps3"}, {7, "Square ps3"}, {8, "Triangle ps3"}}}, 100);
++  const size_t size = tags.size();
++  CHECK(SwapButtonNames(tags) == 4);
++  CHECK(tags.size() == size);
++  CHECK(tags == Movie({{{1, "X ps3"}, {2, "O ps3"}, {3, "Square ps3"}, {4, "Triangle ps3"}}, {{5, "A xb360"}, {6, "B xb360"}, {7, "X xb360"}, {8, "Y xb360"}}}, 100));
++}
++
++REX_TEST_CASE("Movies without a clear pair stay", "[kernel][movie_buttons]") {
++  for (const auto& tags : {
++           Movie({{{1, "360_A"}, {2, "360_B"}}}),                                      // no other buttons
++           Movie({{{1, "360_X"}, {2, "PS3_X"}}}),                                      // cross or square
++           Movie({{{1, "360_A"}, {2, "PS3_A"}, {3, "PS3_Square"}}}),                   // letters and shapes
++           Movie({{{1, "360_A"}, {2, "PS3_A.png"}, {3, "PS3_B.png"}}}),                // of two sets
++           Movie({{{1, "360_LB"}, {2, "PS3_LB"}, {3, "360_Start"}, {4, "PS3_Start"}}}),  // drawn as other buttons in some titles
++       }) {
++    auto copy = tags;
++    CHECK(SwapButtonNames(copy) == 0);
++    CHECK(copy == tags);
++  }
++  // Broken ones
++  Bytes tags = Movie({{{1, "360_A"}, {2, "PS3_A"}}});
++  for (size_t size = 0; size < tags.size() - 2; ++size) {
++    Bytes part(tags.begin(), tags.begin() + static_cast<std::ptrdiff_t>(size));
++    SwapButtonNames(part);
++    CHECK(part.size() == size);
++    size_t at = 0;
++    CHECK_FALSE(FindEnd(part, at));
++  }
++  size_t at = 0;
++  CHECK(FindEnd(tags, at) == tags.size());
++}
++
++REX_TEST_CASE("The player is found in a program, and only once", "[kernel][movie_buttons]") {
++  const auto find = [](const Bytes& image) { return FindPlayer(image, kImage, kCode, kCodeSize); };
++  const auto player = find(Program(false));
++  REQUIRE(player);
++  CHECK((!player->old && player->other == 804 && player->own == 40 && player->file == 16 && player->position == 44 && player->size == 48 && player->buffer == 60));
++  CHECK(player->loaders.size() == std::size(kTags) - 1);
++  const auto old = find(Program(true));
++  REQUIRE(old);
++  CHECK((old->old && old->file == 8 && old->position == 28 && old->size == 32 && old->buffer == 40));
++  CHECK(old->loaders.size() == std::size(kTags) - 1);
++  CHECK_FALSE(find(Bytes(kImageSize, 0)));
++  auto image = Program(false);
++  Big(&image[0x800 + 4 * 3], LoaderOf(9));  // tag 3 does not exist
++  CHECK_FALSE(find(image));
++  image = Program(false);
++  std::memcpy(&image[0x2000], &image[0x800], 92 * 4);  // two of them
++  CHECK_FALSE(find(image));
++}
++
++namespace {
++void LoadAMovie(bool old, size_t filler) {
++  auto& memory = rex::test::GetTestMemory();
++  u8* base = memory.GetVirtualMembase();
++  INFO("old " << old << ", filler " << filler);
++  rex::kernel::FunctionDispatcher dispatcher(&memory);
++  REQUIRE(memory.LookupHeap(kImage)->AllocFixed(kImage, kImageSize, 0, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
++                                                rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite));
++  const auto image = Program(old);
++  std::memcpy(base + kImage, image.data(), image.size());
++  REQUIRE(dispatcher.InitializeFunctionTable(kCode, kCodeSize, kImage, kImageSize, true));
++  for (u32 tag : kTags) dispatcher.SetFunction(LoaderOf(tag), &Record);
++  for (u32 i = 0; i < 32; ++i) {
++    Big(base + kMethods + 4 * i, kMethodCode + 4 * i);
++    dispatcher.SetFunction(kMethodCode + 4 * i, i == 0 ? &FileDestroy : i == 10 ? &FileRead : i == 14 ? &FileSeek : &FileTell);
++  }
++  const auto nothing = dispatcher.GetFunction(LoaderOf(0));
++  rex::kernel::ShowPS5ButtonsInMovies(dispatcher, memory, kImage, kImageSize, kCode, kCodeSize);
++
++  CHECK(dispatcher.GetFunction(LoaderOf(0)) == nothing);
++  CHECK(dispatcher.GetFunction(LoaderOf(9)) != nothing);
++  constexpr u32 kStackSize = 0x10000;
++  const u32 block = memory.SystemHeapAlloc(0x4000), stack = memory.SystemHeapAlloc(kStackSize), pcr = memory.SystemHeapAlloc(0x100);
++  *memory.TranslateVirtual<rex::be_u32*>(pcr + 0x74) = stack;
++  rex::kernel::ThreadState thread(1, stack + kStackSize, pcr, &memory, nullptr);
++  PPCContext& ctx = *thread.GetContext();
++
++  const auto tags = Movie({{{1, "360_A"}, {2, "360_B"}}, {{3, "PS3_A"}, {4, "PS3_B"}}}, filler);
++  const auto changed = Movie({{{1, "PS3_A"}, {2, "PS3_B"}}, {{3, "360_A"}, {4, "360_B"}}}, filler);
++  // After the movie there is more in the file, which is not the movie's.
++  file_bytes.assign(13, 5);
++  file_bytes.insert(file_bytes.end(), tags.begin(), tags.end());
++  file_bytes.insert(file_bytes.end(), 400, 9);
++  destroyed = 0, seen.clear();
++  const u32 file = block, process = block + 0x100, stream = old ? process : process + 40, buffer = block + 0x2000;
++  std::memset(base + block, 0, 0x4000);
++  Big(base + file, kMethods);
++  Big(base + stream + (old ? 8 : 16), file);
++  const u32 position = old ? 28 : 44, data = old ? stream + 40 : buffer;
++  if (!old) Big(base + stream + 60, buffer);
++  file_at = std::min<u32>(512, static_cast<u32>(file_bytes.size()));
++  std::memcpy(base + data, file_bytes.data(), file_at);
++  Big(base + stream + position, 13 + 2), Big(base + stream + position + 4, file_at), Big(base + stream + position + 8, file_at);
++  const u32 in_buffer = file_at, info = block + 0x3000;
++  Big(base + info, 9);
++
++  // Another part of the title can share a loader that does nothing, and calls it with something else.
++  for (const u32 odd : {0u, 1u, 0x210u, 0xFFFFFFFFu, info}) {
++    ctx.r3.u64 = 0, ctx.r4.u64 = odd;
++    dispatcher.GetFunction(LoaderOf(9))(ctx, base);
++    ctx.r3.u64 = odd, ctx.r4.u64 = 0;
++    dispatcher.GetFunction(LoaderOf(9))(ctx, base);
++  }
++  CHECK(Big(base + file) == kMethods);
++  seen.clear();
++  // The title calls the loader of the first tag.
++  ctx.r3.u64 = process, ctx.r4.u64 = old ? 9 : info, ctx.r31.u64 = 31, ctx.r11.u64 = 11;
++  const u64 r1 = ctx.r1.u64;
++  dispatcher.GetFunction(LoaderOf(9))(ctx, base);
++  CHECK(seen == (old ? "9 " : "0 "));
++  CHECK((ctx.r1.u64 == r1 && ctx.r31.u64 == 31 && ctx.r11.u64 == 11 && ctx.r3.u64 == process));
++  CHECK(Big(base + file) != kMethods);
++
++  // What it reads now, from its buffer and then from the file in small pieces
++  const auto read_on = [&](Bytes& got) {
++    while (got.size() < tags.size() + 400) {
++      const u32 n = Method(dispatcher, base, file, 10, ctx, block + 0x3800, 100);
++      REQUIRE(n > 0);
++      got.insert(got.end(), base + block + 0x3800, base + block + 0x3800 + n);
++    }
++    got.resize(tags.size() + 400);
++  };
++  CHECK(Method(dispatcher, base, file, 4, ctx) == in_buffer);
++  Bytes got(base + data + 13, base + data + in_buffer);
++  auto expected = changed;
++  expected.insert(expected.end(), 400, 9);
++  if (got.size() > expected.size()) got.resize(expected.size());
++  read_on(got);
++  CHECK(got == expected);
++  // At the end of what was read ahead, the file goes on with its own methods.
++  CHECK(Method(dispatcher, base, file, 4, ctx) == file_bytes.size());
++  CHECK(Method(dispatcher, base, file, 10, ctx, block + 0x3800, 100) == 0);
++  CHECK(Big(base + file) == kMethods);
++  CHECK(Method(dispatcher, base, file, 14, ctx, 3, 0) == 3);
++  CHECK(destroyed == 0);
++
++  memory.SystemHeapFree(pcr), memory.SystemHeapFree(stack), memory.SystemHeapFree(block);
++  memory.LookupHeap(kImage)->Release(kImage);
++}
++}  // namespace
++
++REX_TEST_CASE("A title that loads a movie gets the changed names", "[kernel][movie_buttons]") {
++  for (const bool old : {false, true})
++    for (const size_t filler : {size_t{10}, size_t{700}, size_t{90000}}) LoadAMovie(old, filler);
++}
++
++namespace {
++using Outline = std::vector<std::pair<int, int>>;
++
++/// A shape as titles have them: a disc in one colour with a dark letter, whose outlines have 100 as the disc's radius.
++Bytes ButtonShape(u32 type, u32 id, const std::vector<Outline>& letter, std::array<u8, 3> colour, int size, size_t extra = 150) {
++  Bytes out;
++  Put(out, id, 2);
++  int free = 0;
++  const auto bits = [&](u32 v, int n) {
++    while (n--) {
++      if (!free) out.push_back(0), free = 8;
++      out.back() = static_cast<u8>(out.back() | (v >> n & 1) << --free);
++    }
++  };
++  const auto bounds = [&] {
++    free = 0, bits(14, 5);
++    for (const int v : {500 - size, 500 + size, -size, size}) bits(static_cast<u32>(v), 14);
++    free = 0;
++  };
++  bounds();
++  if (type == 83) bounds(), out.push_back(0);
++  out.push_back(2);
++  for (const auto& c : {colour, std::array<u8, 3>{20, 20, 20}}) {
++    out.push_back(0), out.insert(out.end(), c.begin(), c.end());
++    if (type >= 32) out.push_back(255);
++  }
++  out.push_back(0), bits(2, 4), bits(0, 4);
++  const auto draw = [&](const Outline& points, u32 left, u32 right) {
++    const auto at = [&](size_t i) { return std::pair{500 + points[i % points.size()].first * size / 100, points[i % points.size()].second * size / 100}; };
++    bits(0b000111, 6), bits(14, 5), bits(static_cast<u32>(at(0).first), 14), bits(static_cast<u32>(at(0).second), 14), bits(left, 2), bits(right, 2);
++    for (size_t i = 0; i < points.size(); ++i) {
++      bits(0b11, 2), bits(12, 4), bits(1, 1);
++      bits(static_cast<u32>(at(i + 1).first - at(i).first), 14), bits(static_cast<u32>(at(i + 1).second - at(i).second), 14);
++    }
++  };
++  Outline disc;
++  for (int i = 0; i < 32; ++i) disc.emplace_back(std::lround(100 * std::cos(i * 0.19635)), std::lround(100 * std::sin(i * 0.19635)));
++  draw(disc, 0, 1);
++  for (size_t i = 0; i < letter.size(); ++i) i ? draw(letter[i], 2, 1) : draw(letter[i], 1, 2);
++  bits(0, 6);
++  out.insert(out.end(), extra, 0);
++  return out;
++}
++const std::vector<Outline> kA{{{-13, -55}, {13, -55}, {52, 55}, {26, 55}, {18, 30}, {-18, 30}, {-26, 55}, {-52, 55}}, {{0, -28}, {11, 10}, {-11, 10}}};
++const std::vector<Outline> kB{{{-40, -55}, {15, -55}, {34, -44}, {36, -20}, {22, -4}, {40, 10}, {42, 36}, {22, 55}, {-40, 55}}, {{-16, -36}, {8, -36}, {13, -26}, {8, -13}, {-16, -13}}, {{-16, 8}, {12, 8}, {18, 21}, {12, 35}, {-16, 35}}};
++const std::vector<Outline> kX{{{-50, -55}, {-22, -55}, {0, -18}, {22, -55}, {50, -55}, {15, 0}, {50, 55}, {22, 55}, {0, 18}, {-22, 55}, {-50, 55}, {-15, 0}}};
++const std::vector<Outline> kY{{{-50, -55}, {-22, -55}, {0, -14}, {22, -55}, {50, -55}, {13, 10}, {13, 55}, {-13, 55}, {-13, 10}}};
++constexpr std::array<u8, 3> kGreen{120, 160, 60}, kRed{230, 60, 40}, kBlue{20, 150, 220}, kYellow{250, 210, 10}, kGrey{190, 190, 190};
++struct Button {
++  char letter;
++  const std::vector<Outline>& outline;
++  std::array<u8, 3> colour;
++};
++const Button kButtons[] = {{'A', kA, kGreen}, {'B', kB, kRed}, {'X', kX, kBlue}, {'Y', kY, kYellow}};
++}  // namespace
++
++REX_TEST_CASE("Buttons that a movie draws as shapes are found", "[kernel][movie_buttons]") {
++  for (const u32 type : {2u, 22u, 32u, 83u})
++    for (const auto& [letter, outline, colour] : kButtons)
++      for (const int size : {60, 440, 1600}) {
++        CAPTURE(type, letter, size);
++        const auto found = RecogniseShape(type, ButtonShape(type, 7, outline, colour, size));
++        REQUIRE(found);
++        CHECK(found->letter == letter);
++        CHECK(found->score >= 0.7f);
++        CHECK(found->usual);
++      }
++  const auto grey = RecogniseShape(32, ButtonShape(32, 7, kA, kGrey, 440));
++  CHECK((!grey || !grey->usual));
++  // No letter, another tag, and a shape that ends too early
++  CHECK(!RecogniseShape(32, ButtonShape(32, 7, {{{-50, -20}, {50, -20}, {50, 20}, {-50, 20}}}, kGreen, 440)).value_or(ShapeButton{}).usual);
++  const auto good = ButtonShape(32, 7, kA, kGreen, 440, 0);
++  CHECK(!RecogniseShape(39, good));
++  for (size_t length = 0; length < good.size(); ++length) CHECK(!RecogniseShape(32, std::span(good).first(length)));
++}
++
++REX_TEST_CASE("Shapes of a movie become PS5 buttons with the same number of bytes", "[kernel][movie_buttons]") {
++  for (const u32 type : {2u, 22u, 32u, 83u}) {
++    Bytes tags;
++    PutTag(tags, 9, {1, 2, 3});
++    const auto other = ButtonShape(type, 1, kX, kGreen, 440);  // not the usual colour
++    PutTag(tags, type, other);
++    const size_t others = tags.size();
++    for (const auto& b : kButtons) PutTag(tags, type, ButtonShape(type, static_cast<u32>(b.letter), b.outline, b.colour, 440));
++    PutTag(tags, 1, {}), PutTag(tags, 0, {});
++    const auto before = tags;
++    CHECK(ReplaceShapes(tags) == 4);
++    REQUIRE(tags.size() == before.size());
++    size_t end = 0;
++    CHECK(FindEnd(tags, end) == tags.size());
++    CHECK(std::equal(tags.begin(), tags.begin() + static_cast<std::ptrdiff_t>(others), before.begin()));
++    CHECK(tags != before);
++    const auto once = tags;
++    CHECK(ReplaceShapes(tags) == 0);
++    CHECK(tags == once);
++  }
++  // Too short for the new shape: nothing changes.
++  Bytes small(40, 0);
++  const auto before = small;
++  CHECK(!DrawShape(32, small, 'B'));
++  CHECK(small == before);
++}

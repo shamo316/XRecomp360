@@ -49,7 +49,14 @@ int main() {
     Make().Begin();
     Check(Read(used) == "one and two", "a new installation gets the list");
   }
-  Write(root / "kept/4D5307E6.driver", "made of it");
+  {
+    ShaderCopies copies = Make();
+    Check(!copies.IsLongStart(), "a short list is no long start");
+    Write(root / "used/4D5307E6.fbo.vk.xpso", std::string(60'000, 'a'));
+    Check(copies.IsLongStart(), "a long list without the driver's results is one");
+    Write(root / "kept/4D5307E6.driver", "made of it");
+    Check(!copies.IsLongStart(), "with them it is not");
+  }
   Make().Begin();
   Check(!fs::exists(used) && !fs::exists(kept), "a list that ends every start is dropped");
   Check(!fs::exists(root / "kept/4D5307E6.driver"), "and what the driver made of it");
