@@ -2042,3 +2042,697 @@
 +  const std::string code = EmitFunction("power", 0x1020118A);
 +  CHECK(Contains(code, "simde_mm_min_ps(simde_mm_set1_ps(128.0f), simde_mm_max_ps(simde_mm_set1_ps(-127.0f)"));
 +}
+--- a/src/codegen/builder/arithmetic.cpp
++++ b/src/codegen/builder/arithmetic.cpp
+@@ -11,6 +11,10 @@
+ #include "builder_context.h"
+ #include "builder.h"
+ 
++#include <format>
++#include <string>
++#include <string_view>
++
+ #include <dis-asm.h>
+ #include <ppc-inst.h>
+ 
+@@ -279,6 +283,68 @@
+   ctx.Println("\t{}.ca = {}.u8;", ctx.XER(), ctx.Temp());
+   EmitRecordFormCompare(ctx);
+   return true;
++}
++
++bool BuildOverflowForm(BuilderContext& ctx) {
++  struct Form {
++    u32 xop;
++    int id;
++    /** Computes the overflow of {0} = rA and {1} = rB with the carry {2}. */
++    const char* overflow;
++  };
++  // 32 bit forms compute in 64 bits and overflow when the low half does not hold the result
++  static constexpr Form kForms[] = {
++      {266, PPC_INST_ADD, "OverflowsI32(i64({0}.s32) + {1}.s32)"},
++      {10, PPC_INST_ADDC, "OverflowsI32(i64({0}.s32) + {1}.s32)"},
++      {138, PPC_INST_ADDE, "OverflowsI32(i64({0}.s32) + {1}.s32 + {2}.ca)"},
++      {202, PPC_INST_ADDZE, "OverflowsI32(i64({0}.s32) + {2}.ca)"},
++      {234, PPC_INST_ADDME, "OverflowsI32(i64({0}.s32) + {2}.ca - 1)"},
++      {40, PPC_INST_SUBF, "OverflowsI32(i64({1}.s32) - {0}.s32)"},
++      {8, PPC_INST_SUBFC, "OverflowsI32(i64({1}.s32) - {0}.s32)"},
++      {136, PPC_INST_SUBFE, "OverflowsI32(i64({1}.s32) + ~{0}.s32 + {2}.ca)"},
++      {200, PPC_INST_SUBFZE, "OverflowsI32(i64(~{0}.s32) + {2}.ca)"},
++      {232, PPC_INST_SUBFME, "OverflowsI32(i64(~{0}.s32) + {2}.ca - 1)"},
++      {104, PPC_INST_NEG, "{0}.s32 == INT32_MIN"},
++      {235, PPC_INST_MULLW, "OverflowsI32(i64({0}.s32) * {1}.s32)"},
++      {233, PPC_INST_MULLD,
++       "static_cast<__int128>({0}.s64) * {1}.s64 != static_cast<i64>({0}.u64 * {1}.u64)"},
++      {491, PPC_INST_DIVW, "{1}.s32 == 0 || ({0}.s32 == INT32_MIN && {1}.s32 == -1)"},
++      {459, PPC_INST_DIVWU, "{1}.u32 == 0"},
++      {489, PPC_INST_DIVD, "{1}.s64 == 0 || ({0}.s64 == INT64_MIN && {1}.s64 == -1)"},
++      {457, PPC_INST_DIVDU, "{1}.u64 == 0"},
++  };
++  constexpr u32 kOverflowBit = 0x400;
++  const u32 word = ctx.insn.instruction;
++  if (word >> 26 != 31 || (word & kOverflowBit) == 0) {
++    return false;
++  }
++  for (const Form& form : kForms) {
++    if (form.xop != ((word >> 1) & 0x1FF)) {
++      continue;
++    }
++    const u32 r_a = (word >> 16) & 0x1F;
++    const u32 r_b = (word >> 11) & 0x1F;
++    std::string overflow = form.overflow;
++    const auto replace = [&overflow](std::string_view key, const std::string& value) {
++      for (size_t at = overflow.find(key); at != std::string::npos; at = overflow.find(key, at)) {
++        overflow.replace(at, key.size(), value);
++        at += value.size();
++      }
++    };
++    constexpr std::string_view kCheck = "OverflowsI32(";
++    if (overflow.starts_with(kCheck)) {
++      const std::string sum = overflow.substr(kCheck.size(), overflow.size() - kCheck.size() - 1);
++      overflow = std::format("({0}) != static_cast<i32>({0})", sum);
++    }
++    replace("{0}", ctx.R(r_a));
++    replace("{1}", ctx.R(r_b));
++    replace("{2}", ctx.XER());
++    // The operands are read before the operation, which may write one of them
++    ctx.Println("\t{}.ov = {};", ctx.XER(), overflow);
++    ctx.Println("\t{0}.so |= {0}.ov;", ctx.XER());
++    return DispatchInstruction(form.id, ctx);
++  }
++  return false;
+ }
+ 
+ }  // namespace rex::codegen
+--- a/src/codegen/builder/control_flow.cpp
++++ b/src/codegen/builder/control_flow.cpp
+@@ -377,4 +377,86 @@
+   return true;
+ }
+ 
++bool BuildBranchForm(BuilderContext& ctx) {
++  constexpr u32 kBranchLr = 16;
++  constexpr u32 kBranchCtr = 528;
++  const u32 word = ctx.insn.instruction;
++  const u32 primary = word >> 26;
++  const u32 xop = (word >> 1) & 0x3FF;
++  const bool to_register = primary == 19 && (xop == kBranchLr || xop == kBranchCtr);
++  if (primary != 16 && !to_register) {
++    return false;
++  }
++
++  const u32 bo = (word >> 21) & 0x1F;
++  const u32 bi = (word >> 16) & 0x1F;
++  const bool link = (word & 1) != 0;
++  const bool to_ctr = to_register && xop == kBranchCtr;
++
++  // BO bit 4 skips the CR test and bit 2 the CTR count, bits 3 and 1 choose what each one waits for
++  std::string condition;
++  if ((bo & 4) == 0 && !to_ctr) {
++    ctx.Println("\t--{}.u64;", ctx.CTR());
++    condition = std::format("{}.u32 {} 0", ctx.CTR(), (bo & 2) != 0 ? "==" : "!=");
++  }
++  if ((bo & 16) == 0) {
++    condition += std::format("{}{}{}.{}", condition.empty() ? "" : " && ", (bo & 8) != 0 ? "" : "!",
++                             ctx.CR(bi / 4), GetCRBitName(bi));
++  }
++  if (condition.empty()) {
++    condition = "true";
++  }
++
++  if (!to_register) {
++    const i32 offset = static_cast<i16>(word & 0xFFFC);
++    const u32 target = ((word & 2) != 0 ? 0 : ctx.base) + static_cast<u32>(offset);
++    if (!link) {
++      EmitBranchWithBoundsCheck(ctx, target, condition, ctx.insn.opcode->name);
++      return true;
++    }
++    if (target == ctx.base + 4) {
++      // A call of the next instruction only reads the address of the code
++      ctx.Println("\tctx.lr = 0x{:X};", ctx.base + 4);
++      return true;
++    }
++    ctx.Println("\tif ({}) {{", condition);
++    ctx.Println("\tctx.lr = 0x{:X};", ctx.base + 4);
++    if (ctx.GetGraph().ClassifyTarget(target, ctx.fn, true) == TargetType::kInternalLabel) {
++      ctx.Println("\tgoto loc_{:X};", target);
++    } else {
++      ctx.EmitFunctionCall(target);
++    }
++    ctx.Println("\t}}");
++    ctx.csr_state = CSRState::kUnknown;
++    return true;
++  }
++
++  if (!to_ctr && !link) {
++    ctx.Println("\tif ({}) return;", condition);
++    return true;
++  }
++
++  ctx.Println("\tif ({}) {{", condition);
++  if (to_ctr) {
++    if (link && !ctx.GetConfig().skip_lr) {
++      ctx.Println("\t\tctx.lr = 0x{:X};", ctx.base + 4);
++    }
++    ctx.Println("\t\tREX_CALL_INDIRECT_FUNC({}.u32);", ctx.CTR());
++  } else {
++    ctx.Println("\t\tauto old_lr = ctx.lr;");
++    if (!ctx.GetConfig().skip_lr) {
++      ctx.Println("\t\tctx.lr = 0x{:X};", ctx.base + 4);
++    }
++    ctx.Println("\t\tREX_CALL_INDIRECT_FUNC(u32(old_lr));");
++  }
++  if (!link) {
++    ctx.Println("\t\treturn;");
++  }
++  ctx.Println("\t}}");
++  if (link) {
++    ctx.csr_state = CSRState::kUnknown;
++  }
++  return true;
++}
++
+ }  // namespace rex::codegen
+--- a/src/codegen/builder/memory.cpp
++++ b/src/codegen/builder/memory.cpp
+@@ -12,6 +12,8 @@
+ #include "builder.h"
+ #include "ppc/opcode.h"
+ 
++#include <format>
++
+ #include <dis-asm.h>
+ #include <ppc-inst.h>
+ 
+@@ -792,6 +794,70 @@
+       "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*){}.u8), "
+       "simde_mm_load_si128((simde__m128i*)kVectorMaskL)));",
+       ctx.EA(), ctx.V(ctx.insn.operands[0]));
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_LMW>(BuilderContext& ctx) {
++  const u32 r_d = ctx.insn.operands[0];
++  const i32 offset = static_cast<i32>(ctx.insn.operands[1]);
++  const u32 r_a = ctx.insn.operands[2];
++  if (r_a != 0)
++    ctx.Println("\t{} = {}.u32 + {};", ctx.EA(), ctx.R(r_a), offset);
++  else
++    ctx.Println("\t{} = {};", ctx.EA(), offset);
++  for (u32 i = r_d; i <= 31; ++i) {
++    ctx.Println("\t{}.u64 = REX_LOAD_U32({} + {});", ctx.R(i), ctx.EA(), (i - r_d) * 4);
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_LSWI>(BuilderContext& ctx) {
++  const u32 word = ctx.insn.instruction;
++  const u32 r_d = (word >> 21) & 0x1F;
++  const u32 r_a = (word >> 16) & 0x1F;
++  const u32 count = ((word >> 11) & 0x1F) != 0 ? (word >> 11) & 0x1F : 32;
++  ctx.Println("\t{} = {};", ctx.EA(), r_a != 0 ? std::format("{}.u32", ctx.R(r_a)) : "0");
++  for (u32 i = 0; i < count; ++i) {
++    // The bytes fill each register from its upper end, the rest of the last one is zero
++    ctx.Println("\t{}.u64 {}= static_cast<u64>(REX_LOAD_U8({} + {})) << {};",
++                ctx.R((r_d + i / 4) % 32), i % 4 == 0 ? "" : "|", ctx.EA(), i, 24 - 8 * (i % 4));
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_STSWI>(BuilderContext& ctx) {
++  const u32 word = ctx.insn.instruction;
++  const u32 r_s = (word >> 21) & 0x1F;
++  const u32 r_a = (word >> 16) & 0x1F;
++  const u32 count = ((word >> 11) & 0x1F) != 0 ? (word >> 11) & 0x1F : 32;
++  ctx.Println("\t{} = {};", ctx.EA(), r_a != 0 ? std::format("{}.u32", ctx.R(r_a)) : "0");
++  for (u32 i = 0; i < count; ++i) {
++    ctx.Println("\tREX_STORE_U8({} + {}, static_cast<u8>({}.u32 >> {}));", ctx.EA(), i,
++                ctx.R((r_s + i / 4) % 32), 24 - 8 * (i % 4));
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_LDBRX>(BuilderContext& ctx) {
++  ctx.Print("\t{}.u64 = __builtin_bswap64({}(", ctx.R(ctx.insn.operands[0]),
++            ctx.MMIOMacro("REX_LOAD_U64"));
++  if (ctx.insn.operands[1] != 0)
++    ctx.Print("{}.u32 + ", ctx.R(ctx.insn.operands[1]));
++  ctx.Println("{}.u32));", ctx.R(ctx.insn.operands[2]));
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_STDBRX>(BuilderContext& ctx) {
++  ctx.Print("\t{}(", ctx.MMIOMacro("REX_STORE_U64"));
++  if (ctx.insn.operands[1] != 0)
++    ctx.Print("{}.u32 + ", ctx.R(ctx.insn.operands[1]));
++  ctx.Println("{}.u32, __builtin_bswap64({}.u64));", ctx.R(ctx.insn.operands[2]),
++              ctx.R(ctx.insn.operands[0]));
+   return true;
+ }
+ 
+--- a/src/codegen/builder/system.cpp
++++ b/src/codegen/builder/system.cpp
+@@ -11,6 +11,13 @@
+ #include "builder_context.h"
+ #include "builder.h"
+ 
++#include <format>
++#include <string>
++#include <string_view>
++
++#include <rex/logging/log_category.h>
++#include "codegen_categories.h"
++
+ #include <dis-asm.h>
+ #include <ppc-inst.h>
+ 
+@@ -411,6 +418,69 @@
+   ctx.Println("\t{}.u64 = {}.u64 & 0x{:X};", ctx.R(ctx.insn.operands[0]),
+               ctx.R(ctx.insn.operands[1]), (1ull << (64 - ctx.insn.operands[2])) - 1);
+   EmitRecordFormCompare(ctx);
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_ISYNC>(BuilderContext& ctx) {
++  ctx.Println("\tstd::atomic_thread_fence(std::memory_order_acquire);");
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_ICBI>(BuilderContext& ctx) {
++  // The recompiled code does not come from the instruction cache
++  (void)ctx;
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MCRXR>(BuilderContext& ctx) {
++  const std::string cr = ctx.CR((ctx.insn.instruction >> 23) & 7);
++  ctx.Println("\t{}.lt = {}.so;", cr, ctx.XER());
++  ctx.Println("\t{}.gt = {}.ov;", cr, ctx.XER());
++  ctx.Println("\t{}.eq = {}.ca;", cr, ctx.XER());
++  ctx.Println("\t{}.so = 0;", cr);
++  ctx.Println("\t{0}.so = {0}.ov = {0}.ca = 0;", ctx.XER());
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_MCRFS>(BuilderContext& ctx) {
++  const std::string cr = ctx.CR((ctx.insn.instruction >> 23) & 7);
++  const u32 shift = 28 - 4 * ((ctx.insn.instruction >> 18) & 7);
++  constexpr std::string_view kNames[] = {"lt", "gt", "eq", "so"};
++  for (u32 bit = 0; bit < 4; bit++) {
++    ctx.Println("\t{}.{} = (ctx.fpscr.LoadFromHost() & 0x{:X}) != 0;", cr, kNames[bit],
++                1u << (shift + 3 - bit));
++  }
++  return true;
++}
++
++bool BuildSpecialRegisterForm(BuilderContext& ctx) {
++  constexpr u32 kMoveFrom = 339;
++  constexpr u32 kMoveTo = 467;
++  constexpr u32 kProcessorVersion = 287;
++  const u32 word = ctx.insn.instruction;
++  const u32 xop = (word >> 1) & 0x3FF;
++  if (word >> 26 != 31 || (xop != kMoveFrom && xop != kMoveTo)) {
++    return false;
++  }
++  const u32 spr = ((word >> 16) & 0x1F) | ((word >> 6) & 0x3E0);
++  // XER, LR, CTR and the time base have builders. VRSAVE only tells the kernel which vector
++  // registers to save, and the others are for the kernel itself.
++  if (xop == kMoveTo) {
++    REXCG_WARN("{} at 0x{:08X} has no effect", ctx.insn.opcode->name, ctx.base);
++    return true;
++  }
++  const std::string r_d = ctx.R((word >> 21) & 0x1F);
++  if (spr == kProcessorVersion) {
++    // A retail console
++    ctx.Println("\t{}.u64 = 0x710700;", r_d);
++    return true;
++  }
++  REXCG_WARN("{} at 0x{:08X} reads 0", ctx.insn.opcode->name, ctx.base);
++  ctx.Println("\t{}.u64 = 0;", r_d);
+   return true;
+ }
+ 
+--- a/src/codegen/builder/vector.cpp
++++ b/src/codegen/builder/vector.cpp
+@@ -1486,4 +1486,58 @@
+   return true;
+ }
+ 
++template <>
++bool Build<PPC_INST_VADDCUW>(BuilderContext& ctx) {
++  // The carry out of each unsigned addition
++  for (size_t i = 0; i < 4; i++) {
++    ctx.Println("\t{0}.u32[{3}] = ~{1}.u32[{3}] < {2}.u32[{3}];", ctx.V(ctx.insn.operands[0]),
++                ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]), i);
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_VSUBCUW>(BuilderContext& ctx) {
++  // 1 for each unsigned subtraction that does not borrow
++  for (size_t i = 0; i < 4; i++) {
++    ctx.Println("\t{0}.u32[{3}] = {1}.u32[{3}] >= {2}.u32[{3}];", ctx.V(ctx.insn.operands[0]),
++                ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]), i);
++  }
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_VAVGUW>(BuilderContext& ctx) {
++  // Rounds up like the narrower forms
++  for (size_t i = 0; i < 4; i++) {
++    ctx.Println("\t{0}.u32[{3}] = u32((u64({1}.u32[{3}]) + {2}.u32[{3}] + 1) >> 1);", ctx.V(ctx.insn.operands[0]),
++                ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]), i);
++  }
++  return true;
++}
++
++/** Expands four 1:5:5:5 pixels, from lane first of vB on, into words of one byte per channel. */
++static void EmitUnpackPixel(BuilderContext& ctx, size_t first) {
++  for (size_t i = 0; i < 4; i++) {
++    ctx.Println(
++        "\t{0}.u32[{1}] = ({2}.u16[{3}] & 0x8000 ? 0xFF000000u : 0u) | "
++        "(({2}.u16[{3}] & 0x7C00u) << 6) | (({2}.u16[{3}] & 0x03E0u) << 3) | "
++        "({2}.u16[{3}] & 0x001Fu);",
++        ctx.VTemp(), i, ctx.V(ctx.insn.operands[1]), i + first);
++  }
++  ctx.Println("\t{} = {};", ctx.V(ctx.insn.operands[0]), ctx.VTemp());
++}
++
++template <>
++bool Build<PPC_INST_VUPKHPX>(BuilderContext& ctx) {
++  EmitUnpackPixel(ctx, 4);
++  return true;
++}
++
++template <>
++bool Build<PPC_INST_VUPKLPX>(BuilderContext& ctx) {
++  EmitUnpackPixel(ctx, 0);
++  return true;
++}
++
+ }  // namespace rex::codegen
+--- a/src/codegen/builder.h
++++ b/src/codegen/builder.h
+@@ -34,6 +34,28 @@
+  */
+ bool DispatchInstruction(int id, BuilderContext& ctx);
+ 
++/**
++ * Builds any bc, bclr or bcctr from the BO and BI fields of its word, for the forms without a
++ * builder of their own.
++ *
++ * @return False when the instruction is not such a branch.
++ */
++bool BuildBranchForm(BuilderContext& ctx);
++
++/**
++ * Builds an arithmetic instruction with the OE bit, which also writes XER ov and so.
++ *
++ * @return False when the instruction is not such a form.
++ */
++bool BuildOverflowForm(BuilderContext& ctx);
++
++/**
++ * Builds mfspr and mtspr under any of the names they have for a register without a builder.
++ *
++ * @return False when the instruction is not such a move.
++ */
++bool BuildSpecialRegisterForm(BuilderContext& ctx);
++
+ template <>
+ bool Build<PPC_INST_CMPD>(BuilderContext& ctx);
+ template <>
+@@ -884,5 +906,34 @@
+ bool Build<PPC_INST_VUPKLSB>(BuilderContext& ctx);
+ template <>
+ bool Build<PPC_INST_VUPKLSH>(BuilderContext& ctx);
++
++template <>
++bool Build<PPC_INST_ISYNC>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_ICBI>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MCRXR>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_MCRFS>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_LMW>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_LSWI>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_STSWI>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_LDBRX>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_STDBRX>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_VADDCUW>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_VSUBCUW>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_VAVGUW>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_VUPKHPX>(BuilderContext& ctx);
++template <>
++bool Build<PPC_INST_VUPKLPX>(BuilderContext& ctx);
+ 
+ }  // namespace rex::codegen
+--- a/src/codegen/function_scanner.cpp
++++ b/src/codegen/function_scanner.cpp
+@@ -883,7 +883,8 @@
+         };
+ 
+         if (IsCall(*insn)) {
+-          if (target) {
++          // A conditional form that calls the next instruction only reads the address of the code
++          if (target && !(IsConditional(*insn) && *target == addr + 4)) {
+             result.unresolved_jumps.push_back({addr, *target, true, false});
+ 
+             if (!is_internal_target(*target)) {
+--- a/src/codegen/instruction_dispatch.cpp
++++ b/src/codegen/instruction_dispatch.cpp
+@@ -558,6 +558,46 @@
+       {PPC_INST_VUPKLSB128, Build<PPC_INST_VUPKLSB>},
+       {PPC_INST_VUPKLSH, Build<PPC_INST_VUPKLSH>},
+       {PPC_INST_VUPKLSH128, Build<PPC_INST_VUPKLSH>},
++
++      {PPC_INST_ISYNC, Build<PPC_INST_ISYNC>},
++      {PPC_INST_ICBI, Build<PPC_INST_ICBI>},
++      {PPC_INST_MCRXR, Build<PPC_INST_MCRXR>},
++      {PPC_INST_MCRFS, Build<PPC_INST_MCRFS>},
++      {PPC_INST_LMW, Build<PPC_INST_LMW>},
++      {PPC_INST_LSWI, Build<PPC_INST_LSWI>},
++      {PPC_INST_STSWI, Build<PPC_INST_STSWI>},
++      {PPC_INST_LDBRX, Build<PPC_INST_LDBRX>},
++      {PPC_INST_STDBRX, Build<PPC_INST_STDBRX>},
++      {PPC_INST_VADDCUW, Build<PPC_INST_VADDCUW>},
++      {PPC_INST_VSUBCUW, Build<PPC_INST_VSUBCUW>},
++      {PPC_INST_VAVGUW, Build<PPC_INST_VAVGUW>},
++      {PPC_INST_VUPKHPX, Build<PPC_INST_VUPKHPX>},
++      {PPC_INST_VUPKLPX, Build<PPC_INST_VUPKLPX>},
++      {PPC_INST_LVLXL, Build<PPC_INST_LVLX>},
++      {PPC_INST_LVLXL128, Build<PPC_INST_LVLX>},
++      {PPC_INST_LVRXL, Build<PPC_INST_LVRX>},
++      {PPC_INST_LVRXL128, Build<PPC_INST_LVRX>},
++      {PPC_INST_STVLXL, Build<PPC_INST_STVLX>},
++      {PPC_INST_STVRXL, Build<PPC_INST_STVRX>},
++      {PPC_INST_STVRXL128, Build<PPC_INST_STVRX>},
++      {PPC_INST_STVXL128, Build<PPC_INST_STVX>},
++      {PPC_INST_LVSL128, Build<PPC_INST_LVSL>},
++      {PPC_INST_LVSR128, Build<PPC_INST_LVSR>},
++      {PPC_INST_MTMSR, Build<PPC_INST_MTMSRD>},
++
++      // Waits and cache hints under other names
++      {PPC_INST_DB8CYC, Build<PPC_INST_DB16CYC>},
++      {PPC_INST_DB10CYC, Build<PPC_INST_DB16CYC>},
++      {PPC_INST_DB12CYC, Build<PPC_INST_DB16CYC>},
++      {PPC_INST_DST, Build<PPC_INST_DCBT>},
++      {PPC_INST_DSTT, Build<PPC_INST_DCBT>},
++      {PPC_INST_DSTST, Build<PPC_INST_DCBT>},
++      {PPC_INST_DSTSTT, Build<PPC_INST_DCBT>},
++      {PPC_INST_DSS, Build<PPC_INST_DCBT>},
++      {PPC_INST_DSSALL, Build<PPC_INST_DCBT>},
++      {PPC_INST_DCBI, Build<PPC_INST_DCBT>},
++      {PPC_INST_DCBFL, Build<PPC_INST_DCBT>},
++      {PPC_INST_PTESYNC, Build<PPC_INST_SYNC>},
+   };
+   return kTable;
+ }
+@@ -572,6 +612,9 @@
+   auto it = table.find(id);
+   if (it != table.end()) {
+     return it->second(ctx);
++  }
++  if (BuildBranchForm(ctx) || BuildOverflowForm(ctx) || BuildSpecialRegisterForm(ctx)) {
++    return true;
+   }
+ 
+   REXCG_WARN("Unimplemented: {} at 0x{:08X}", ctx.insn.opcode->name, ctx.base);
+--- a/src/codegen/phase_register.cpp
++++ b/src/codegen/phase_register.cpp
+@@ -119,7 +119,8 @@
+       }
+     }
+ 
+-    if (decoded.IsCall() && decoded.branch_target.has_value()) {
++    if (decoded.IsCall() && decoded.branch_target.has_value() &&
++        !(decoded.IsConditional() && *decoded.branch_target == decoded.address + 4)) {
+       info.call_targets.push_back(decoded.branch_target.value());
+     }
+   }
+--- a/src/codegen/ppc/instruction.cpp
++++ b/src/codegen/ppc/instruction.cpp
+@@ -231,6 +231,10 @@
+ 
+ RegisterEffects GetRegisterEffects(const Instruction& instr) {
+   RegisterEffects effects;
++  if (instr.IsCall() && instr.IsConditional()) {
++    // Without the call the registers keep their values
++    return effects;
++  }
+   if (instr.IsCall()) {
+     effects.gpr_def = RegisterRange(3, 12);
+     effects.fpr_def = RegisterRange(0, 13);
+--- a/tests/unit/codegen/missing_instruction_test.cpp
++++ b/tests/unit/codegen/missing_instruction_test.cpp
+@@ -0,0 +1,129 @@
++/**
++ * @file        tests/unit/codegen/missing_instruction_test.cpp
++ *
++ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
++ *              All rights reserved.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "rex_test.h"
++#include "temp_folder.h"
++#include "ppc_words.h"
++
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "codegen/codegen_context.h"
++#include "codegen/codegen_writer.h"
++#include "codegen/module_stub.h"
++
++namespace fs = std::filesystem;
++using namespace rex::codegen;
++
++namespace {
++
++constexpr u32 kBase = 0x82000000;
++constexpr u32 kBlr = 0x4E800020;
++
++std::string EmitFunction(u32 instruction) {
++  const rex::test::TempFolder folder("rexglue_missing_instruction_");
++  const fs::path& root = folder.path;
++  const std::vector<u8> data = rex::test::Encode({instruction, kBlr});
++  StubModule module;
++  module.Load(kBase, data.data(), data.size());
++
++  RecompilerConfig config;
++  config.project_name = "testproj";
++  config.out_directory_path = "generated";
++  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
++  ctx.SetConfigDir(root);
++  ctx.GetAnalysisState().format = "xex";
++  ctx.GetAnalysisState().load_address = kBase;
++  ctx.GetAnalysisState().entry_point = kBase;
++  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
++  auto* node = ctx.graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
++  REQUIRE(node != nullptr);
++  node->Discover({{kBase, 8}}, {}, {});
++  node->Seal();
++
++  CodegenWriter writer(ctx);
++  REQUIRE(writer.Write(false));
++  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
++  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++}
++
++/** Reports whether the word is translated, with the text in its code. */
++bool Emits(u32 instruction, std::string_view needle) {
++  const std::string code = EmitFunction(instruction);
++  INFO(code);
++  CHECK_FALSE(code.contains("REX_UNIMPLEMENTED("));
++  return code.contains(needle);
++}
++
++}  // namespace
++
++REX_TEST_CASE("Every branch to CTR and LR has a translation", "[codegen][branch]") {
++  CHECK(Emits(0x4D9A0420, "if (ctx.cr6.eq) {"));       // beqctr cr6
++  CHECK(Emits(0x4C980420, "if (!ctx.cr6.lt) {"));                       // bgectr cr6
++  CHECK(Emits(0x4D9A0421, "ctx.lr = 0x82000004;"));                     // beqctrl cr6
++  CHECK(Emits(0x4C9A0021, "auto old_lr = ctx.lr;"));                    // bnelrl cr6
++  CHECK(Emits(0x4C1A0020, "if (ctx.ctr.u32 != 0 && !ctx.cr6.eq) return;"));  // bdnzflr
++  CHECK(Emits(0x4D5A0020, "if (ctx.ctr.u32 == 0 && ctx.cr6.eq) return;"));   // bdztlr
++}
++
++REX_TEST_CASE("A branch that calls the next instruction reads its address", "[codegen][branch]") {
++  const std::string code = EmitFunction(0x429F0005);  // bcl 20,31,$+4
++  INFO(code);
++  CHECK(code.contains("ctx.lr = 0x82000004;"));
++  CHECK_FALSE(code.contains("REXCPU_FATAL"));
++}
++
++REX_TEST_CASE("Overflow forms write XER before the operation", "[codegen][overflow]") {
++  const std::string code = EmitFunction(0x7C632615);  // addo. r3,r3,r4
++  INFO(code);
++  const size_t overflow = code.find(
++      "ctx.xer.ov = (i64(ctx.r3.s32) + ctx.r4.s32) != static_cast<i32>(i64(ctx.r3.s32) + "
++      "ctx.r4.s32);");
++  const size_t sum = code.find("ctx.r3.u64 = ctx.r3.u64 + ctx.r4.u64;");
++  REQUIRE(overflow != std::string::npos);
++  REQUIRE(sum != std::string::npos);
++  CHECK(overflow < sum);
++  CHECK(code.contains("ctx.cr0.Compare<i32>(ctx.r3.s32, 0, ctx.xer);"));
++  CHECK(Emits(0x7C6425D6, "ctx.r3.s64 = static_cast<i64>(ctx.r4.s32) * "));  // mullwo r3,r4,r4
++  CHECK(Emits(0x7C6404D0, "ctx.xer.ov = ctx.r4.s32 == INT32_MIN;"));         // nego r3,r4
++}
++
++REX_TEST_CASE("System, string and byte reversed forms have a translation", "[codegen][system]") {
++  CHECK(Emits(0x4C00012C, "memory_order_acquire"));                      // isync
++  CHECK(Emits(0x7C001FAC, "return;"));                                   // icbi 0,r3
++  CHECK(Emits(0x7C7F42A6, "ctx.r3.u64 = 0x710700;"));                    // mfpvr r3
++  CHECK(Emits(0x7C6042A6, "ctx.r3.u64 = 0;"));                           // mfvrsave r3
++  CHECK(Emits(0x7C6043A6, "return;"));                                   // mtvrsave r3
++  CHECK(Emits(0x7F9CE378, "simde_mm_pause();"));                         // db8cyc
++  CHECK(Emits(0x7C0004AC | 0x400000, "memory_order_seq_cst"));           // ptesync
++  CHECK(Emits(0x7C00066C, "return;"));                                   // dss 0
++  CHECK(Emits(0x7F000400, "ctx.cr6.eq = ctx.xer.ca;"));                  // mcrxr cr6
++  CHECK(Emits(0xBBC10008, "ctx.r31.u64 = REX_LOAD_U32(ea + 4);"));       // lmw r30,8(r1)
++  CHECK(Emits(0x7C643CAA, "ctx.r4.u64 |= static_cast<u64>(REX_LOAD_U8(ea + 6)) << 8;"));  // lswi
++  CHECK(Emits(0x7C643DAA, "REX_STORE_U8(ea + 6, static_cast<u8>(ctx.r4.u32 >> 8));"));    // stswi
++  CHECK(Emits(0x7C642C28, "ctx.r3.u64 = __builtin_bswap64(REX_LOAD_U64(ctx.r4.u32 + ctx.r5.u32));"));
++  CHECK(Emits(0x7C642D28, "REX_STORE_U64(ctx.r4.u32 + ctx.r5.u32, __builtin_bswap64(ctx.r3.u64));"));
++}
++
++REX_TEST_CASE("Rare vector forms have a translation", "[codegen][vector]") {
++  CHECK(Emits(0x10432180, "ctx.v2.u32[3] = ~ctx.v3.u32[3] < ctx.v4.u32[3];"));   // vaddcuw
++  CHECK(Emits(0x10432580, "ctx.v2.u32[0] = ctx.v3.u32[0] >= ctx.v4.u32[0];"));   // vsubcuw
++  CHECK(Emits(0x10432482, "+ ctx.v4.u32[1] + 1) >> 1);"));                       // vavguw
++  CHECK(Emits(0x1040234E, "ctx.v4.u16[7]"));                                     // vupkhpx
++  CHECK(Emits(0x104023CE, "ctx.v4.u16[0]"));                                     // vupklpx
++  CHECK(Emits(0x7C43260E, "kVectorMaskL"));                                      // lvlxl
++  CHECK(Emits(0x7C43264E, "kVectorMaskR"));                                      // lvrxl
++  CHECK(Emits(0x7C43270E, "StoreVectorLeft"));                                   // stvlxl
++  CHECK(Emits(0x7C43274E, "StoreVectorRight"));                                  // stvrxl
++}
