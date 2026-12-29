@@ -192,7 +192,7 @@ XRecomp360 is free software: you can redistribute it and/or modify it under the 
 
 ## Disclaimer
 
-XRecomp360 is not affiliated with nor endorsed by Microsoft or Xbox. It is an independent project created for educational and development purposes. All trademarks and copyrights belong to their respective owners.
+XRecomp360 is not affiliated with nor endorsed by Microsoft, Xbox, Sony or PlayStation. It is an independent project created for educational and development purposes. All trademarks and copyrights belong to their respective owners.
 
 This project is not intended to promote piracy nor unauthorized use of copyrighted material. Any misuse of this software to endorse or enable this type of activity is strictly prohibited.
 
