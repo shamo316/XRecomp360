@@ -447,7 +447,7 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | Mass Effect | In Flash movies, as shapes. Cross at "Talk" and "Continue", circle at "Resume" and "Back". Help texts still name A, X and Y as words, and a tilted Y and Back in the display during play stay |
 | Red Dead Redemption | A small picture with four touching buttons, and small pictures. Square, triangle and cross in the start menu, cross at "Continue" |
 | The Orange Box | Four touching buttons in a larger picture. Circle and cross in the menu of Half-Life 2 |
-| Need for Speed: Most Wanted | Small pictures without colours. The first menus only have A and B. The program knows these two by a checksum of 8 bytes each, so circle and cross show from the first menu on. Up to version 0.6.0 they waited for a menu with Y. X is a square on the page for the name. LT, RT and RB there are small pictures of their own and stay |
+| Need for Speed: Most Wanted | Small pictures without colours. The first menus only have A and B. The program knows these two by a checksum of 8 bytes each, so circle and cross show from the first menu on. Up to version 0.5.9 they waited for a menu with Y. X is a square on the page for the name. LT, RT and RB there are small pictures of their own and stay |
 
 On 29 December 2026 the search also went through menu pictures taken from the discs of games, on a Mac. The last column says what was then seen in the running game there. No console has shown these yet.
 
