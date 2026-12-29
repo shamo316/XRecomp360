@@ -3,7 +3,7 @@ that each repair worked. Anything else ends it with the reason. It never forces 
 import binascii, hashlib, json, os, re, shutil, sys, time
 
 import disc, manifest, tile
-from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
+from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, Job, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
 from codecheck import Check
 
 STEPS = [("read", "Look at the game"), ("generate", "Generate and repair the code"), ("unpack", "Unpack the game files"), ("build", "Build the PS5 program"), ("package", "Make and check the .pkg")]
@@ -50,6 +50,24 @@ def card(job, source, path="default.xex"):
         return {"title": title, "icon": found.get("icon") and binascii.unhexlify("".join(found["icon"])), "picture": found.get("picture") and binascii.unhexlify("".join(found["picture"]))}
     except (AppError, ValueError):
         return {"title": None, "icon": None, "picture": None}
+
+
+def missing_source(project):
+    """What a finished game would need to be made again but is not there or was changed: "disc image" or "add-on". None when all of it is there."""
+    job, p = Job(), project
+    try:
+        for i, d in enumerate(p.discs):
+            if disc.detect(d["path"]) == "image":
+                disc.check_image(d["path"])
+            now = disc.disc_of(d["path"], read_info(job, d["path"]))
+            if now["game"] != d["game"] or (now["program"] != d["program"] if i == 0 else now["number"] != d["number"]):
+                return "disc image"
+    except (AppError, OSError):
+        return "disc image"
+    try:
+        return None if all(disc.read_add_on(one["path"]) == one for one in p.add_ons) else "add-on"
+    except (AppError, OSError):
+        return "add-on"
 
 
 class Packager:
