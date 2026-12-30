@@ -17,14 +17,15 @@ cp "$WORK/sdk/src/base/thread_variables_ps5.cpp" "$WORK/sdk/src/base/remove_fold
 cp "$WORK"/sdk/out/linux-amd64/*.a "$DRIVER/test/libradv.a" "$OUT/lib/"
 # The program is linked with these whole, in this order. The first line is the game's own code.
 sed 1d "$WORK/build/whole.txt" | sed 's|.*/||' > "$OUT/lib/whole.txt"; echo libradv.a >> "$OUT/lib/whole.txt"
-cp "$DRIVER/app/app_crt.o" "$WORK/app_ps5.o" "$WORK/system_ps5.o" "$WORK/folders_ps5.o" "$WORK/threads_ps5.o" "$OUT/objects/"
+cp "$DRIVER/app/app_crt.o" "$WORK/app_ps5.o" "$WORK/system_ps5.o" "$WORK/folders_ps5.o" "$WORK/threads_ps5.o" "$WORK/update_start.o" "$OUT/objects/"
+"$SDK/bin/prospero-clang" -O2 -g1 -march=znver2 -Wall -Wextra -fPIC -fno-stack-protector -c "$RUNTIME/rexglue/app/update_module.c" -o "$OUT/objects/update_module.o"  # as build-updates.sh does
 for file in "$WORK"/libc/*.o; do cp "$file" "$OUT/objects/libc_$(basename "$file")"; done
 cp "$WORK/libSceSaveData_native.so" "$OUT/toolkit/target/lib/"
-A=$RUNTIME/rexglue/app; cp "$A"/*.ld "$A"/*.x "$A/symbols.map" "$OUT/link/"
+A=$RUNTIME/rexglue/app; cp "$A"/*.ld "$A"/*.x "$A/symbols.map" "$A/update.map" "$OUT/link/"
 for folder in psbc native; do find "$VULKAN/tooling/$folder" -maxdepth 1 -name '*.ld' -exec cp {} "$OUT/link/" \; 2>/dev/null || true; done
-cp "$A"/*.h "$A"/*.cpp "$OUT/app/"; rm -f "$OUT/app/main.cpp" "$OUT/app/saves_main.cpp"
+cp "$A"/*.h "$A"/*.cpp "$A/build_number.c" "$OUT/app/"; rm -f "$OUT/app/main.cpp" "$OUT/app/saves_main.cpp"
 cp "$DRIVER/app/libc.prx" "$RUNTIME/selftest/icon0.png" "$A/param.json" "$OUT/console/"
-cp "$RUNTIME/rexglue/tools/place_names.py" "$OUT/tools/"
+cp "$RUNTIME/rexglue/tools/place_names.py" "$RUNTIME/rexglue/tools/imports.py" "$RUNTIME/rexglue/tools/make_update_info.py" "$OUT/tools/"
 (cd "$RUNTIME/rexglue" && sha256sum app/* rexglue-*.patch) > "$OUT/runtime.sha256"  # package.sh refuses parts of an older runtime
 # The compiler's options come from the real build, so they cannot become different ones. Folders are added by build_ps5.py.
 ninja -C "$WORK/build" -t commands eboot | grep -- '-c [^ ]*/game_main.cpp$' | python3 -I -c '
@@ -36,6 +37,8 @@ for word in words[:words.index("-MD")]:
     if not word.startswith("-") or "/root" in word.replace("-DIMGUI_USER_CONFIG", ""):
         sys.exit("Unknown option: " + word)
     keep.append(word)
+if "-DUPDATE_FOLDER=\"/data/xrecomp360/updates\"" not in keep:
+    sys.exit("The folder for small updates is another one than in gameupdates.py")
 json.dump(keep, open(sys.argv[1], "w"), indent=1)' "$OUT/options.json"
 (cd "$OUT" && find . -type f ! -name version | sort | xargs sha256sum | sha256sum | cut -c1-16) > "$OUT/version"
 echo "Ready: $OUT, $(du -sm "$OUT" | cut -f1) MB, version $(cat "$OUT/version")"

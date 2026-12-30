@@ -1,10 +1,11 @@
 """Takes made-up games through the whole engine in Linux, with the real tools, to a checked .pkg. It holds no part of a real game.
-usage: test_game.py <folder with make_synthetic_xex.py> [quick], with XR_APP, XR_TOOLS and XR_STATE set. "quick" stops before the PS5 program."""
-import json, os, re, shutil, subprocess, sys, tempfile, types
+usage: test_game.py <folder with make_synthetic_xex.py> [quick], with XR_APP, XR_TOOLS and XR_STATE set. "quick" stops before the PS5 program,
+and "updates" tries only small updates."""
+import hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(os.environ["XR_APP"], "engine"), HERE]
-import cleanup, codecheck, disc, gameversion, library, packager  # noqa: E402
+import cleanup, codecheck, disc, gameupdates, gameversion, library, packager  # noqa: E402
 from base import AppError, Job, hexa, version  # noqa: E402
 from make_image import make  # noqa: E402
 
@@ -152,7 +153,7 @@ def project(*paths):
     return library.create(disc.name_of(paths[0], kind), kind, [d for d, _, _ in found], info)
 
 
-def run(p, *steps):
+def run(p, *steps, is_update=False):
     events = []
     made = packager.Packager(p, Job(), lambda kind, value: events.append((kind, value)), os.path.join(work, "Documents"))
     result = None
@@ -160,14 +161,95 @@ def run(p, *steps):
         for step in steps:
             result = getattr(made, step)()
     else:
-        result = made.make()
+        result = made.make(is_update)
     return result, [value["text"] for kind, value in events if kind == "note"], events
 
+
+
+def test_updates():
+    """A small update for a made-up game, from the .pkg to the folder for the PS5."""
+    p, documents = project(game("Update Game", {"default.xex": "good", "data/level 1.bin": os.urandom(100_000)})), os.path.join(work, "Documents")
+
+    def inside(number, name="info.bin", folder=None):
+        with open(os.path.join(folder or gameupdates.record(p.app_id)["folder"], p.app_id, f"update-{number}" if name != "info.bin" else "", name), "rb") as f:
+            return f.read()
+    check(refused(lambda: run(p, is_update=True)) == "Needs one full .pkg first", "without a .pkg there is no update")
+    gameversion.keep(p.app_id, gameversion.following("0.6.0", None))
+    check(gameupdates.refusal(p)[2] and "before XRecomp360 v0.6.1" in gameupdates.refusal(p)[1], "a .pkg of an earlier version takes none")
+    try:
+        run(p, "read", "generate", "unpack", "build")
+        check(gameupdates.record(p.app_id) == {}, "a .pkg that was not finished does not count")
+    except AppError as error:
+        check(False, error.title)
+    p.set("gpu.xenos.present_sharp", "true"), p.set("gpu.anisotropic_override", "5")
+    package, _, _ = run(p)
+    known = gameupdates.record(p.app_id)
+    checksum = hashlib.sha256(open(os.path.join(work, "Update Game", "default.xex"), "rb").read()).hexdigest()
+    check(known["packed"]["number"] == known["last"] == 1 and 0 < known["maker"] < 10 ** 8 and known["packed"]["contents"]["modules"] == [checksum] and not gameupdates.ready(p.app_id) and not gameupdates.refusal(p), f"the .pkg takes updates: {known['packed']}")
+    program, before = open(f"{p.app}/eboot.bin", "rb").read(), gameupdates.contents(p)
+    whole = hashlib.sha256(open(package, "rb").read()).digest()
+    p.set("gpu.xenos.present_sharp", None), p.set("gpu.anisotropic_override", None), p.set("hold_at_30", "0")
+    check(gameupdates.switches_changed(p), "the page sees that a switch is another one")
+    folder, notes, events = run(p, is_update=True)
+    check([value for kind, value in events if kind == "step"] == ["read", "generate", "build", "update"], "the steps of an update")
+    check(folder == os.path.join(documents, "Update for Update Game") and sorted(os.listdir(folder)) == ["How to use this update.txt", p.app_id] and sorted(os.listdir(os.path.join(folder, p.app_id))) == ["info.bin", "update-2"]
+          and sorted(os.listdir(os.path.join(folder, p.app_id, "update-2"))) == sorted(gameupdates.FILES), f"the folder for the PS5: {folder}")
+    data = inside(2)
+    head = struct.unpack("<8sII16sQIIII", data[:56])
+    check(len(data) == 184 and head == (b"XRUPDATE", 3, int(p.title_id, 16), p.app_id.encode().ljust(16, b"\0"), int(checksum[:16], 16), known["maker"], 1, 2, 0), f"what the update says about itself: {head}")
+    check(all(data[56 + 40 * i:96 + 40 * i] == struct.pack("<Q", len(inside(2, name))) + hashlib.sha256(inside(2, name)).digest() for i, name in enumerate(gameupdates.FILES)), "sizes and checksums of its files")
+    value = 2166136261
+    for byte in data[:-4]:
+        value = (value ^ byte) * 16777619 % (1 << 32)
+    check(data[-4:] == struct.pack("<I", value), "its own checksum")
+    check(inside(2, "settings.txt") == b"# Settings of update 2\nhold_at_30=0\n", f"a switch that is off now is off in the update: {inside(2, 'settings.txt')}")
+    check(inside(2, "update.prx")[:4] == b"\x54\x14\xf5\xee" and b"Update for" not in inside(2, "names.bin"), "it is a signed program")
+    check(open(f"{p.app}/eboot.bin", "rb").read() == program and hashlib.sha256(open(package, "rb").read()).digest() == whole and not os.path.exists(f"{p.ps5}/update"), "the .pkg and its program are as before, and nothing is left behind")
+    check(gameupdates.ready(p.app_id)["number"] == 2 and not gameupdates.switches_changed(p), "the update is ready")
+    cleanup.clean(p)
+    second, _, _ = run(p, is_update=True)
+    check(second == folder and os.listdir(os.path.join(folder, p.app_id)).count("update-2") == 0 and gameupdates.ready(p.app_id)["number"] == 3, "a second one after Clean Up takes the place of the first")
+
+    # Refusals
+    def why(change, back):
+        change()
+        found = refused(lambda: run(p, is_update=True)), gameupdates.refusal(p)
+        back()
+        return found[0], found[1] and found[1][1]
+    check(why(lambda: p.data.update(name="Other"), lambda: p.data.update(name=before["name"])) == (gameupdates.NEW, "The name changed. The PS5 takes the name and picture from the .pkg."), "another name is refused")
+    one = disc.read_add_on(add_on("later/Pack", title_id=int(p.title_id, 16)))
+    check(why(lambda: p.data.update(add_ons=[one]), lambda: p.data.update(add_ons=[])) == (gameupdates.NEW, "The add-ons (DLC) changed, and an update can’t hold them."), "another add-on is refused")
+    packed = gameupdates.record(p.app_id)["packed"]
+    for changed in ({"game": "0" * 16}, {"contents": {**packed["contents"], "modules": ["0" * 64]}}):
+        found = why(lambda: gameupdates.keep(p.app_id, packed={**packed, **changed}), lambda: gameupdates.keep(p.app_id, packed=packed))
+        check(found[0] == gameupdates.NEW, f"other game files are refused: {list(changed)}")
+    os.rename(gameupdates.CONVERTER, gameupdates.CONVERTER + "x")
+    try:
+        check(gameupdates.refusal(p)[0] == "Small updates are not set up", "without its tool there is no update")
+        run(p)
+    finally:
+        os.rename(gameupdates.CONVERTER + "x", gameupdates.CONVERTER)
+    known = gameupdates.record(p.app_id)
+    check(known["packed"]["number"] == 4 and gameupdates.ready(p.app_id) is None, "but a .pkg can be made. It counts on, and the old update is not offered for it")
+
+    # The folder never takes the place of what belongs to the person, and the numbers go on when a project is made again.
+    os.remove(os.path.join(folder, gameupdates.HOW_TO))
+    with open(os.path.join(folder, "mine.txt"), "w") as f:
+        f.write("a file of the person")
+    image, app_id = p.discs[0]["path"], p.app_id
+    shutil.rmtree(p.folder)
+    p = project(image)
+    check(p.app_id == app_id, "a project that is made again has the same app id")
+    third, _, _ = run(p, is_update=True)
+    check(third == f"{folder} {app_id}" and os.path.isfile(os.path.join(folder, "mine.txt")) and gameupdates.ready(app_id)["number"] == 5 and gameupdates.record(app_id)["maker"] == known["maker"], f"a file of the person stays, and the number is the next one: {third}")
 
 
 def main():
     global work
     work = tempfile.mkdtemp(prefix="xr-test-")
+    if "updates" in sys.argv:
+        test_updates()
+        return finish()
     test_add_ons()
     test_code_check()
     extra = {"data/level 1.bin": os.urandom(3_000_000), "$SystemUpdate/su": b"console update", "sound/ü.txt": b"text"}
@@ -275,6 +357,11 @@ def main():
         result, notes, _ = run(both)
         text = open(max((os.path.join(both.logs, n) for n in os.listdir(both.logs)), key=os.path.getmtime)).read()
         check("files are the same" in text and os.path.isfile(result), f"a package with two discs: {notes}")
+        test_updates()
+    finish()
+
+
+def finish():
     for p in library.projects():
         shutil.rmtree(p.folder)
     if "keep" not in sys.argv:

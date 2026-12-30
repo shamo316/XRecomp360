@@ -14,6 +14,7 @@ PARTS = [
     ("ps5-payload-sdk", "The open homebrew toolkit for the PS5", "GPL-3.0-or-later", f"{GITHUB}/ps5-payload-dev/sdk"),
     ("PS5_Mesa", "The graphics driver", "MIT, and others in Mesa", f"{GITHUB}/mihawk-99/PS5_Mesa"),
     ("PS5_Vulkan", "Turns a program into the form that the PS5 starts", "GPL-3.0-or-later", f"{GITHUB}/mihawk-99/PS5_Vulkan"),
+    ("ps5-native-app-boilerplate", "Makes the program of a small update", "GPL-3.0-or-later", f"{GITHUB}/mpereiraesaa/ps5-native-app-boilerplate"),
     (f"ReXGlue {SDK_VERSION}", "Reads, recompiles and runs the game", "BSD-3-Clause, its tool GPL-3.0", f"{GITHUB}/rexglue/rexglue-sdk"),
     ("Python and Pillow", "Run this app and draw the game's picture", "PSF-2.0, MIT-CMU", "https://www.python.org"),
     ("PS5 UltraPack 3.0.0", "Makes the .pkg", "GPL-3.0-or-later", f"{GITHUB}/knutwurst/ps5-ultrapack"),

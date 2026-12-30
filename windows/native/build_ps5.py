@@ -4,8 +4,9 @@
 It does the work of xrecomp360-ps5-runtime/rexglue/build.sh and graphics/pack-app.sh with the finished parts of make_parts.sh.
 The output holds code made from the game: it is for the owner of that copy only.
 usage: build_ps5.py <parts> <folder of clang, ld.lld and llvm-*> <converter> <project> <game name> <app id> <title> <work folder> <output folder>
-APP_VERSION is shown in game.log, JOBS is the number of files compiled at once."""
-import bisect, concurrent.futures, glob, hashlib, json, os, re, shutil, struct, subprocess, sys
+APP_VERSION is shown in game.log, JOBS is the number of files compiled at once. BUILD_NUMBER, TITLE_ID, GAME_CHECK and MAKER are explained in
+rexglue/build-game.sh. With UPDATE_OUT, only a small update with that number is made, into that folder, and the app folder stays as it is."""
+import bisect, concurrent.futures, glob, hashlib, importlib.util, json, os, re, shutil, struct, subprocess, sys
 
 EXE = ".exe" if os.name == "nt" else ""
 QUIET = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window for each program
@@ -63,6 +64,9 @@ class Build:
         # Clang looks for the toolkit of this target here.
         self.env = {**os.environ, "SCE_PROSPERO_SDK_DIR": self.toolkit + "/"}
         self.used = set()
+        found = importlib.util.spec_from_file_location("imports", f"{self.parts}/tools/imports.py")
+        self.imports = importlib.util.module_from_spec(found)
+        found.loader.exec_module(self.imports)
 
     def program(self, name):
         return f"{self.llvm}/{name}{EXE}"
@@ -172,21 +176,88 @@ class Build:
         os.remove(out + ".all")
         return out
 
-    def link(self, build_id, objects):
+    def small(self, name, source, kind, options=()):
+        """Compiles one of the small files that hold what differs from build to build."""
+        out, kit = f"{self.work}/{name}.o", self.toolkit
+        run([self.program("clang++"), "-target", "x86_64-sie-ps5", "-fvisibility-nodllstorageclass=default", "-isysroot", kit, "--sysroot", kit, "-isystem", f"{kit}/target/include",
+             "-fno-stack-protector", "-march=znver2", "-O2", "-Wno-unused-command-line-argument", *options, "-x", kind, "-c", source, "-o", out], self.env)
+        return out
+
+    def connect(self, out, first, objects, options):
+        """Links the installed program or an update. They are the same program with another start."""
         parts, lib = self.parts, f"{self.toolkit}/target/lib"
-        os.makedirs(f"{self.work}/symbols", exist_ok=True)
-        program = f"{self.work}/symbols/{build_id}.elf"
-        ready = [f"{parts}/objects/{name}.o" for name in ("app_crt", "app_ps5", "system_ps5", "folders_ps5", "threads_ps5")] + sorted(slashes(p) for p in glob.glob(glob.escape(f"{parts}/objects") + "/libc_*.o"))
+        ready = [f"{parts}/objects/{name}.o" for name in ("app_ps5", "system_ps5", "folders_ps5", "threads_ps5")] + sorted(slashes(p) for p in glob.glob(glob.escape(f"{parts}/objects") + "/libc_*.o"))
         whole = read(f"{parts}/lib/whole.txt", "r").split()
         others = sorted(slashes(p) for p in glob.glob(glob.escape(f"{parts}/lib") + "/*.a") if os.path.basename(p) != "libradv.a")
         run([self.program("ld.lld"), "--rsp-quoting=posix", self.listed("link", [
-            "-m", "elf_x86_64", "-pie", "--eh-frame-hdr", "-z", "max-page-size=0x4000", "-mllvm", "-emulated-tls",
-            "-T", f"{parts}/link/app.ld", "-L", f"{parts}/link", "-e", "_start", "--no-relax", "--no-dependent-libraries", "--no-dynamic-linker", *(f"--wrap={name}" for name in WRAPPED),
-            "--version-script", f"{parts}/link/symbols.map", "--exclude-libs=ALL", "-o", program, *ready,
+            "-m", "elf_x86_64", *options, "--eh-frame-hdr", "-z", "max-page-size=0x4000", "-mllvm", "-emulated-tls",
+            "-T", f"{parts}/link/app.ld", "-L", f"{parts}/link", "--no-relax", "--no-dependent-libraries", *(f"--wrap={name}" for name in WRAPPED),
+            "--exclude-libs=ALL", "-o", out, *first, *ready,
             "--whole-archive", *objects, *(f"{parts}/lib/{name}" for name in whole), "--no-whole-archive",
             "--start-group", *others, *(f"{lib}/{name}.a" for name in ("libc++", "libc++experimental", "libc++abi", "libunwind")), "--end-group",
             "--as-needed", *(f"{lib}/{name}.so" for name in STUBS), "--hash-style=gnu"])])
+
+    def connect_with_table(self, out, first, objects, options):
+        """Links twice, the first time only to see which functions of the console are used. The second program has a table of them."""
+        def table(names):
+            write(f"{self.work}/imports.S", self.imports.table(names, WRAPPED))
+            return self.small("imports", f"{self.work}/imports.S", "assembler")
+        self.connect(out, [*first, table([])], objects, options)
+        names = self.imports.used(self.program("llvm-nm"), out)
+        self.connect(out, [*first, table(names)], objects, options)
+        if self.imports.used(self.program("llvm-nm"), out) != names:
+            raise BuildError("The program's table of functions is not complete")
+        return names
+
+    def number(self):
+        """What the program says about itself, see app/update.h."""
+        values = {name: os.environ.get(name) or standard for name, standard in (("BUILD_NUMBER", "1"), ("TITLE_ID", "0x0"), ("GAME_CHECK", "0x0"), ("MAKER", "0x0"))}
+        if not all(re.fullmatch(r"\d+|0x[0-9A-Fa-f]+", value) for value in values.values()):
+            raise BuildError("The number of the program is not right")
+        return self.small("build_number", f"{self.parts}/app/build_number.c", "c", [*(f"-D{name}={value}" for name, value in values.items()), f'-DAPP_ID="{self.app_id}"'])
+
+    def link(self, build_id, objects):
+        os.makedirs(f"{self.work}/symbols", exist_ok=True)
+        program, parts = f"{self.work}/symbols/{build_id}.elf", self.parts
+        self.connect_with_table(program, [f"{parts}/objects/app_crt.o", f"{parts}/objects/update_start.o", self.number()], objects,
+                                ["-pie", "-e", "update_entry", "--no-dynamic-linker", "--version-script", f"{parts}/link/symbols.map"])
         return program
+
+    def update(self, build_id, objects, out):
+        """Makes the same program as a module, which the installed one loads (rexglue/build-updates.sh). pack_update.py finishes it."""
+        os.makedirs(f"{self.work}/symbols", exist_ok=True)
+        module, lib = f"{self.work}/symbols/{build_id}-update-{os.environ['BUILD_NUMBER']}.elf", f"{self.toolkit}/target/lib"
+        used = self.connect_with_table(module, [f"{self.parts}/objects/update_module.o", self.number()], objects,
+                                       ["--shared", "-Bsymbolic", "--no-undefined", "--version-script", f"{self.parts}/link/update.map", "-soname", "update.prx"])
+        known = {line.split()[-1] for name in STUBS for line in run([self.program("llvm-nm"), "-D", "--defined-only", f"{lib}/{name}.so"], quiet=True).splitlines() if line.strip()}
+        if set(used) - known:
+            raise BuildError(f"No library of the console has {', '.join(sorted(set(used) - known))}")
+        self.check_calls(module)
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        converted, tool = module + ".converted", f"{os.path.dirname(self.converter)}/ps5-update-tool{EXE}"
+        stubs = [word for name in STUBS for word in ("--stub", f"{lib}/{name}.so")]
+        run([tool, "link", "--module", "--in", module, "--out", converted, *stubs, "--module-sdk", "0x02000009", "--companion-sdk", "0x08050001", "--file-name", "update.prx"])
+        write(converted, re.sub(rb"libSceSaveData_native\.(s?prx)", rb"libSceSaveData.native.\1", read(converted)))
+        run([tool, "self", "--sign", "--in", converted, "--out", f"{out}/update.prx"])
+        os.remove(converted)
+        self.name_places(module, f"{out}/names.bin")
+        if not os.path.getsize(f"{out}/update.prx"):
+            raise BuildError("The update is empty")
+        print(f"Update {os.environ['BUILD_NUMBER']}: {len(used)} functions of the console, {os.path.getsize(f'{out}/update.prx')} bytes", flush=True)
+        return module
+
+    def name_places(self, program, out):
+        """With the names next to the program, game.log can name the places of a crash."""
+        names = f"{self.work}/names.txt"
+        with open(names, "wb") as f:
+            if subprocess.run([self.program("llvm-nm"), "-n", "-C", "--defined-only", program], stdin=subprocess.DEVNULL, stdout=f, **QUIET).returncode:
+                raise BuildError("The names of the program could not be read")
+        with open(names, "rb") as f:
+            named = subprocess.run([sys.executable, "-I", "-X", "utf8", f"{self.parts}/tools/place_names.py", out], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
+        os.remove(names)
+        if named.returncode:
+            raise BuildError("The names of the program could not be written: " + named.stdout.decode("utf-8", "replace").strip())
 
     def check_calls(self, program):
         """Looks for system calls in the program's code. One is the bytes 0F 05, but these can also be a part of another instruction. So only the functions
@@ -231,10 +302,6 @@ class Build:
     def pack(self, program):
         """Converts and fake-signs the program and adds what an installed app has. An app may only call the console's libraries."""
         lib, console = f"{self.toolkit}/target/lib", f"{self.parts}/console"
-        names = f"{self.work}/names.txt"
-        with open(names, "wb") as f:
-            if subprocess.run([self.program("llvm-nm"), "-n", "-C", "--defined-only", program], stdin=subprocess.DEVNULL, stdout=f, **QUIET).returncode:
-                raise BuildError("The names of the program could not be read")
         self.check_calls(program)
         new = self.app + "/.program-unfinished"
         shutil.rmtree(new, ignore_errors=True)
@@ -252,12 +319,9 @@ class Build:
         param = json.loads(read(f"{console}/param.json", "r").replace("99872", self.app_id.removeprefix("PPSA")))
         param["localizedParameters"]["en-US"]["titleName"] = self.title
         write(new + "/sce_sys/param.json", json.dumps(param, indent=2))
-        # With the names next to the program, game.log can name the places of a crash.
-        with open(names, "rb") as f:
-            named = subprocess.run([sys.executable, "-I", "-X", "utf8", f"{self.parts}/tools/place_names.py", new + "/names.bin"], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
-        if named.returncode or not os.path.getsize(new + "/eboot.bin"):
-            raise BuildError("The names of the program could not be written: " + named.stdout.decode("utf-8", "replace").strip())
-        os.remove(names)
+        self.name_places(program, new + "/names.bin")
+        if not os.path.getsize(new + "/eboot.bin"):
+            raise BuildError("The program is empty")
         # Whole first, so that a stop in the middle never leaves half of a program under its name. The game's files stay.
         for name in ("eboot.bin", "names.bin", "sce_sys", "sce_module"):
             old = f"{self.app}/{name}"
@@ -317,15 +381,19 @@ class Build:
         last = [path for name in late for path in ours if path.endswith("/" + name)]
         objects = [first[1][0][0], *(path for path in ours if path not in last), *(job[0] for job in plain[1]), *last[:2],
                    *(self.join_dll(i, files) for i, files in joined), *last[2:]]
-        program = self.link(build_id, objects)
-        os.makedirs(self.app, exist_ok=True)
-        self.pack(program)
+        update = os.environ.get("UPDATE_OUT")
+        if update:
+            program = self.update(build_id, objects, slashes(update))
+        else:
+            program = self.link(build_id, objects)
+            os.makedirs(self.app, exist_ok=True)
+            self.pack(program)
         # A crash of an earlier build is looked up here too. Without the code the names take little room.
         run([self.program("llvm-objcopy"), "--only-keep-debug", program, program + ".new"])
         os.replace(program + ".new", program)
         for old in sorted(glob.glob(glob.escape(self.work) + "/symbols/*.elf"), key=os.path.getmtime)[:-20]:
             os.remove(old)
-        print(f"Ready: {self.app}, build {build_id}")
+        print(f"Ready: {slashes(update) if update else self.app}, build {build_id}")
 
 
 if __name__ == "__main__":

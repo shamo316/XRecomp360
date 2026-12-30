@@ -113,13 +113,19 @@ const notes = list => list.length ? el("ul", { className: "notes" }, ...list.map
 
 function newGame(game) {
   const name = el("input", { className: "name", value: game.name, maxLength: 100, ariaLabel: "Name of the game", "data-id": "name" + game.id, onchange: () => act("edit", { id: game.id, name: name.value }), onkeydown: event => event.key === "Enter" && name.blur() });
-  const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
   return el("div", { className: "game" }, name, ...game.path.map(path => el("p", { className: "quiet path", textContent: path })),
     game.missing.length ? el("p", { className: "warn", textContent: `This game has ${game.discs} discs. Disc ${game.missing.join(" and ")} is missing. Choose it too, or the game stops when it asks for it.` }) : null, notes(game.notes),
     addOns(game),
-    check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
-    check("sharp", "Sharper picture (experimental), more work for the PS5's graphics"), check("edges", "Smoother edges (experimental)"),
-    el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), removeButton(game)));
+    ...switches(game),
+    el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), game.earlier && !game.refusal ? updateButton(game) : null, removeButton(game)),
+    game.earlier && !game.refusal ? el("p", { className: "quiet", textContent: "Start makes a whole new .pkg. Make Update brings the repair and the switches to the game that is on your PS5." }) : null);
+}
+
+/** The switches of a game, on the pages Make .pkg and Game Updates. */
+function switches(game, off = false) {
+  const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
+  return [check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
+    check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)")];
 }
 
 /** The add-ons (DLC) that go into the .pkg. Windows has no window that takes files and folders together, so there are two buttons. */
@@ -136,19 +142,65 @@ function removeButton(game) {
   return el("button", { textContent: "Remove", "data-id": "remove" + game.id, onclick: async event => { const button = event.target; if (await ask(`Remove “${game.name}”?`, "It leaves the list of XRecomp360. Your disc image and a finished .pkg stay.", "Remove")) act("remove", { id: game.id }, button); } });
 }
 
+function updateButton(game, off = false) {
+  return el("button", { textContent: "Make Update", disabled: off, title: "Builds only the program of the game again, for the .pkg that is installed on your PS5. The game’s files are not packed again.", "data-id": "make_update" + game.id, onclick: async event => { if (await act("make_update", { id: game.id }, event.target)) open("queue"); } });
+}
+
+/** What became of the last small update of a game, and the folder with it. */
+function updated(game) {
+  if (["running", "waiting"].includes(game.state)) return [];
+  const last = game.update, ready = game.ready_update, now = game.sending, words = { cancelled: "The update was cancelled.", stopped: "XRecomp360 was closed before the update was ready.", failed: "The update stopped with a problem. The .pkg is not changed." };
+  const sending = now?.state === "running";
+  return [
+    last && words[last.state] ? el("p", { className: last.state === "failed" ? "bad" : "quiet", textContent: words[last.state] }) : null, problem(last?.error), last ? notes(last.notes.filter(note => !game.notes.some(other => other.text === note.text))) : null,
+    ready ? el("div", { className: "box" }, el("strong", { className: "good", textContent: `Update ${ready.number} is ready (${size(ready.size)})` }),
+      el("p", {}, "Send it to your PS5, or copy the folder ", el("strong", { textContent: game.app_id }), " into ", el("strong", { textContent: ready.place }), " there while the game is closed. The text file next to it says how."),
+      now?.state === "done" ? el("p", { className: "good", textContent: `Update ${now.number} is on the PS5. Close the game and start it again.` }) : now?.state === "cancelled" ? el("p", { className: "quiet", textContent: "The sending was cancelled. The game still uses what it had before." }) : null,
+      now?.state === "failed" ? problem(now.error) : null,
+      sending ? el("p", { className: "quiet", textContent: now.all ? `${now.text}: ${now.done} %` : now.text }) : null, sending ? el("progress", now.all ? { max: now.all, value: now.done, ariaLabel: now.text } : { ariaLabel: now.text }) : null,
+      el("div", { className: "row" },
+        sending ? el("button", { textContent: "Cancel", "data-id": "stop_sending" + game.id, onclick: event => act("stop_sending", {}, event.target) })
+          : el("button", { className: now?.state === "done" ? "" : "main", textContent: now?.state === "failed" ? "Try Again" : now?.state === "done" ? "Send Again" : "Send to PS5", "data-id": "send" + game.id, onclick: event => send(game, event.target) }),
+        el("button", { textContent: "Show in Explorer", "data-id": "show_update" + game.id, onclick: event => act("show", { update: game.id }, event.target) }))) : null];
+}
+
+async function send(game, button) {
+  if (!state.ps5) { open("setup"); $("ps5").focus(); return tell({ title: "Where is your PS5?", explanation: "Type the address of your PS5 under “Your PS5”. You see it on the PS5 under Settings, Network, View Connection Status, or in the FTP program.", suggestion: "Then choose Send to PS5 again." }); }
+  if (!game.sending?.login) return act("send", { id: game.id }, button);
+  const box = $("login"), form = box.querySelector("form");
+  form.reset();
+  form.onsubmit = event => { if (event.submitter?.value === "yes") act("send", { id: game.id, user: form.user.value, password: form.password.value }, button); form.password.value = ""; };
+  box.showModal();
+}
+
+/** A game on the page Game Updates. */
+function updatable(game) {
+  const busy = ["running", "waiting"].includes(game.state) || game.sending?.state === "running", why = game.refusal;
+  return el("div", { className: "game" }, el("h3", { textContent: game.name }),
+    game.made ? el("p", { className: "quiet", textContent: [game.made.text, game.made.hint?.replace("make it again", "update it")].filter(Boolean).join(". ") }) : null,
+    ...switches(game, busy), game.changed && !why && !busy ? el("p", { className: "quiet", textContent: "The last .pkg or update has other switches. Make Update brings these to the PS5." }) : null,
+    ...updated(game),
+    why ? el("div", { className: "box" }, el("strong", { textContent: why.title }), el("p", { textContent: why.text })) : null,
+    ["running", "waiting"].includes(game.state) ? el("p", { className: "quiet", textContent: "This game is being made." }) : null,
+    el("div", { className: "row" }, updateButton(game, busy || Boolean(why)),
+      why && !busy ? why.remake ? el("button", { textContent: "Make .pkg…", "data-id": "remake" + game.id, onclick: async event => { if (await act("remake", { id: game.id }, event.target)) open("make"); } }) : el("button", { textContent: "Open Settings", "data-id": "to-setup" + game.id, onclick: () => open("setup") }) : null));
+}
+
 function queued(game) {
   const running = state.now?.id === game.id, names = { waiting: "Waiting", done: "Ready", failed: "Stopped with a problem", cancelled: "Cancelled", stopped: "XRecomp360 was closed" };
   const button = (text, name, main) => el("button", { textContent: text, className: main ? "main" : "", "data-id": name + game.id, onclick: event => act(name, { id: game.id }, event.target) });
   return el("div", { className: "game" }, el("h3", { textContent: game.name }),
-    running ? null : el("p", { className: game.state === "done" ? "good" : game.state === "failed" ? "bad" : "quiet", textContent: names[game.state] || "Starting" }),
-    ...(running ? progress(state.steps, state.now) : []), problem(game.error), notes(game.notes),
+    running ? null : el("p", { className: game.state === "done" ? "good" : game.state === "failed" ? "bad" : "quiet", textContent: game.before && game.state === "waiting" ? "The update waits" : names[game.state] || "Starting" }),
+    ...(running ? progress(state.now.steps ?? state.steps, state.now) : []), problem(game.error), notes(game.notes),
     game.state === "done" ? el("p", { className: "path", textContent: `${game.result} (${size(game.size)})` }) : null,
     game.made ? el("p", { className: "quiet", textContent: [game.made.text, game.made.hint].filter(Boolean).join(". ") }) : null,
+    ...(game.state === "done" ? updated(game) : []),
     el("div", { className: "row" },
       running || game.state === "waiting" ? button("Cancel", "cancel") : null,
-      game.state === "done" ? el("button", { className: "main", textContent: "Open Folder", "data-id": "show" + game.id, onclick: event => act("show", {}, event.target) }) : null,
+      game.state === "done" ? el("button", { className: game.ready_update ? "" : "main", textContent: "Open Folder", "data-id": "show" + game.id, onclick: event => act("show", {}, event.target) }) : null,
       game.state === "done" ? el("button", { textContent: "Repair from game.log…", "data-id": "learn" + game.id, onclick: async event => { const found = await act("learn", { id: game.id }, event.target); if (found?.notes) open("make"); } }) : null,
       ["cancelled", "stopped"].includes(game.state) ? button("Continue", "again", true) : game.state === "failed" ? button("Try Again", "again", true) : game.state === "done" ? button("Make Again", "again") : null,
+      game.state === "done" && !game.refusal ? updateButton(game) : null,
       running || game.state === "waiting" ? null : removeButton(game)));
 }
 
@@ -201,6 +253,9 @@ function show() {
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";
   $("start-text").textContent = active ? "They are made after the ones in the queue." : setup.native ? "" : "The first game takes the longest, because ReXGlue is compiled once.";
   draw("rows", [rest, state.now && !installing ? [state.now, state.lines] : null], () => rest.length ? rest.map(queued) : [el("p", { className: "quiet", textContent: "No game was started yet." })]);
+  const games = state.queue.filter(game => game.listed).sort((a, b) => a.name.localeCompare(b.name));
+  draw("game-rows", games, () => games.length ? games.map(updatable) : [el("p", { className: "quiet", textContent: "No .pkg was made yet. Finished games are listed here." })]);
+  if (shown.ps5 !== state.ps5) $("ps5").value = shown.ps5 = state.ps5;
   draw("setup-box", [setup, installing ? [state.now, state.lines] : null, active], () => {
     if (installing) return [el("p", { textContent: state.setup.native ? "You can use your PC meanwhile." : "You can use your PC meanwhile. Keep the black window open." }), ...progress(setup.steps, state.now), el("button", { textContent: "Cancel", "data-id": "setup-cancel", onclick: event => act("cancel", { id: null }, event.target) })];
     if (setup.ready) return [el("p", { className: "good", textContent: "Everything is ready." })];
@@ -264,6 +319,8 @@ $("clean").onclick = async event => {
   if (done) tell(done.problems[0] || { title: `${size(done.freed)} are free again`, explanation: "Your .pkg files are untouched.", suggestion: "" });
 };
 $("change").onclick = event => act("output", {}, event.target);
+$("ps5-form").onsubmit = async event => { event.preventDefault(); const done = await act("ps5", { address: $("ps5").value }, event.submitter); $("ps5-state").textContent = done ? "Saved" : ""; };
+$("ps5").oninput = () => $("ps5-state").textContent = "";
 $("reload").onclick = loadLogs;
 $("check").onclick = event => act("update", { do: "check" }, event.target);
 $("automatic").onchange = event => act("update", { automatic: event.target.checked });
