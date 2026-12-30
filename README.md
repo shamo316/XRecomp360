@@ -27,7 +27,8 @@ It is not an emulator that you load games into. It recompiles the game's code wi
   - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution.
   - **Smoother edges:** softens the jagged edges on objects (FXAA anti-aliasing), while trying to keep the text crisp.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
-- **Small game updates:** a game made with v0.6.1 or later can be renewed on the PS5 without a new `.pkg`, with the fixes of a newer app or other switches. **Send to PS5** copies the update over your own network. See [Small game updates](#small-game-updates).
+- **Small game updates (experimental):** the page **Game Updates** renews a game that is already on your PS5, with the fixes of a newer app or other switches. You copy one small folder in place of installing the whole `.pkg` again. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
+- **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
 - **Name and picture:** the PS5 library shows the game's own name and picture.
@@ -97,7 +98,7 @@ More about this:
 - [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
 - [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
 
-## Small game updates
+## Small game updates (experimental)
 
 The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
 
@@ -108,7 +109,7 @@ The page **Game Updates** lists the games that this app made a `.pkg` of. Change
 - The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
 - A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
 - An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
-- After an update of the app, a Mac may ask for **Continue Setup** on this page once. Making a `.pkg` works without it.
+- After an update from v0.6.0, a Mac asks for **Continue Setup** on this page once. Making a `.pkg` works without it.
 
 ## Games Compatibility
 
