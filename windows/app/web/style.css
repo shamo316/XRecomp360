@@ -25,7 +25,7 @@ textarea { width: 100%; margin: 8px 0; } summary { cursor: pointer; padding: 4px
 .game label { display: flex; gap: 8px; margin: 6px 0; align-items: baseline; }
 .game .triggers { margin: 6px 0; } .choice { display: flex; } .choice button { border-radius: 0; } .choice button:first-child { border-radius: 6px 0 0 6px; } .choice button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
 .choice button[aria-pressed=true] { background: var(--main); color: var(--on-main); border-color: var(--main); font-weight: 600; }
-.strengths { margin-left: 22px; } .strengths div { display: grid; grid-template-columns: 100px minmax(80px, 220px) 50px; gap: 10px; align-items: center; margin: 4px 0; } input[type=range] { padding: 0; margin: 0; width: 100%; accent-color: var(--main); }
+.strengths, .triggers-help { margin-left: 22px; } .strengths div { display: grid; grid-template-columns: 100px minmax(80px, 220px) 50px; gap: 10px; align-items: center; margin: 4px 0; } input[type=range] { padding: 0; margin: 0; width: 100%; accent-color: var(--main); }
 .news ul { margin: 4px 0; padding-left: 20px; } button.small { padding: 2px 10px; font-size: 13px; }
 .add-ons { margin: 10px 0; } .add-ons .row { margin: 6px 0; } .add-ons ul { list-style: none; margin: 0; padding: 0 0 0 14px; } .add-ons li { display: flex; gap: 10px; align-items: baseline; margin: 5px 0; font-size: 14px; overflow-wrap: anywhere; }
 .path { overflow-wrap: anywhere; }

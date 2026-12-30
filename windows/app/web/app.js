@@ -144,7 +144,8 @@ function triggers(game, off) {
     return { slider, row: el("div", {}, el("span", { textContent: name, ariaHidden: "true" }), slider, number) };
   });
   return [el("div", { className: "row triggers", title: help }, el("span", { textContent: "DualSense triggers" }), el("div", { className: "choice", role: "group", ariaLabel: "DualSense triggers" }, choice("Off", null), choice("Racing pedals", pedals[game.id] ?? [2, 1, 3]))),
-    now ? el("div", { className: "strengths" }, el("p", { className: "quiet", textContent: help }), ...sliders.map(one => one.row)) : null];
+    now ? el("div", { className: "strengths" }, el("p", { className: "quiet", textContent: help }), ...sliders.map(one => one.row)) : null,
+    el("p", { className: "quiet triggers-help", textContent: "In the game, hold L1 + R1 + touchpad to change them." })];
 }
 
 /** Shows the choice at once. Until the app has the last one, its older answers do not move the sliders back. */

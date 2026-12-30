@@ -353,7 +353,7 @@ class Build:
         text = '"{}"'.format
         defines = {"BUILD_ID": text(build_id), "GAME_INIT_HEADER": text(self.game + "_init.h"), "GAME_NAME": text(self.game)}
         folders = [self.main, f"{self.project}/generated", self.project]
-        own = [(f"{app}/{name}.cpp", []) for name in ("console_drivers", "console_screen", "save_copies", "saved_data_place", "thread_variables_ps5", "remove_folder_ps5")]
+        own = [(f"{app}/{name}.cpp", []) for name in ("console_drivers", "console_screen", "trigger_overlay", "save_copies", "saved_data_place", "thread_variables_ps5", "remove_folder_ps5")]
         own += [(path, []) for path in hooks] + ([(f"{self.work}/linked_modules.cpp", [])] if dlls else [])
         # Only the start of the app has the build's name and the title, so a new title does not compile the game again.
         start = (f"{app}/game_main.cpp", [f'-DAPP_ID="{self.app_id}"', f"-I{self.work}/title"])
