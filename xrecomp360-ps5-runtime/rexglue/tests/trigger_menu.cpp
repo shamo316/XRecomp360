@@ -243,7 +243,37 @@ static void CheckTitle() {
   for (const char* none : {"", "unknown"}) Check(OverlayTitle(none) == "XRecomp360", "without a version only the name");
 }
 
+/// Which readings of the touch pad reach the game as Back.
+static void CheckTouch() {
+  Player player;
+  const auto touches = [&](uint32_t buttons, std::chrono::milliseconds time) {
+    int seen = 0;
+    for (const auto end = player.now + time; player.now < end; player.now += 16ms) {
+      const auto answer = player.menu.Read(0, buttons, 0, 0, player.now);
+      Check(!answer.hidden || !answer.touch, "hidden is hidden");
+      seen += answer.touch;
+    }
+    return seen;
+  };
+  for (const uint32_t second : {Menu::kL1, Menu::kR1}) {
+    Check(touches(Menu::kTouchPad, 48ms) == 0 && touches(Menu::kTouchPad | second, 48ms) == 0, "the touch pad first: it waits for the others");
+    Check(touches(Menu::kCombo, 1s) == 0 && player.menu.is_open() && touches(0, 1s) == 0, "and the game never gets it");
+    Check(touches(Menu::kCombo, 1s) == 0 && !player.menu.is_open(), "closed with the three");
+    Check(touches(Menu::kTouchPad, 1s) == 0 && touches(0, 1s) == 0, "whichever is let go last");
+  }
+  Check(touches(Menu::kL1 | Menu::kR1, 1s) == 0 && touches(Menu::kCombo, 1s) == 0 && touches(0, 1s) == 0, "the touch pad last");
+  Check(touches(Menu::kCircle, 1s) == 0 && touches(0, 1s) == 0 && !player.menu.is_open(), "closed with Circle");
+  const int held = touches(Menu::kTouchPad, 992ms);
+  Check(held == 62 - 8 && touches(0, 1s) == 0, "alone it is Back after a moment, for as long as it is held");
+  Check(touches(Menu::kTouchPad, 32ms) == 0 && touches(0, 1s) == 5, "a short press is Back too, long enough to be seen");
+  Check(touches(Menu::kTouchPad, 32ms) + touches(0, 32ms) + touches(Menu::kTouchPad, 32ms) + touches(0, 1s) >= 5 && touches(0, 1s) == 0, "nothing stays pressed after two quick ones");
+  Check(touches(Menu::kTouchPad | Menu::kL1, 1s) > 40 && touches(0, 1s) == 0, "with one of the others it is Back as well");
+  touches(Menu::kTouchPad, 32ms), player.menu.Pause();
+  Check(touches(0, 1s) == 0, "the system's own menu ends it");
+}
+
 int main(int, char** arguments) {
+  CheckTouch();
   CheckTitle();
   CheckCombo();
   CheckHidden();

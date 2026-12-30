@@ -48,10 +48,12 @@ class TriggerMenu {
   static constexpr uint8_t kPressed = 30;             // from here on a trigger counts as pressed, as in the Xbox 360's own library
   static constexpr int kRows = 4, kPads = 4;
   static constexpr std::chrono::milliseconds kFirstWait{400}, kNextWait{120};
+  static constexpr std::chrono::milliseconds kTouchWait{120}, kTouchTap{70};
 
   struct Answer {
     bool hidden = false;  // the game gets a pad with nothing pressed
     bool try_buzz = false;
+    bool touch = false;  // whether the game may see the touch pad as pressed, which is Back for it
   };
 
   void Set(const TriggerSetting& setting) {
@@ -78,7 +80,8 @@ class TriggerMenu {
         return {.hidden = true};
       }
       if (one.waits && !buttons && l2 < kPressed && r2 < kPressed) one.waits = false;
-      return {.hidden = one.waits};
+      if (one.waits) return {.hidden = true};
+      return {.touch = Touch(one, buttons & kTouchPad, now)};
     }
     Answer answer{.hidden = true};
     if (combo || pressed & kCircle) Close();
@@ -87,7 +90,10 @@ class TriggerMenu {
   }
 
   /// The system's own menu has the pad, or the pad is gone. What was held does not go on.
-  void Pause() { direction_ = 0; }
+  void Pause() {
+    direction_ = 0;
+    for (Pad& one : pads_) one.touch = Pad::Touch::kUp;
+  }
   void Gone(int pad) {
     if (owner_ == pad) Close();
     pads_[pad] = {};
@@ -120,12 +126,28 @@ class TriggerMenu {
     uint32_t buttons = 0;
     bool may_open = true;  // the three buttons were all up since the last time
     bool waits = false;    // until everything is up
+    enum class Touch { kUp, kNew, kPassed, kTap } touch = Touch::kUp;
+    Clock::time_point touch_since{};
   };
+
+  /// Nobody presses the three buttons at exactly the same time. If the touch pad comes first, the game would get Back and could open a menu just before
+  /// the overlay. So a press waits a moment for the other two. A shorter one reaches the game when it ends, for long enough to be seen.
+  static bool Touch(Pad& one, bool down, Clock::time_point now) {
+    using State = Pad::Touch;
+    const auto to = [&](State state) { one.touch = state, one.touch_since = now; };
+    if (one.touch == State::kTap && now - one.touch_since >= kTouchTap) to(State::kUp);
+    if (one.touch == State::kUp && down) to(State::kNew);
+    if (one.touch == State::kNew && !down) to(State::kTap);
+    if (one.touch == State::kNew && now - one.touch_since >= kTouchWait) to(State::kPassed);
+    if (one.touch == State::kPassed && !down) to(State::kUp);
+    return one.touch == State::kPassed || one.touch == State::kTap;
+  }
 
   void Open(int pad) {
     std::lock_guard guard(mutex_);
     owner_ = pad;
     pads_[pad].waits = true;
+    pads_[pad].touch = Pad::Touch::kUp;
     direction_ = 0;
     row_ = 0;
     ++opened_;
