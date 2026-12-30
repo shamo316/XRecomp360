@@ -87,6 +87,36 @@ def write(path, value):
 
 packager.Packager, server.write_json = Packager, write
 app = server.App()
+
+# The order of the page Game Updates: an update, a failed try and a moved .pkg change nothing.
+app.config["output"], entry = os.path.join(state, "out"), {"id": first.id, "state": "done", "finished": 500.0, "notes": []}
+os.makedirs(app.output)
+packed = os.path.join(app.output, first.package_name)
+with real_open(packed, "w") as f:
+    f.write("x")
+os.utime(packed, (400, 400))
+gameversion.keep(first.app_id, {"number": "01.006.000", "app": "0.6.0"})  # as v0.6.0 wrote it
+assert app.finished_at(first, entry) == 500
+entry.update(state="waiting", before=app.finished_part(entry))
+assert app.finished_at(first, entry) == 500, "an update waits"
+for how in ("done", "cancelled", "failed"):
+    app.after_update(entry, how)
+    assert app.finished_at(first, entry) == 500, "the update ended"
+    entry["before"] = app.finished_part(entry)
+app.after_update(entry, "done")
+assert app.finished_at(first, {"state": "new", "earlier": app.finished_part(entry)}) == 500
+assert app.finished_at(first, {"state": "failed", "finished": 900.0}) == 400, "the date of the file, not of the failed try"
+os.remove(packed)
+assert app.finished_at(first, {"state": "failed", "finished": 900.0}) is None
+gameversion.keep(first.app_id, {"number": "01.006.100", "app": "0.6.1", "finished": 600.0})
+for one in (entry, {"state": "new"}, {"state": "failed", "finished": 900.0}, {"state": "running", "before": app.finished_part(entry)}):
+    assert app.finished_at(first, one) == 600, "the record of a finished .pkg wins"
+assert gameversion.text(gameversion.of(first.app_id)) == "Made with XRecomp360 v0.6.1 (01.006.100)" and gameversion.last_number(first.app_id) == "01.006.100"
+was, server.NATIVE = server.NATIVE, True
+assert app.about_updates(first, entry)["finished_at"] == 600 and not app.about_updates(second, entry)["listed"]
+server.NATIVE = was
+del app.config["output"]
+
 app.queue = [{"id": p.id, "state": "waiting", "error": None, "notes": [], "result": None} for p in (first, second)]
 with contextlib.redirect_stderr(io.StringIO()):
     app.changed()

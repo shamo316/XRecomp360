@@ -344,7 +344,7 @@ def main():
         param = json.load(open(f"{good.app}/sce_sys/param.json"))
         check(param["titleId"] == good.app_id and any(v.get("titleName") == good.name for v in param["localizedParameters"].values() if isinstance(v, dict)), "the title in the app")
         first_made = gameversion.of(good.app_id)
-        check(first_made == gameversion.following(version(), None) and number_in(result) == first_made["number"] == param["contentVersion"], f"the version number in the package: {number_in(result)}, {gameversion.text(first_made)}")
+        check(first_made == {**gameversion.following(version(), None), "finished": first_made["finished"]} and number_in(result) == first_made["number"] == param["contentVersion"], f"the version number in the package: {number_in(result)}, {gameversion.text(first_made)}")
         check(open(f"{good.app}/settings.txt").read() == "runtime.protect_zero=false\n", "the settings in the app")
         print("     steps:", [value for kind, value in events if kind == "step"], "notes:", notes)
         # Clean up, as on the Settings page. Everything that is not named there has to stay, and the game has to become the same package again.

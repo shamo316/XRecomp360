@@ -147,6 +147,9 @@ function updateButton(game, off = false) {
   return el("button", { textContent: "Make Update", disabled: off, title: "Builds only the program of the game again, for the .pkg that is installed on your PS5. The game’s files are not packed again.", "data-id": "make_update" + game.id, onclick: async event => { if (await act("make_update", { id: game.id }, event.target)) open("queue"); } });
 }
 
+/** The last finished .pkg first. Games without a date come last, and equal ones go by their name. */
+function newestFirst(a, b) { return (b.finished_at ?? 0) - (a.finished_at ?? 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id); }
+
 /** What became of the last small update of a game, and the folder with it. */
 function updated(game) {
   if (["running", "waiting"].includes(game.state)) return [];
@@ -256,7 +259,7 @@ function show() {
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";
   $("start-text").textContent = active ? "They are made after the ones in the queue." : setup.native ? "" : "The first game takes the longest, because ReXGlue is compiled once.";
   draw("rows", [rest, state.now && !installing ? [state.now, state.lines] : null], () => rest.length ? rest.map(queued) : [el("p", { className: "quiet", textContent: "No game was started yet." })]);
-  const games = state.queue.filter(game => game.listed).sort((a, b) => a.name.localeCompare(b.name));
+  const games = state.queue.filter(game => game.listed).sort(newestFirst);
   draw("game-rows", games, () => games.length ? games.map(updatable) : [el("p", { className: "quiet", textContent: "No .pkg was made yet. Finished games are listed here." })]);
   if (shown.ps5 !== state.ps5) $("ps5").value = shown.ps5 = state.ps5;
   draw("setup-box", [setup, installing ? [state.now, state.lines] : null, active], () => {

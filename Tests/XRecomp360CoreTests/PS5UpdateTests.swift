@@ -63,6 +63,41 @@ struct PS5UpdateTests {
 
     private func number(_ data: Data, at place: Int) -> UInt32 { data.dropFirst(place).prefix(4).reversed().reduce(0) { $0 << 8 | UInt32($1) } }
 
+    /// The order of the Game Updates page.
+    @Test func theLastFinishedPackageIsFirst() async throws {
+        let project = try await readyProject(), output = PS5Output(project), kit = try kit(), files = FileManager.default
+        #expect(await store.packageFinished(project) == nil)
+        try await makePackage(project, kit)
+        let made = try #require(await store.packageFinished(project))
+        #expect(abs(made.timeIntervalSinceNow) < 60)
+        // What else happens to a game later.
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 5)], ofItemAtPath: #require(output.package).path)
+        #expect(try await makeUpdate(project, kit).isCleanSuccess)
+        for (kind, outcome) in [(.ps5Package, .failed), (.ps5Package, .cancelled), (.ps5Package, .running), (.ps5Build, .succeeded)] as [(RunKind, RunOutcome)] {
+            try await store.saveRun(ToolRun(kind: kind, command: "c", folder: project.rexFolder, startedAt: Date.now + 100, endedAt: Date.now + 200, outcome: outcome), diagnostics: [], for: project.id)
+        }
+        #expect(await store.packageFinished(project) == made)
+        try files.removeItem(at: output.packages)
+        #expect(await store.packageFinished(project) == made, "The .pkg was moved or cleaned up")
+        let moved = sandbox.url("somewhere else")
+        try files.moveItem(at: project.folder, to: moved)
+        #expect(try await store.packageFinished(store.openExisting(at: moved)) == made)
+
+        // A project without a history has only the file.
+        let old = try await store.create(sandbox.draft("Old", game: sandbox.game("old game"))), package = PS5Output(old).packages.appending(path: PS5Output(old).packageName), day = Date(timeIntervalSince1970: 1_700_000_000)
+        try files.createDirectory(at: package.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("pkg".utf8).write(to: package)
+        try files.setAttributes([.modificationDate: day], ofItemAtPath: package.path)
+        #expect(await store.packageFinished(old) == day)
+
+        let games = [("B", nil), ("Newest", 300), ("a", nil), ("Same 10", 200), ("Same 9", 200), ("Oldest", 100)].compactMap { name, time -> UpdatableGame? in
+            var one = old
+            one.ps5Title = name
+            return UpdatableGame(one, finished: time.map { Date(timeIntervalSince1970: $0) })
+        }
+        for list in [games, games.reversed()] { #expect(list.sorted(by: UpdatableGame.isBefore).map(\.name) == ["Newest", "Same 9", "Same 10", "Oldest", "a", "B"]) }
+    }
+
     @Test func makesAnUpdateForTheLastPackage() async throws {
         let project = try await readyProject(), output = PS5Output(project), kit = try kit()
         try await makePackage(project, kit)
