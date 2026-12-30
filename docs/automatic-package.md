@@ -344,6 +344,8 @@ On a Mac, the scene of Call of Duty: Modern Warfare 2 with 7,200 draws needs 4.8
 
 The second line of `game.log` is the name of the game as the app shows it, with its title ID, and a crash report repeats it. The name in the first line is the short one of the ReXGlue project, which two games can share. A name that came from a folder is not written, because it can say something about its owner: the title in the game takes its place, or only the title ID stays. The third line is the version of the app that made the program.
 
+The last four earlier runs are `game1.log`, the newest of them, to `game4.log` (`rexglue/app/log_files.h`). Up to version 0.6.0 they were `game.log.1` to `game.log.4`, which GitHub does not take. At its first start a newer program gives them the new names. When there are logs with new names already, old ones stay as they are.
+
 **What holds the graphics thread up.** Two more lines come every 10 seconds (`rexglue/app/graphics_lines.h`):
 
 - "Graphics thread's place": its priority, how long it neither computed nor waited for anything that the program counts, how often another thread pushed it aside, how often it gave its core back by itself, and on which cores it was. Much unknown time and a high number after "pushed aside" mean that other threads take its core. Much unknown time and a high number after "gave its core back" mean that it waits for something without a count, such as a lock. The two numbers are left out when the console does not give them.

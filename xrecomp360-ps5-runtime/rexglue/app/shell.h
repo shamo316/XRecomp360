@@ -41,6 +41,7 @@
 
 #include "crash_report.h"
 #include "game_name.h"
+#include "log_files.h"
 #include "save_copies.h"
 #include "saved_data_place.h"
 #include "update.h"
@@ -380,9 +381,7 @@ void OpenLog([[maybe_unused]] const char* name) {
   for (const std::string folder : {"/app0/", DATA_FOLDER "/"}) {
     const std::string path = folder + name;
 #ifdef KEEP_LOGS
-    for (int i = KEEP_LOGS; i > 0; --i) {
-      std::rename((path + (i > 1 ? "." + std::to_string(i - 1) : "")).c_str(), (path + "." + std::to_string(i)).c_str());
-    }
+    MoveLogsAlong(path, KEEP_LOGS);
 #endif
     log_file = std::fopen(path.c_str(), "w");
     if (!log_file) continue;
