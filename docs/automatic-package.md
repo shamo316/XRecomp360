@@ -446,8 +446,29 @@ Two games have icons made for them by hand, see below. For every other game the 
   - as a small picture of its own, when both sides and at least one of A, B, X and Y were seen.
   - in a movie, when the sign has a name with "360" or "Xbox" and nothing but LB, RB, LT, RT, Start or Back in it. There the letters are drawn over in the same place and colour. Start becomes three lines, and Back the outline of a touch pad.
 - A button that is only a ring and a letter, with nothing between them, is found as well.
+- Four more rules are in `rexglue-0.16.1.z-zzzzzzzzzzzzzzzz-named-buttons.patch`, made after Tomb Raider (2013), whose signs were all missed. None of them is only for that game:
+  - Flash menus can name pictures outside of the movie, such as `button_icons/hud/button_b`. When a movie names A, B, X and Y this way in one folder, the game certainly has them. Then a single button in its usual colour and upright is enough, and so is a single very clear LB, RB, LT or RT. The names are only read, nothing in the movie changes.
+  - A letter of 16 points or less is also compared with its exact edges and without its shading. This counts only for B, whose holes get lost at that size.
+  - A bright ring, also one with a gap, around a dark space with a letter alone in it is a button. A lit disc in a ring is none, so the cross of a PlayStation 3 that some discs also hold stays.
+  - LB and RB, or LT and RT, may be kept in two different formats. They only have to be of one size.
+- The same patch holds four more rules, made after Ninja Blade, which showed the Xbox buttons everywhere:
+  - The names of pictures inside a movie count too, such as `button_02_b.tga`. Two different ones are enough there, because each menu only holds the buttons that it needs.
+  - A letter can be only a thin bright or dark line on a shining ground. It has to fit the colour of its button and be well ahead of the other three letters. A lamp without a letter in it stays.
+  - Large glossy ovals of several heights are found as a row of exactly four, one of each colour, each with its own letter. The new icons get the same shape.
+  - A button beside a word on a plain dark ground, such as "A Retry", is found when the movies name the buttons. Only the button changes.
+- Three more rules in this patch were made after Banjo-Kazooie: Nuts & Bolts. There B, LT, RT and the signs over characters and vehicles kept the Xbox look:
+  - Some games store their pictures with red and blue exchanged. Such buttons count as coloured too, when all of them are stored that way. So two are enough, and a letter that is hard to read, such as a tilted B, is taken for its colour.
+  - On a tall sign for LT or RT the letters may stand low.
+  - A button or sign can have something behind it or beside it: a spanner, a magnet, a face, an arrow. In a small picture only the round part in the usual colour is taken, with a clear letter in it, or the grey sign with its letters. What is beside it stays. Buttons that cover each other in part change together, or not at all. All this waits until the game's own buttons are known, and for a sign until both of its sides are.
+- Six more rules in this patch were made after Forza Motorsport 4. On a console with version 0.6.0 it showed the Xbox buttons for the first six minutes, and kept some of them afterwards:
+  - A can be olive instead of green. It counts as coloured beside a red or blue button, but not beside a Y of nearly the same colour, because on yellow signs all letters look alike.
+  - The four buttons on a picture of the controller change together, also when they are slightly oval there. Three of them have to be clear and lie as on a controller, and the fourth has to fit in place and colour. The see-through body of the controller stays.
+  - Tabs with the bare letters LB and RB beside an arrow, with no plate behind them, get a small sign with L1 and R1. The letters can also be holes in a light tab. This waits until the game's buttons are known and there are tabs of one size for both sides.
+  - A game can have a picture for RB and none for LB. One side is enough when both of the other two signs are known in that size, or tabs for both sides.
+  - One very clear sign is enough when it is a picture of the same size and format as the game's own A, B, X and Y. The first race asks for RT long before LT is shown.
+  - Where an old sign was partly see-through, the new one lets the same ground show through.
 - When one kind of button is known, a few letters are enough to change a picture. Such a picture could keep the one button that is hard to read. Now its row is looked at as a whole first. Portal 2 kept its red B when it was started a second time.
-- Not found: a single button in a picture of a new kind, buttons that touch something else outside of such a grid, tilted or grey ones in movies, buttons written as text, the arrows of Start and Back in pictures, because they can also mean the next page, the names of the sticks, controllers shown as a whole, and pictures in films. Such a game looks as before, or has some new and some old icons.
+- Not found: a single button in a picture of a new kind, unless the movies name it, buttons that touch something else in a large picture outside of such a grid, tilted or grey ones in movies, buttons written as text, the arrows of Start and Back in pictures, because they can also mean the next page, the names of the sticks, controllers shown as a whole whose buttons are not clear enough, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
 Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. On a console, version 0.4.4 left the Xbox buttons in Assassin's Creed II, because they are upside down. The repair for that, and the other games below, were not seen on a console yet.
 
@@ -468,7 +489,7 @@ Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and 
 | The Orange Box | Four touching buttons in a larger picture. Circle and cross in the menu of Half-Life 2 |
 | Need for Speed: Most Wanted | Small pictures without colours. The first menus only have A and B. The program knows these two by a checksum of 8 bytes each, so circle and cross show from the first menu on. Up to version 0.5.9 they waited for a menu with Y. X is a square on the page for the name. LT, RT and RB there are small pictures of their own and stay |
 
-On 29 December 2026 the search also went through menu pictures taken from the discs of games, on a Mac. The last column says what was then seen in the running game there. No console has shown these yet.
+On 29 December 2026 the search also went through menu pictures taken from the discs of games, on a Mac. The last column says what was then seen in the running game there. No console has shown these yet, except Banjo-Kazooie and Forza Motorsport 4 before their rules.
 
 | Game | Result with the pictures from the disc | Seen in the running game |
 |---|---|---|
@@ -477,8 +498,14 @@ On 29 December 2026 the search also went through menu pictures taken from the di
 | Forza Horizon | 1,061 small pictures: the 17 with A, B, X, Y, LB, RB, LT or RT changed, in three styles, and no other one | Not run |
 | Skyrim | 11 movies: LB, RB, LT, RT, Start and Back | L2 and R2 in the journal |
 | Bayonetta | A sheet of 2048x2048 points with each of the four signs twice | Cross and circle in the menus and in the pause menu. L1, R1, L2 and R2 were changed and not reached |
+| Tomb Raider (2013) | 966 small pictures: the 16 with A, B, X, Y, LB, RB, LT or RT changed, in two styles, and no other one. LS, RS, L3, R3, Start and Back stay | Cross and circle in all menus and in the pause menu. The hints during play were changed as pictures from the disc, and not reached in the running game |
+| Ninja Blade | 542 pictures from the disc and its movies: the 20 with A, B, X, Y, LB, RB, LT or RT changed, and no other one. The controllers, Start, Back, the sticks and the orange arrows stay | Cross and circle in the menus and the first questions, square and triangle at "Attack!", cross at "Retry". The large ovals, L1, R1, L2 and R2 were not reached |
+| Banjo-Kazooie: Nuts & Bolts | 937 pictures of the game's memory: the ones with A, B, X, Y, LB, RB, LT or RT changed, also the seven with something attached and three that cover each other, and no other one. LS, the cross of arrows, Start, Back and the controllers stay | Cross, circle, square and triangle in the menus. The signs over characters and vehicles, and L2 and R2 in the workshop, were not reached. The title screen shows the green A on the first start, until two buttons were seen |
+| Forza Motorsport 4 | 1,398 menu pictures: the ones with A, B, X, Y, LB, RB, LT or RT changed, also the tabs and the controllers with large enough buttons, and no other one. The sticks, the cross of arrows, Start and Back stay | Cross, circle and triangle in the first menus, in the questions, in the pause menu and during the race, all four on the controller, R2 at "Accelerate". The tabs were not reached, they come after a whole race. The title screen shows the olive A on the first start, until two buttons were seen |
 
 Among 1,192 pictures saved while other games ran, nothing was taken for LB, RB, LT or RT that is not one.
+
+The rules made after Tomb Raider were compared with those before. In 944 pictures of Forza Horizon the only difference was one more LB or RB that is right. Of 6,336 round signs drawn for the test in 16 fonts, with 43 letters, digits and other signs, 444 of 576 buttons were read right in place of 410, and 141 signs were taken for a wrong letter in place of 139. Nearly all of those are a V upside down or a T, which the rules for colours and for several letters keep out.
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
 
