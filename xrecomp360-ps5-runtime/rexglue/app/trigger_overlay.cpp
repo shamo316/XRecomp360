@@ -44,8 +44,9 @@ class TriggerOverlay final : public rex::ui::DialogBase {
   }
 
  private:
-  static constexpr ImU32 kBack = IM_COL32(12, 13, 16, 217), kBand = IM_COL32(255, 255, 255, 30), kText = IM_COL32(242, 243, 245, 255), kSoft = IM_COL32(158, 163, 171, 255),
-                         kDim = IM_COL32(104, 108, 115, 255), kFull = IM_COL32(205, 208, 213, 255), kChosen = IM_COL32(0x4C, 0xC2, 0x6B, 255), kEmpty = IM_COL32(255, 255, 255, 42);
+  // Only the panel lets a little of the game through, so white letters and bright pictures behind it stay dark. All that stands on it is solid.
+  static constexpr ImU32 kBack = IM_COL32(12, 13, 16, 230), kBand = IM_COL32(41, 41, 44, 255), kText = IM_COL32(242, 243, 245, 255), kSoft = IM_COL32(158, 163, 171, 255),
+                         kDim = IM_COL32(104, 108, 115, 255), kFull = IM_COL32(205, 208, 213, 255), kChosen = IM_COL32(0x4C, 0xC2, 0x6B, 255), kEmpty = IM_COL32(52, 53, 55, 255), kChosenEmpty = IM_COL32(76, 76, 79, 255);
 
   static void Text(ImDrawList& list, float x, float middle, ImU32 color, const char* text, float size = 0) {
     if (!size) size = ImGui::GetFontSize();
@@ -79,7 +80,7 @@ class TriggerOverlay final : public rex::ui::DialogBase {
       }
       for (int step = 0; step < 8; ++step) {
         const float x = right - 292 * unit + step * 31 * unit;
-        list.AddRectFilled(ImVec2(x, middle - 11 * unit), ImVec2(x + 25 * unit, middle + 11 * unit), step >= values[row] ? kEmpty : dim ? kDim : chosen ? kChosen : kFull, 4 * unit);
+        list.AddRectFilled(ImVec2(x, middle - 11 * unit), ImVec2(x + 25 * unit, middle + 11 * unit), step >= values[row] ? (chosen ? kChosenEmpty : kEmpty) : dim ? kDim : chosen ? kChosen : kFull, 4 * unit);
       }
       const char number[] = {char('0' + values[row]), 0};
       Text(list, right - ImGui::CalcTextSize(number).x, middle, color, number);
