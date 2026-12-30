@@ -102,6 +102,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Tomb Raider (2013) | Playable | v0.6.0+ |
 | DiRT 3: Complete Edition | Playable | v0.6.0+ |
 | Elder Scrolls V, The - Skyrim | Playable | v0.5.9+ |
 | Mass Effect | Playable | v0.5.9+ |
