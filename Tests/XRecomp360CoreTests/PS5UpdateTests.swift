@@ -88,6 +88,18 @@ struct PS5UpdateTests {
         let settings = try String(contentsOf: own.appending(path: "settings.txt"), encoding: .utf8)
         #expect(settings == "# Settings of update 2\ngpu.anisotropic_override=5\ngpu.xenos.present_sharp=true\ngpu.xenos.ps5_button_icons=false\ntriggers=pedals.5.0.3\n")
         #expect(UpdatableGame(project)?.switches.pedals == .init(brake: 5, throttle: 0, buzz: 3))
+        // The page says when the finished update has other switches than it shows, and no longer when they are switched back.
+        var shown = try #require(UpdatableGame(project))
+        #expect(!shown.updateIsBehind)
+        let sent = shown.switches
+        shown.switches.pedals?.brake = 4
+        #expect(shown.updateIsBehind, "At once, before anything is written")
+        try output.apply(shown.switches)
+        #expect(UpdatableGame(project)?.updateIsBehind == true)
+        try output.apply(sent)
+        #expect(UpdatableGame(project)?.updateIsBehind == false)
+        try output.setSmoothsEdges(true)
+        #expect(UpdatableGame(project)?.updateIsBehind == true)
         #expect(info.count == 184 && number(info, at: 44) == 1 && number(info, at: 48) == 2 && Int(number(info, at: 56)) == program.count)
         #expect(info[64..<96] == Data(SHA256.hash(data: program)) && info[104..<136] == Data(SHA256.hash(data: Data(settings.utf8))))
         let maker = number(info, at: 40)
@@ -99,6 +111,8 @@ struct PS5UpdateTests {
 
         #expect(try await makeUpdate(project, kit).isCleanSuccess)
         #expect(try output.lastUpdate == 3 && FileManager.default.contentsOfDirectory(atPath: output.updates.path).count == 1, "The new update takes the place of the old one")
+        #expect(UpdatableGame(project)?.updateIsBehind == false, "It has the new switches")
+        try output.setSmoothsEdges(false)
         // A new .pkg must win over the update that is still on the console.
         try await makePackage(project, kit)
         #expect(builds.last?.hasPrefix("4 ") == true && output.lastUpdate == nil && output.update == nil)

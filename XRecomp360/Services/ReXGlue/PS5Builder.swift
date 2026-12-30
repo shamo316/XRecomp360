@@ -183,20 +183,21 @@ public struct PS5Output: Sendable, Equatable {
     /// Read by the PS5 program when the game starts. Its place here keeps it when the program is built again.
     var settings: URL { root.appending(path: "settings.txt") }
     /// For a game whose speed follows its pictures: it gets at most 30 of them a second.
-    public var holdsAt30: Bool { settingValues["hold_at_30"] == "1" }
+    public var holdsAt30: Bool { switches.holdsAt30 }
     /// The program shows PS5 buttons in place of A, B, X and Y unless this is off.
-    public var showsPS5Buttons: Bool { settingValues[Self.buttonsKey] != "false" }
+    public var showsPS5Buttons: Bool { switches.showsPS5Buttons }
     static let buttonsKey = "gpu.xenos.ps5_button_icons"
     /// The picture is enlarged for the screen along its edges, and textures stay sharp at a flat angle.
-    public var sharpensPicture: Bool { settingValues[Self.sharpKey] == "true" }
+    public var sharpensPicture: Bool { switches.sharpensPicture }
     static let sharpKey = "gpu.xenos.present_sharp", filterKey = "gpu.anisotropic_override"
-    public var smoothsEdges: Bool { ["fxaa", "fxaa_extreme"].contains(settingValues[Self.edgesKey]) }
+    public var smoothsEdges: Bool { switches.smoothsEdges }
     static let edgesKey = "gpu.xenos.swap_post_effect"
-    public var pedals: RacingPedals? { RacingPedals(setting: settingValues[Self.pedalsKey]) }
+    public var pedals: RacingPedals? { switches.pedals }
     static let pedalsKey = "triggers"
     /// The lines of `settings.txt`: the limit, the triggers, and settings of ReXGlue.
-    var settingValues: [String: String] {
-        let lines = ((try? String(contentsOf: settings, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
+    var settingValues: [String: String] { Self.values(in: settings) }
+    static func values(in file: URL) -> [String: String] {
+        let lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
         return Dictionary(lines.filter { $0.count == 2 }.map { ($0[0], $0[1]) }) { $1 }
     }
 

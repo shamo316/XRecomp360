@@ -78,6 +78,10 @@ struct GameUpdatesView: View {
                 }
             } else if let update = game.update, let number = game.number {
                 Divider()
+                if game.updateIsBehind {
+                    Text("The last .pkg or update has other switches. Make Update brings these to the PS5.").foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("updates.behind")
+                }
                 HStack {
                     StatusBadge(text: "Update \(number) is ready", tone: .good).accessibilityIdentifier("updates.ready")
                     Text(Recompiler.size(update).formatted(.byteCount(style: .file))).foregroundStyle(.secondary)

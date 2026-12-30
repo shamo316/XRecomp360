@@ -11,6 +11,10 @@ public struct UpdatableGame: Sendable, Identifiable, Equatable {
     /// The number and the folder of the last update for the last package.
     public let number: Int?
     public let update: URL?
+    /// The switches in that update.
+    let updateSwitches: PackageQueue.Switches?
+    /// Whether the update would bring other switches to the console than the page shows.
+    public var updateIsBehind: Bool { updateSwitches.map { $0 != switches } ?? false }
 
     /// `nil` for a project without a finished package.
     public init?(_ project: Project) {
@@ -20,12 +24,20 @@ public struct UpdatableGame: Sendable, Identifiable, Equatable {
         refusal = output.updateRefusal(project.gameSource)
         update = output.update
         number = update == nil ? nil : output.lastUpdate
+        updateSwitches = output.updateSwitches
     }
 }
 
 extension PS5Output {
-    public var switches: PackageQueue.Switches {
-        .init(holdsAt30: holdsAt30, showsPS5Buttons: showsPS5Buttons, sharpensPicture: sharpensPicture, smoothsEdges: smoothsEdges, pedals: pedals)
+    public var switches: PackageQueue.Switches { Self.switches(settingValues) }
+    /// `nil` without a finished update.
+    var updateSwitches: PackageQueue.Switches? {
+        guard let update, let lastUpdate else { return nil }
+        return Self.switches(Self.values(in: update.appending(path: "\(appID)/update-\(lastUpdate)/settings.txt")))
+    }
+    private static func switches(_ values: [String: String]) -> PackageQueue.Switches {
+        .init(holdsAt30: values["hold_at_30"] == "1", showsPS5Buttons: values[buttonsKey] != "false", sharpensPicture: values[sharpKey] == "true",
+              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]), pedals: RacingPedals(setting: values[pedalsKey]))
     }
 
     /// Writes only what changed.
