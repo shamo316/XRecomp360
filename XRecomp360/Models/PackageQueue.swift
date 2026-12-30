@@ -17,12 +17,15 @@ public struct PackageQueue: Sendable {
         public var showsPS5Buttons: Bool
         public var sharpensPicture: Bool
         public var smoothsEdges: Bool
+        /// `nil` when the triggers of the pad are free.
+        public var pedals: RacingPedals?
 
-        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false) {
+        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false, pedals: RacingPedals? = nil) {
             self.holdsAt30 = holdsAt30
             self.showsPS5Buttons = showsPS5Buttons
             self.sharpensPicture = sharpensPicture
             self.smoothsEdges = smoothsEdges
+            self.pedals = pedals
         }
 
         /// A queue that an older version kept has fewer switches.
@@ -32,6 +35,7 @@ public struct PackageQueue: Sendable {
             showsPS5Buttons = try kept.decodeIfPresent(Bool.self, forKey: .showsPS5Buttons) ?? usual.showsPS5Buttons
             sharpensPicture = try kept.decodeIfPresent(Bool.self, forKey: .sharpensPicture) ?? usual.sharpensPicture
             smoothsEdges = try kept.decodeIfPresent(Bool.self, forKey: .smoothsEdges) ?? usual.smoothsEdges
+            pedals = try kept.decodeIfPresent(RacingPedals.self, forKey: .pedals)
         }
     }
 

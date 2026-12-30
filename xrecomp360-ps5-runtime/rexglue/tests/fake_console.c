@@ -72,4 +72,8 @@ int scePadSetVibration(int handle, const uint8_t* speeds) {
   fprintf(stderr, "[fake] motors %d %d\n", speeds[0], speeds[1]);
   return handle == 9 && mode == 2 ? 0 : -1;
 }
+int scePadSetTriggerEffect(int handle, const uint8_t* effects) {
+  fprintf(stderr, "[fake] triggers %d: %d %d %d, %d %d %d\n", effects[0], effects[8], effects[16], effects[17], effects[64], effects[72], effects[73]);
+  return handle == 9 && effects[0] == 3 ? 0 : -1;
+}
 int scePadClose(int handle) { return handle == 9 ? 0 : -1; }
