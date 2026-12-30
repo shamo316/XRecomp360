@@ -155,9 +155,17 @@ void SayLargeUses() {
       mb(cache.memory_bytes), mb(cache.file_bytes), cache.file_error ? (", which stopped with error " + std::to_string(cache.file_error)).c_str() : "");
 }
 
+void ChooseTriggers(const std::string& setting) {
+  const auto read = ReadTriggers(setting);
+  trigger_strengths = read.value_or(TriggerStrengths{});
+  const auto& [brake, throttle, buzz] = trigger_strengths;
+  if (trigger_strengths.Any()) Say("Triggers: racing pedals, brake %d, throttle %d, buzz %d", brake, throttle, buzz);
+  else Say("Triggers: off%s", read ? "" : ". Their line in settings.txt is not understood");
+}
+
 /// settings.txt lies next to the game's folder. The app writes it when it makes the package, so a change needs no new build. An update brings one of its
 /// own, which takes the place of the whole file: a line that is missing there is off, whatever the package says.
-/// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
+/// Besides hold_at_30 and triggers it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
                                     "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
@@ -173,11 +181,12 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen(update_settings_file ? update_settings_file : (folder / "settings.txt").c_str(), "r");
-  if (!file) return words;
+  std::string triggers = "off";
   char text[200];
-  while (std::fgets(text, sizeof text, file)) {
+  while (file && std::fgets(text, sizeof text, file)) {
     std::string line = text;
     line.erase(line.find_last_not_of(" \r\n") + 1);
+    if (line.starts_with("triggers=")) triggers = line.substr(9);
     const size_t equals = line.find('=');
     if (equals == std::string::npos || line.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.=") != std::string::npos) continue;
     if (line == "hold_at_30=1") {
@@ -193,7 +202,8 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
       Say("Setting: %s", line.c_str());
     }
   }
-  std::fclose(file);
+  if (file) std::fclose(file);
+  ChooseTriggers(triggers);
   return words;
 }
 
@@ -287,6 +297,7 @@ void RunGame(const char* argument) {
       if (tenths % 100 == 0) SayPictures(what_runs), shaders.Update();
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
+      if (trigger_strengths.Any()) Say("Triggers: changed %u times, %u of them a buzz, %u refused", console_report.trigger_effects.load(), console_report.buzzes.load(), console_report.bad_trigger_effects.load());
       SayMemory();
       SayLargeUses();
       if (ps5_button_search) {

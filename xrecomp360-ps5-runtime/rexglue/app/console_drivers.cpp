@@ -12,6 +12,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -25,6 +26,7 @@
 #include "console.h"
 
 ConsoleReport console_report;
+TriggerStrengths trigger_strengths;
 
 namespace {
 
@@ -198,7 +200,9 @@ class ConsoleInput final : public hid::IInputDriver {
     console::Pad state{};
     if (!slot || !Read(*slot, state)) return Gone();
     hid::PadState out;
-    if (state.buttons & 0x80000000) return out;  // believed to mean that the system's own menu has the pad
+    const bool in_system_menu = state.buttons & 0x80000000;
+    Feel(*slot, state, in_system_menu ? TriggerStrengths{} : trigger_strengths);
+    if (in_system_menu) return out;  // believed to mean that the system's own menu has the pad
     for (const Button& button : kButtons) {
       if (state.buttons & button.console) out.buttons |= button.pad;
     }
@@ -226,6 +230,7 @@ class ConsoleInput final : public hid::IInputDriver {
     Slot* slot = Find(id);
     if (!slot) return Gone();
     const console::Vibration speeds{static_cast<u8>(motors.left_motor >> 8), static_cast<u8>(motors.right_motor >> 8)};
+    slot->feel.Motors(speeds.large, speeds.small);
     if (speeds.large != slot->speeds.large || speeds.small != slot->speeds.small) Vibrate(*slot, speeds);
     return Ok();
   }
@@ -237,6 +242,8 @@ class ConsoleInput final : public hid::IInputDriver {
     u64 id = 0;
     bool connected = false;
     console::Vibration speeds{};
+    TriggerFeel feel;
+    console::TriggerEffects effects{};  // what the pad has now, nothing at first
   };
 
   static std::unexpected<Error> Gone() { return std::unexpected(Error(ErrorCategory::kNotFound, "the pad is not connected")); }
@@ -288,6 +295,7 @@ class ConsoleInput final : public hid::IInputDriver {
   void Close(Slot& slot) {
     if (slot.handle >= 0) {
       if (slot.speeds.large || slot.speeds.small) Vibrate(slot, {});
+      Feel(slot, {}, {});
       scePadClose(slot.handle);
     }
     if (slot.connected) ++revision_;
@@ -301,6 +309,8 @@ class ConsoleInput final : public hid::IInputDriver {
     if (result != 0 && console_report.bad_readings++ == 0) std::fprintf(stderr, "[console] the pad could not be read: 0x%08x\n", unsigned(result));
     slot.connected = false;
     slot.speeds = {};
+    slot.feel = {};
+    slot.effects = {};  // a pad that comes back has none
     ++revision_;
     return false;
   }
@@ -310,6 +320,23 @@ class ConsoleInput final : public hid::IInputDriver {
     slot.speeds = speeds;
     ++console_report.vibrations;
     if (result != 0 && console_report.bad_vibrations++ == 0) std::fprintf(stderr, "[console] the motors could not be set: 0x%08x\n", unsigned(result));
+  }
+
+  /// Tells the pad only what changes. Each call is a message to it.
+  void Feel(Slot& slot, const console::Pad& state, const TriggerStrengths& strengths) {
+    if (!trigger_strengths.Any() || trigger_refusals_ >= 3) return;
+    const console::TriggerEffects effects = slot.feel.At(strengths, state.trigger[0], state.trigger[1], TriggerFeel::Clock::now());
+    if (std::memcmp(effects.effect, slot.effects.effect, sizeof effects.effect) == 0) return;
+    const int result = scePadSetTriggerEffect(slot.handle, &effects);
+    if (result != 0) {
+      ++console_report.bad_trigger_effects;
+      if (++trigger_refusals_ == 1) std::fprintf(stderr, "[console] the triggers could not be set: 0x%08x\n", unsigned(result));
+      return;
+    }
+    trigger_refusals_ = 0;
+    slot.effects = effects;
+    if (++console_report.trigger_effects == 1) std::fprintf(stderr, "[console] the triggers push back\n");
+    if (effects.effect[0].mode == console::kTriggerShakes || effects.effect[1].mode == console::kTriggerShakes) ++console_report.buzzes;
   }
 
   static void Record(const console::Pad& state) {
@@ -324,7 +351,7 @@ class ConsoleInput final : public hid::IInputDriver {
   std::array<Slot, 4> slots_;
   Clock::time_point next_refresh_{};
   u64 revision_ = 1, last_id_ = 0;
-  int last_error_ = 0;
+  int last_error_ = 0, trigger_refusals_ = 0;
 };
 
 template <typename T>

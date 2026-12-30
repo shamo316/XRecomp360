@@ -29,6 +29,18 @@ static_assert(offsetof(Pad, fingers) == 52 && offsetof(Pad, connected) == 76 && 
 struct Vibration {
   uint8_t large, small;
 };
+// What scePadSetTriggerEffect takes. The same block is public in Valve's Steamworks SDK, as ScePadTriggerEffectParam.
+struct TriggerEffect {
+  uint32_t mode;
+  uint8_t unknown[4], values[48];
+};
+struct TriggerEffects {
+  uint8_t triggers, unknown[7];  // which of the two are changed
+  TriggerEffect effect[2];       // L2, R2
+};
+static_assert(sizeof(TriggerEffect) == 56 && sizeof(TriggerEffects) == 120);
+inline constexpr uint8_t kBothTriggers = 3;
+inline constexpr uint32_t kTriggerFree = 0, kTriggerResists = 1, kTriggerShakes = 3;
 
 inline constexpr int kSystemUser = 0xFF, kMainPort = 0, kS16Stereo = 1;
 inline constexpr unsigned kPadAlreadyOpened = 0x80920004;
@@ -49,5 +61,6 @@ int scePadGetHandle(int user, int port, int index);
 int scePadReadState(int handle, console::Pad* state);
 int scePadSetVibrationMode(int handle, int mode);
 int scePadSetVibration(int handle, const console::Vibration* speeds);
+int scePadSetTriggerEffect(int handle, const console::TriggerEffects* effects);
 int scePadClose(int handle);
 }
