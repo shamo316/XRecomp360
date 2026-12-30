@@ -633,7 +633,7 @@ class Packager:
         target = self.hand_over(os.path.join(packages, found[0]))
         if NATIVE:
             gameupdates.keep_package(p, self.program, self.checksums())
-        gameversion.keep(p.app_id, made)  # only now, so that a package that was not finished does not count
+        gameversion.keep(p.app_id, {**made, "finished": time.time()})  # only now, so that a package that was not finished does not count
         self.log.write(gameversion.text(made) + "\n")
         remove(packages)
         return target

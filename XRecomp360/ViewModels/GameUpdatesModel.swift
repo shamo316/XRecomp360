@@ -19,9 +19,9 @@ final class GameUpdatesModel {
         let found = await Task.detached {
             var found: [UpdatableGame] = []
             for summary in (try? await store.list()) ?? [] {
-                if let project = try? await store.load(summary.id), let game = UpdatableGame(project) { found.append(game) }
+                if let project = try? await store.load(summary.id), let game = UpdatableGame(project, finished: await store.packageFinished(project)) { found.append(game) }
             }
-            return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return found.sorted(by: UpdatableGame.isBefore)
         }.value
         if found != games { games = found }
         isSetUp = kit?.makesUpdates ?? true
@@ -36,7 +36,7 @@ final class GameUpdatesModel {
     /// Writes what the page shows by now, so that the last value counts, in whichever order the writes come.
     func keepSwitches(of id: UUID) async throws {
         let project = try await store.load(id)
-        defer { if let game = UpdatableGame(project), let index = games.firstIndex(where: { $0.id == id }) { games[index] = game } }
+        defer { if let index = games.firstIndex(where: { $0.id == id }), let game = UpdatableGame(project, finished: games[index].finished) { games[index] = game } }
         if let shown = games.first(where: { $0.id == id })?.switches { try PS5Output(project).apply(shown) }
     }
 }

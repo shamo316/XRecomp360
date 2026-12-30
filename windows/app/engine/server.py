@@ -246,7 +246,7 @@ class App:
                 rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs),
                              "add_ons": [{"file": os.path.basename(one["path"]), "name": one["name"], "size": one["size"], "path": to_windows(one["path"])} for one in p.add_ons], "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1",
-                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p), "result": entry.get("result") and to_windows(entry["result"])})
+                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p, entry), "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "save_error": self.save_error, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
                     "ps5": self.config.get("ps5", ""), "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
@@ -255,12 +255,25 @@ class App:
         made = gameversion.of(p.app_id)
         return {"text": gameversion.text(made), "hint": gameversion.hint(made, version())}
 
-    def about_updates(self, p):
+    def finished_at(self, p, entry):
+        """When the last whole .pkg was finished, or None. An update does not change it. Up to v0.6.0 only the list knew it, and it forgets that when a game
+        is made again. Then the date of the .pkg tells."""
+        if when := gameversion.of(p.app_id).get("finished"):
+            return when
+        for known in (entry, entry.get("before") or {}, entry.get("earlier") or {}):
+            if known.get("state") == "done" and known.get("finished"):
+                return known["finished"]
+        try:
+            return os.path.getmtime(os.path.join(self.output, p.package_name))
+        except OSError:
+            return None
+
+    def about_updates(self, p, entry):
         """What the page Game Updates shows about a game. It lists those of which a .pkg was made at some time."""
         if not NATIVE or not (gameversion.record().get(p.app_id) or gameupdates.record(p.app_id)):
             return {"listed": False, "refusal": None, "ready_update": None}
         why, found = gameupdates.refusal(p), gameupdates.ready(p.app_id)
-        return {"listed": True, "refusal": why and {"title": why[0], "text": why[1], "remake": why[2]}, "changed": gameupdates.switches_changed(p), "sending": self.sending.get(p.id),
+        return {"listed": True, "finished_at": self.finished_at(p, entry), "refusal": why and {"title": why[0], "text": why[1], "remake": why[2]}, "changed": gameupdates.switches_changed(p), "sending": self.sending.get(p.id),
                 "ready_update": {"number": found["number"], "size": found["size"], "place": gameupdates.FOLDER} if found else None}
 
     def send(self, project_id, login):
