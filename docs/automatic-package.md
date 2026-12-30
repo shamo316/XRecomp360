@@ -427,8 +427,13 @@ Two games have icons made for them by hand, see below. For every other game the 
   - as a small picture of its own, when both sides and at least one of A, B, X and Y were seen.
   - in a movie, when the sign has a name with "360" or "Xbox" and nothing but LB, RB, LT, RT, Start or Back in it. There the letters are drawn over in the same place and colour. Start becomes three lines, and Back the outline of a touch pad.
 - A button that is only a ring and a letter, with nothing between them, is found as well.
+- Four more rules are in `rexglue-0.16.1.z-zzzzzzzzzzzzzzzz-named-buttons.patch`, made after Tomb Raider (2013), whose signs were all missed. None of them is only for that game:
+  - Flash menus can name pictures outside of the movie, such as `button_icons/hud/button_b`. When a movie names A, B, X and Y this way in one folder, the game certainly has them. Then a single button in its usual colour and upright is enough, and so is a single very clear LB, RB, LT or RT. The names are only read, nothing in the movie changes.
+  - A letter of 16 points or less is also compared with its exact edges and without its shading. This counts only for B, whose holes get lost at that size.
+  - A bright ring, also one with a gap, around a dark space with a letter alone in it is a button. A lit disc in a ring is none, so the cross of a PlayStation 3 that some discs also hold stays.
+  - LB and RB, or LT and RT, may be kept in two different formats. They only have to be of one size.
 - When one kind of button is known, a few letters are enough to change a picture. Such a picture could keep the one button that is hard to read. Now its row is looked at as a whole first. Portal 2 kept its red B when it was started a second time.
-- Not found: a single button in a picture of a new kind, buttons that touch something else outside of such a grid, tilted or grey ones in movies, buttons written as text, the arrows of Start and Back in pictures, because they can also mean the next page, the names of the sticks, controllers shown as a whole, and pictures in films. Such a game looks as before, or has some new and some old icons.
+- Not found: a single button in a picture of a new kind, unless the movies name it, buttons that touch something else outside of such a grid, tilted or grey ones in movies, buttons written as text, the arrows of Start and Back in pictures, because they can also mean the next page, the names of the sticks, controllers shown as a whole, and pictures in films. Such a game looks as before, or has some new and some old icons.
 
 Looked at on a Mac on 25 December 2026. The programs also build for the PS5 and pass their tests on Linux. On a console, version 0.4.4 left the Xbox buttons in Assassin's Creed II, because they are upside down. The repair for that, and the other games below, were not seen on a console yet.
 
@@ -458,8 +463,11 @@ On 29 December 2026 the search also went through menu pictures taken from the di
 | Forza Horizon | 1,061 small pictures: the 17 with A, B, X, Y, LB, RB, LT or RT changed, in three styles, and no other one | Not run |
 | Skyrim | 11 movies: LB, RB, LT, RT, Start and Back | L2 and R2 in the journal |
 | Bayonetta | A sheet of 2048x2048 points with each of the four signs twice | Cross and circle in the menus and in the pause menu. L1, R1, L2 and R2 were changed and not reached |
+| Tomb Raider (2013) | 966 small pictures: the 16 with A, B, X, Y, LB, RB, LT or RT changed, in two styles, and no other one. LS, RS, L3, R3, Start and Back stay | Cross and circle in all menus and in the pause menu. The hints during play were changed as pictures from the disc, and not reached in the running game |
 
 Among 1,192 pictures saved while other games ran, nothing was taken for LB, RB, LT or RT that is not one.
+
+The rules made after Tomb Raider were compared with those before. In 944 pictures of Forza Horizon the only difference was one more LB or RB that is right. Of 6,336 round signs drawn for the test in 16 fonts, with 43 letters, digits and other signs, 444 of 576 buttons were read right in place of 410, and 141 signs were taken for a wrong letter in place of 139. Nearly all of those are a V upside down or a T, which the rules for colours and for several letters keep out.
 
 The search took 0.1 to 0.2 seconds in all in a run of one to three minutes, and at most 0.05 seconds at once, when it found the buttons in N3.
 

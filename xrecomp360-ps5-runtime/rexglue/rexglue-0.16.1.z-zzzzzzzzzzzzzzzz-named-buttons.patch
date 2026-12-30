@@ -1,0 +1,621 @@
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -7,6 +7,7 @@
+   rexbase
+   PRIVATE bit_map.cpp
+           bit_stream.cpp
++          button_names.cpp
+           byte_stream.cpp
+           byte_swap.cpp
+           cli_arg_list.cpp
+--- /dev/null
++++ b/src/base/button_names.cpp
+@@ -0,0 +1,7 @@
++#include <rex/button_names.h>
++
++namespace rex {
++
++std::atomic<bool> title_names_buttons = false;
++
++}  // namespace rex
+--- a/src/gpu/xenos/pipeline/texture/button_icons.cpp
++++ b/src/gpu/xenos/pipeline/texture/button_icons.cpp
+@@ -8,6 +8,7 @@
+ #include <cstring>
+ #include <optional>
+ 
++#include <rex/button_names.h>
+ #include <rex/logging/log_category.h>
+ 
+ #include "xenos/physical_memory.h"
+@@ -21,6 +22,7 @@
+ using Format = xenos::TextureFormat;
+ 
+ constexpr char kLetters[] = {'A', 'B', 'X', 'Y'};
++constexpr u32 kFlipped = 1 << 24;  // in a kind of small pictures
+ /// The buttons of the games that were tried have 0.82 and more. Other letters stay below 0.76.
+ constexpr float kLeastScore = 0.79f;
+ 
+@@ -406,6 +408,7 @@
+     LookInSheet(t, changed);
+     return changed;
+   }
++  if (!named_ && title_names_buttons.load(std::memory_order_relaxed)) named_ = true, TakeNamed(changed);
+   // Many titles draw to a small texture in every picture, and each time it is loaded again. The title's memory often stays the same then.
+   if (signs_wait_ && (!kinds_.empty() || !beside_.empty())) {
+     signs_wait_ = false;
+@@ -451,7 +454,6 @@
+     ReplaceByColour(Kind(t), changed);
+     return changed;
+   }
+-  constexpr u32 kFlipped = 1 << 24;
+   const size_t letter = static_cast<size_t>(std::find(std::begin(kLetters), std::end(kLetters), found.letter) - std::begin(kLetters));
+   const bool either_way = found.letter == 'B' || found.letter == 'X';
+   const Seen now{t, sum, found, colour == static_cast<int>(letter)};
+@@ -490,7 +492,9 @@
+       return std::count_if(letters.begin(), letters.end(), [&](const auto& list) { return std::any_of(list.begin(), list.end(), [&](const Seen& s) { return SameBox(s.found, box); }); });
+     };
+     const bool three_are_enough = there == 3 && (flipped ? a && y : x || y) && has(now.found) == 3;
+-    if (there < 4 && !two_are_enough && !three_are_enough) {
++    // The title's own names say that it has pictures of all four. The menus of such a title often show no more than A and B.
++    const bool named_is_enough = named_ && !flipped && coloured;
++    if (there < 4 && !two_are_enough && !three_are_enough && !named_is_enough) {
+       std::lock_guard lock(button_search.mutex);
+       auto& waiting = button_search.search.waiting;
+       if (there > waiting.letters.size()) {
+@@ -500,11 +504,8 @@
+       }
+       continue;
+     }
+-    REXLOG_INFO("PS5 buttons: found {} of A, B, X and Y as pictures of {}x{}{}", there, t.width, t.height, flipped ? ", upside down" : "");
+-    Keep(kind);
+-    for (const auto& list : letters)
+-      for (const Seen& s : list) Replace(s, flipped, changed);
+-    waiting_.erase(kind);
++    REXLOG_INFO("PS5 buttons: found {} of A, B, X and Y as pictures of {}x{}{}", there, t.width, t.height, flipped ? ", upside down" : named_is_enough ? ", which the title's movies name" : "");
++    TakeWaiting(kind, changed);
+     ReplaceByColour(Kind(t), changed);
+     return changed;
+   }
+@@ -542,6 +543,26 @@
+ 
+ }  // namespace
+ 
++void ButtonIcons::TakeWaiting(u32 kind, Ranges& changed) {
++  Keep(kind);
++  const auto letters = std::move(waiting_[kind]);
++  waiting_.erase(kind);
++  for (const auto& list : letters)
++    for (const Seen& s : list) Replace(s, (kind & kFlipped) != 0, changed);
++}
++
++void ButtonIcons::TakeNamed(Ranges& changed) {
++  std::vector<u32> kinds;
++  for (const auto& [kind, letters] : waiting_) {
++    const auto all = [](const auto& list) { return std::all_of(list.begin(), list.end(), [](const Seen& s) { return s.usual_colour; }); };
++    if (!(kind & kFlipped) && std::any_of(letters.begin(), letters.end(), [](const auto& list) { return !list.empty(); }) && std::all_of(letters.begin(), letters.end(), all)) kinds.push_back(kind);
++  }
++  for (const u32 kind : kinds) {
++    TakeWaiting(kind, changed);
++    ReplaceByColour(kind, changed);
++  }
++}
++
+ void ButtonIcons::ReplaceByColour(u32 kind, Ranges& changed) {
+   const auto found = coloured_.find(kind);
+   if (found == coloured_.end() || !kinds_.contains(kind)) return;
+@@ -575,11 +596,13 @@
+ 
+ void ButtonIcons::AddSign(const Seen& seen, const Label& label, Ranges& changed) {
+   constexpr std::string_view kSigns = "lrLR";
+-  Signs& signs = signs_[Kind(seen.texture)];
++  // Some titles keep one side in another format.
++  Signs& signs = signs_[seen.texture.width << 16 | seen.texture.height];
+   const size_t i = kSigns.find(label.at.letter);
+   std::erase_if(signs.seen[i], [&](const Seen& s) { return s.texture.base_address == seen.texture.base_address; });
+   if (signs.seen[i].size() < 64) signs.seen[i].push_back(seen);
+   signs.sure[i] = signs.sure[i] || label.sure();
++  signs.clear[i / 2] = signs.clear[i / 2] || label.clear();
+   if (kinds_.empty() && beside_.empty()) signs_wait_ = true;
+   else ReplaceSigns(signs, changed);
+ }
+@@ -593,9 +616,11 @@
+       const auto fits = [&](const Seen& x) {
+         return std::any_of(b.begin(), b.end(), [&](const Seen& y) { return near(x.found.right - x.found.left, y.found.right - y.found.left) && near(x.found.bottom - x.found.top, y.found.bottom - y.found.top); });
+       };
+-      if ((!signs.sure[left] && !signs.sure[left + 1]) || std::none_of(a.begin(), a.end(), fits)) continue;
++      // The movies of a title that names its buttons show the signs one at a time.
++      if (!(named_ && signs.clear[left / 2]) && ((!signs.sure[left] && !signs.sure[left + 1]) || std::none_of(a.begin(), a.end(), fits))) continue;
+       signs.found[left / 2] = true;
+-      REXLOG_INFO("PS5 buttons: found {} as pictures of {}x{}", left ? "LT and RT" : "LB and RB", a[0].texture.width, a[0].texture.height);
++      const Texture& one = (a.empty() ? b : a)[0].texture;
++      REXLOG_INFO("PS5 buttons: found {} as pictures of {}x{}", left ? "LT and RT" : "LB and RB", one.width, one.height);
+     }
+     for (auto* list : {&a, &b}) {
+       for (const Seen& seen : *list) Replace(seen, false, changed);
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -112,16 +112,21 @@
+   static u32 Kind(const Texture& texture);
+   static u64 SheetKind(const Texture& texture, bool flipped);
+   void Keep(u64 kind);
++  /// Keeps a kind and changes its buttons that wait.
++  void TakeWaiting(u32 kind, Ranges& changed);
++  /// The same for upright buttons that were seen before the title's names told that it has pictures of all four.
++  void TakeNamed(Ranges& changed);
+   bool Replace(const Seen& seen, bool flipped, Ranges& changed);
+   /// Changes the buttons of a kind that are known by their colour alone, once two others are certain.
+   void ReplaceByColour(u32 kind, Ranges& changed);
+   void LookInSheet(const Texture& texture, Ranges& changed);
+   /// Reads LB, RB, LT or RT in a small picture that is no button, on the helper's thread when there is one.
+   void LookForSign(const Texture& texture, u64 sum, u64 stored, Ranges& changed);
+-  /// Those of one size and format. They change when both sides were seen, and a button of the title before.
++  /// Those of one size. They change when both sides were seen, and a button of the title before.
+   struct Signs {
+     std::array<std::vector<Seen>, 4> seen;  // LB, RB, LT, RT
+     std::array<bool, 4> sure{};
++    std::array<bool, 2> clear{};            // one of them beyond doubt
+     std::array<bool, 2> found{};            // both sides of LB and RB, and of LT and RT
+   };
+   void AddSign(const Seen& seen, const button_icons::Label& label, Ranges& changed);
+@@ -163,6 +168,7 @@
+   std::string file_;
+   std::unordered_set<u64> kinds_;  // sizes and formats of which all four were seen, or enough
+   std::unordered_map<u32, std::array<std::vector<Seen>, 4>> waiting_;
++  bool named_ = false;  // the title's names were looked at
+   /// The coloured buttons of a kind, upright.
+   struct Coloured {
+     struct Unsure {
+--- a/src/gpu/xenos/pipeline/texture/button_label.h
++++ b/src/gpu/xenos/pipeline/texture/button_label.h
+@@ -26,6 +26,7 @@
+   float score = 0;
+   float lead = 0;  // how much better it is than the next one
+   bool sure() const { return score >= 0.72f && lead >= 0.05f; }
++  bool clear() const { return score >= 0.78f && lead >= 0.12f; }  // even without the other side, in a title that is known to have such signs
+ };
+ 
+ inline std::vector<Stroke> LabelStrokes(char letter) {
+@@ -193,7 +194,7 @@
+         if (mark[i]) l = std::min(l, i % w), r = std::max(r, i % w + 1), t = std::min(t, i / w), b = std::max(b, i / w + 1);
+       if (r < l + 6 || b < t + 6) continue;
+       const float lw = static_cast<float>(r - l), lh = static_cast<float>(b - t);
+-      if (lh < 0.25f * static_cast<float>(h) || lw < 0.3f * static_cast<float>(w)) continue;
++      if (lh < 0.25f * static_cast<float>(h) || lw < 0.27f * static_cast<float>(w)) continue;
+       if (std::abs(static_cast<float>(t + b) - static_cast<float>(h)) > 0.35f * static_cast<float>(h) || std::abs(static_cast<float>(l + r) - static_cast<float>(w)) > 0.35f * static_cast<float>(w)) continue;
+       if (lw / lh < 0.65f || lw / lh > 2.4f) continue;
+       const auto value = [&](int x, int y) {
+--- a/src/gpu/xenos/pipeline/texture/button_letter.h
++++ b/src/gpu/xenos/pipeline/texture/button_letter.h
+@@ -228,13 +228,49 @@
+       const u32 y = t + static_cast<u32>((static_cast<float>(i / (kGrid * kFine)) + 0.5f) / (kGrid * kFine) * lh);
+       grid[static_cast<size_t>(i / (kGrid * kFine) / kFine * kGrid + i % (kGrid * kFine) / kFine)] += std::min(differs[y * width + x] / full, 1.f) / (kFine * kFine);
+     }
+-    Normalise(grid);
+-    for (const Sample& sample : samples) {
+-      float score = 0;
+-      for (size_t i = 0; i < grid.size(); ++i) score += grid[i] * sample.grid[i];
+-      float& best = found.scores[sample.letter == 'A' ? 0 : sample.letter == 'B' ? 1 : sample.letter == 'X' ? 2 : 3];
+-      best = std::max(best, score);
+-      if (score > found.score) found.score = score, found.letter = sample.letter;
++    const auto compare = [&](bool only_b) {
++      Normalise(grid);
++      for (const Sample& sample : samples) {
++        if (only_b && sample.letter != 'B') continue;
++        float score = 0;
++        for (size_t i = 0; i < grid.size(); ++i) score += grid[i] * sample.grid[i];
++        float& best = found.scores[sample.letter == 'A' ? 0 : sample.letter == 'B' ? 1 : sample.letter == 'X' ? 2 : 3];
++        best = std::max(best, score);
++        if (score > found.score) found.score = score, found.letter = sample.letter;
++      }
++    };
++    compare(false);
++    // A letter of a few pixels ends within them, and often gets darker from top to bottom. That hides the holes of a B. The others are clear
++    // enough, and would only be mixed up more often with T and V.
++    if (!loose && lh <= 16) {
++      std::vector<float> columns(width), rows(height);
++      const u32 l1 = l ? l - 1 : 0, t1 = t ? t - 1 : 0, r1 = std::min(r + 1, width), b1 = std::min(b + 1, height);
++      for (u32 y = t1; y < b1; ++y)
++        for (u32 x = l1; x < r1; ++x) rows[y] = std::max(rows[y], differs[y * width + x] / full);
++      std::vector<float> row_full(height, 1.f);
++      for (u32 y = t; y < b; ++y) {
++        float most_near = 0;
++        for (u32 k = y > t ? y - 1 : y; k < std::min(y + 2, b); ++k) most_near = std::max(most_near, rows[k]);
++        row_full[y] = std::max(most_near, 0.4f);
++      }
++      row_full[t1] = t1 < t ? row_full[t] : row_full[t1], row_full[b1 - 1] = b1 > b ? row_full[b - 1] : row_full[b1 - 1];
++      const auto value = [&](u32 x, u32 y) { return std::min(differs[y * width + x] / full / row_full[y], 1.f); };
++      for (u32 y = t1; y < b1; ++y) {
++        rows[y] = 0;
++        for (u32 x = l1; x < r1; ++x) rows[y] = std::max(rows[y], value(x, y)), columns[x] = std::max(columns[x], value(x, y));
++      }
++      const auto edge = [](float outer, float inner) { return outer > 0.1f ? -outer : 1 - inner; };  // how far the letter ends from the first pixel that has most of it
++      const float el = static_cast<float>(l) + edge(l1 < l ? columns[l1] : 0, columns[l]), er = static_cast<float>(r) - edge(r1 > r ? columns[r1 - 1] : 0, columns[r - 1]);
++      const float et = static_cast<float>(t) + edge(t1 < t ? rows[t1] : 0, rows[t]), eb = static_cast<float>(b) - edge(b1 > b ? rows[b1 - 1] : 0, rows[b - 1]);
++      grid.fill(0);
++      for (int i = 0; i < kGrid * kFine * kGrid * kFine; ++i) {
++        const float px = el + (static_cast<float>(i % (kGrid * kFine)) + 0.5f) / (kGrid * kFine) * (er - el) - 0.5f, py = et + (static_cast<float>(i / (kGrid * kFine)) + 0.5f) / (kGrid * kFine) * (eb - et) - 0.5f;
++        const u32 x = static_cast<u32>(std::max(px, 0.f)), y = static_cast<u32>(std::max(py, 0.f)), x2 = std::min(x + 1, width - 1), y2 = std::min(y + 1, height - 1);
++        const float fx = std::clamp(px - static_cast<float>(x), 0.f, 1.f), fy = std::clamp(py - static_cast<float>(y), 0.f, 1.f);
++        const float v = (value(x, y) * (1 - fx) + value(x2, y) * fx) * (1 - fy) + (value(x, y2) * (1 - fx) + value(x2, y2) * fx) * fy;
++        grid[static_cast<size_t>(i / (kGrid * kFine) / kFine * kGrid + i % (kGrid * kFine) / kFine)] += v / (kFine * kFine);
++      }
++      compare(true);
+     }
+     found.left = left, found.top = top, found.right = right, found.bottom = bottom;
+   }
+@@ -484,6 +520,73 @@
+   return true;
+ }
+ 
++/// A bright ring that may have gaps, dark or half clear inside, and a letter alone in the middle, all of it perhaps with a glow. "pixels" becomes
++/// a solid button of the ring's size then.
++inline Found RecogniseRing(std::vector<Rgba>& pixels, u32 width, u32 height) {
++  std::vector<float> bright(pixels.size());
++  float most = 0;
++  for (size_t i = 0; i < pixels.size(); ++i) {
++    const Rgba& p = pixels[i];
++    bright[i] = static_cast<float>(std::max({p.r, p.g, p.b})) * static_cast<float>(p.a) / 255;
++    most = std::max(most, bright[i]);
++  }
++  if (most < 96) return {};
++  const auto strong = [&](u32 i) { return bright[i] > most * 0.4f; };
++  u32 left = width, top = height, right = 0, bottom = 0;
++  for (u32 i = 0; i < pixels.size(); ++i)
++    if (strong(i)) left = std::min(left, i % width), top = std::min(top, i / width), right = std::max(right, i % width + 1), bottom = std::max(bottom, i / width + 1);
++  if (right < left + 24 || bottom < top + 24) return {};
++  const float w = static_cast<float>(right - left), h = static_cast<float>(bottom - top);
++  if (w / h > 1.06f || h / w > 1.06f) return {};
++  const auto distance = [&](u32 i) { return std::hypot((static_cast<float>(i % width - left) + 0.5f) / w * 2 - 1, (static_cast<float>(i / width - top) + 0.5f) / h * 2 - 1); };
++  // How much of each circle around the middle is bright: the ring, then nothing, then the letter.
++  std::array<u32, 20> count{}, lit{};
++  for (u32 y = top; y < bottom; ++y)
++    for (u32 x = left; x < right; ++x) {
++      const u32 i = y * width + x, at = static_cast<u32>(distance(i) * 20);
++      if (at < 20) ++count[at], lit[at] += strong(i);
++      else if (distance(i) > 1.1f && strong(i)) return {};
++    }
++  u32 ring = 19;  // the first circle that belongs to it
++  while (ring && lit[ring - 1] * 5 >= count[ring - 1] * 4) --ring;
++  if (ring > 18 || ring < 13 || lit[18] * 5 < count[18] * 4) return {};
++  u32 space = ring;  // the first empty one
++  while (space && lit[space - 1] * 10 >= count[space - 1]) --space;  // the soft inner side of the ring
++  if (ring - space > 2) return {};
++  u32 letter = space;
++  while (letter && lit[letter - 1] * 50 <= count[letter - 1]) --letter;
++  if (space < letter + 2 || letter < 5) return {};
++  // The letter stands on something dark, and fills less than half of its circle. A lit disc with a sign on it is something else, such as the
++  // cross of another console.
++  u32 area = 0, dark = 0;
++  for (u32 y = top; y < bottom; ++y)
++    for (u32 x = left; x < right; ++x)
++      if (const u32 i = y * width + x; distance(i) * 20 < static_cast<float>(letter)) ++area, dark += bright[i] < most * 0.28f;
++  if (dark * 5 < area * 2) return {};
++  std::vector<Rgba> alone(pixels.size());
++  const float inner = static_cast<float>(space) / 20;
++  for (u32 y = top; y < bottom; ++y)
++    for (u32 x = left; x < right; ++x) {
++      const u32 i = y * width + x;
++      const float r = distance(i);
++      if (r < inner) {
++        const u8 v = static_cast<u8>(r * 20 < static_cast<float>(letter) + 1 ? std::min(bright[i] / most * 255, 255.f) : 0.f);
++        alone[i] = {v, v, v, 255};
++      }
++    }
++  Found found = RecogniseBothWays(alone, width, height);
++  if (found.score < 0.79f) return {};
++  found.left = left, found.top = top, found.right = right, found.bottom = bottom;
++  for (u32 y = top; y < bottom; ++y)
++    for (u32 x = left; x < right; ++x)
++      if (const u32 i = y * width + x; distance(i) < 1) {
++        const auto part = [&](u8 c) { return static_cast<u8>(c * pixels[i].a / 255); };
++        alone[i] = {part(pixels[i].r), part(pixels[i].g), part(pixels[i].b), 255};
++      }
++  pixels = std::move(alone);
++  return found;
++}
++
+ inline Found RecogniseSmall(std::vector<Rgba>& pixels, u32 width, u32 height) {
+   Found best;
+   std::vector<Rgba> alone;
+@@ -509,6 +612,8 @@
+       if (FillHoles(filled, width, height, true))
+         if (const Found found = RecogniseBothWays(filled, width, height); found.score >= 0.79f) best = found, alone = std::move(filled);
+     }
++    if (best.score < 0.79f)
++      if (const Found found = RecogniseRing(pixels, width, height); found.score >= 0.79f) return found;
+     if (alone.empty()) return best;
+   }
+   pixels = std::move(alone);
+--- a/src/kernel/movie_buttons.cpp
++++ b/src/kernel/movie_buttons.cpp
+@@ -20,6 +20,7 @@
+ #include <unordered_map>
+ #include <utility>
+ 
++#include <rex/button_names.h>
+ #include <rex/kernel/function_dispatcher.h>
+ #include <rex/kernel/heap.h>
+ #include <rex/logging/log_category.h>
+@@ -130,6 +131,55 @@
+   return sign;
+ }
+ 
++std::optional<char> ParsePictureName(std::string_view name) {
++  std::string rest(name);
++  for (char& c : rest) c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++  for (const std::string_view other : {"ps3", "ps4", "playstation", "keyboard", "wii"})
++    if (rest.find(other) != std::string::npos) return {};
++  const size_t slash = rest.rfind('/');
++  std::string last = slash == std::string::npos ? rest : rest.substr(slash + 1);
++  if (const size_t dot = last.rfind('.'); dot != std::string::npos) last.resize(dot);
++  bool is_button = false;
++  std::optional<char> button;
++  for (size_t start = 0; start < last.size();) {
++    size_t end = start;
++    while (end < last.size() && std::isalnum(static_cast<unsigned char>(last[end]))) ++end;
++    std::string_view word(last.data() + start, end - start);
++    start = end + 1;
++    if (word.empty() || word == "icon" || word == "xbox" || word == "xbox360" || word == "x360" || word == "360") continue;
++    for (const std::string_view more : {"button", "btn"})
++      if (word.starts_with(more)) is_button = true, word.remove_prefix(more.size());
++      else if (word.ends_with(more)) is_button = true, word.remove_suffix(more.size());
++    if (word.empty()) continue;
++    if (button || word.size() != 1 || std::string_view("abxy").find(word[0]) == std::string_view::npos) return {};
++    button = word[0];
++  }
++  return is_button ? button : std::nullopt;
++}
++
++bool NamesAllButtons(std::span<const u8> tags) {
++  constexpr u32 kPicture = 1001, kPicture2 = 1009;  // Scaleform's own tags for pictures outside the movie
++  std::map<std::string, u32> folders;
++  for (size_t at = 0;;) {
++    const auto tag = ReadTag(tags, at);
++    if (!tag || !tag->type || tag->body + tag->size > tags.size()) break;
++    at = tag->body + tag->size;
++    if (tag->type != kPicture && tag->type != kPicture2) continue;
++    // A number, the format and the size stand before the names, each with its length.
++    for (size_t p = tag->body + (tag->type == kPicture ? 8 : 10); p < at;) {
++      const size_t length = tags[p];
++      if (p + 1 + length > at) break;
++      const std::string_view name(reinterpret_cast<const char*>(&tags[p]) + 1, length);
++      p += 1 + length;
++      const auto button = ParsePictureName(name);
++      if (!button) continue;
++      const size_t slash = name.find_last_of("/\\");
++      if ((folders[std::string(name.substr(0, slash == std::string_view::npos ? 0 : slash))] |= 1u << std::string_view("abxy").find(*button)) == 15) return true;
++    }
++  }
++  return false;
++}
++
+ int SwapButtonNames(std::vector<u8>& tags) {
+   struct Place {
+     size_t tag, at, length;  // of the name, without its end
+@@ -402,6 +452,10 @@
+     ahead.bytes.insert(ahead.bytes.end(), At(base, piece), At(base, piece) + std::min<u32>(static_cast<u32>(got), kPiece));
+   }
+   state->memory->SystemHeapFree(piece);
++  if (!title_names_buttons && NamesAllButtons(ahead.bytes)) {
++    title_names_buttons = true;
++    REXSYS_INFO("PS5 buttons: the movies name pictures of A, B, X and Y");
++  }
+   int swapped = SwapButtonNames(ahead.bytes);
+   if (!swapped) swapped = ReplaceShapes(ahead.bytes);
+   swapped += ReplaceNamedSigns(ahead.bytes);
+--- a/src/kernel/movie_buttons.h
++++ b/src/kernel/movie_buttons.h
+@@ -33,6 +33,13 @@
+ /// Names of two, as LTRT, have two.
+ REX_KERNEL_API std::optional<std::string> ParseSignName(std::string_view name);
+ 
++/// The button (a, b, x or y) that a picture outside the movie shows by its name, as in "textures/button_icons/hud/button_b". Nothing for a name
++/// with any other word in it, or with another console.
++REX_KERNEL_API std::optional<char> ParsePictureName(std::string_view name);
++
++/// Whether the movie names pictures of all four buttons, in one folder.
++REX_KERNEL_API bool NamesAllButtons(std::span<const u8> tags);
++
+ /// Gives the A, B, X and Y of the Xbox and the PlayStation buttons of the same set each other's name, in the tags of a movie. Only names in
+ /// export tags change, never the number of bytes, and never the first tag.
+ /// @return How many buttons changed.
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -15,6 +15,7 @@
+ #include <thread>
+ #include <vector>
+ 
++#include <rex/button_names.h>
+ #include <rex/xenos/texture.h>
+ 
+ #include "fake_title_context.h"
+@@ -35,7 +36,10 @@
+ 
+ struct Fixture {
+   Fixture() { rex::test::ReleaseTestMemory(); }
+-  ~Fixture() { rex::test::ReleaseTestMemory(); }
++  ~Fixture() {
++    rex::title_names_buttons = false;
++    rex::test::ReleaseTestMemory();
++  }
+ };
+ 
+ /** A round button with a white letter. */
+@@ -963,4 +967,118 @@
+     for (int i = 0; i < 1000 && !changed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5)), changed = icons.TakeFound().size();
+     CHECK(changed == 2);
+   }
++}
++
++REX_TEST_CASE_METHOD(Fixture, "A and B are enough when the title's movies name pictures of all four", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  const auto look = [&](ButtonIcons& icons, u32 place, char letter, bool coloured, bool flipped) {
++    const auto t = Describe(kBase + place * kStride, 64, Format::k_8_8_8_8, true);
++    auto pixels = Button(letter, 64, coloured);
++    if (flipped) pixels = Flip(pixels, 64, 64);
++    Put(title, t, pixels);
++    return icons.Look(t).size();
++  };
++  {
++    ButtonIcons icons(title);
++    CHECK(look(icons, 0, 'A', true, false) == 0);
++    CHECK(look(icons, 1, 'B', true, false) == 0);
++    rex::title_names_buttons = true;  // the movie is read after the pictures
++    CHECK(look(icons, 2, 'A', true, false) == 3);
++  }
++  // Signs without the usual colours, and those that are upside down, still need the others.
++  ButtonIcons icons(title);
++  CHECK(look(icons, 0, 'A', false, false) == 0);
++  CHECK(look(icons, 1, 'B', false, false) == 0);
++  ButtonIcons others(title);
++  CHECK(look(others, 0, 'A', true, true) == 0);
++}
++
++REX_TEST_CASE("Letters of a few pixels are read on a dark button with a thin ring", "[gpu]") {
++  // Drawn from bitmaps, with a soft edge at the right and darker towards the bottom.
++  constexpr std::array<const char*, 10> kB = {"######7.", "#######3", "##...##5", "##...##4", "#######.", "#######2", "##...##6", "##...##6", "#######4", "######4."};
++  constexpr std::array<const char*, 10> kP = {"######7.", "#######3", "##...##5", "##...##5", "#######3", "######4.", "##......", "##......", "##......", "##......"};
++  constexpr std::array<const char*, 10> k8 = {".#####7.", "##7.7##3", "##...##5", "##5.5##4", ".#####6.", "##5.5##3", "##...##6", "##...##6", "##7.7##4", ".#####4."};
++  const auto draw = [](const std::array<const char*, 10>& rows) {
++    std::vector<Rgba> p(32 * 32);
++    for (u32 i = 0; i < p.size(); ++i) {
++      const u32 x = i % 32, y = i / 32;
++      const float r = std::hypot(static_cast<float>(x) - 15.5f, static_cast<float>(y) - 15.5f);
++      if (r < 13) p[i] = r > 12 ? Rgba{130, 40, 40, 255} : Rgba{4, 2, 2, 255};
++      if (x < 12 || x >= 20 || y < 11 || y >= 21) continue;
++      const char c = rows[y - 11][x - 12];
++      const float v = (c == '#' ? 1.f : c == '.' ? 0.f : static_cast<float>(c - '0') / 10) * (1 - static_cast<float>(y - 11) * 0.045f);
++      p[i] = {static_cast<u8>(4 + 236 * v), static_cast<u8>(2 + 60 * v), static_cast<u8>(2 + 55 * v), 255};
++    }
++    return p;
++  };
++  auto b = draw(kB), other = draw(kP), eight = draw(k8);
++  const Found found = RecogniseSmall(b, 32, 32);
++  CHECK(found.letter == 'B');
++  CHECK(found.score >= 0.79f);
++  CHECK(RecogniseSmall(other, 32, 32).score < 0.79f);
++  WARN("8 looks like B with " << RecogniseSmall(eight, 32, 32).score);
++}
++
++REX_TEST_CASE("A ring with a gap and a glow around a letter is a button, and a lit disc with a cross is none", "[gpu]") {
++  const auto draw = [](char letter, bool lit) {
++    std::vector<Rgba> p(64 * 64);
++    for (u32 i = 0; i < p.size(); ++i) {
++      const float x = (static_cast<float>(i % 64) - 31.5f) / 25, y = (static_cast<float>(i / 64) - 31.5f) / 25, r = std::hypot(x, y);
++      if (r > 1.2f) continue;
++      p[i] = {20, 20, 22, static_cast<u8>(r > 1 ? (1.2f - r) * 900 : 150)};  // half clear inside, and a soft glow
++      if (lit && r < 0.6f) p[i] = {90, 90, 95, 255};
++      if (r <= 1 && r > 0.84f && (y < 0 || std::abs(x) > 0.1f)) p[i] = {40, 130, 210, 255};
++      const float lx = x / 0.56f + 0.5f, ly = y / 0.62f + 0.5f;
++      for (const Stroke& s : Strokes(letter)) {
++        const float dx = s.bx - s.ax, dy = s.by - s.ay, t = std::clamp(((lx - s.ax) * dx + (ly - s.ay) * dy) / (dx * dx + dy * dy), 0.f, 1.f);
++        if (std::hypot(lx - s.ax - t * dx, ly - s.ay - t * dy) < (lit ? 0.06f : 0.13f)) p[i] = {30, 110, 200, 255};
++      }
++    }
++    return p;
++  };
++  for (const char letter : {'A', 'B', 'X', 'Y'}) {
++    auto pixels = draw(letter, false);
++    const Found found = RecogniseSmall(pixels, 64, 64);
++    INFO(letter << ": " << found.letter << " with " << found.score);
++    CHECK(found.letter == letter);
++    CHECK(found.score >= 0.79f);
++    CHECK(found.left <= 8);
++    CHECK(found.right >= 56);
++  }
++  auto cross = draw('X', true);
++  CHECK(RecogniseSmall(cross, 64, 64).score < 0.79f);
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Shoulder buttons in two formats belong together, and one is enough when the movies name the buttons", "[gpu]") {
++  auto& memory = rex::test::GetTestMemory();
++  rex::test::FakeTitleContext title(memory);
++  const auto place = [](u32 i, Format format) { return Describe(kBase + i * kStride, 48, format, true); };
++  const auto put = [&](const ButtonIcons::Texture& t, const std::string& word) {
++    std::vector<Rgba> pixels(48 * 48, Rgba{0, 0, 0, 0});
++    Sign(pixels, 48, 4, 10, word);
++    Put(title, t, pixels);
++  };
++  const auto look_at_buttons = [&](ButtonIcons& icons) {
++    for (u32 i = 0; i < 4; ++i) {
++      const auto t = Describe(kBase + (8 + i) * kStride, 32, Format::k_8_8_8_8, true);
++      Put(title, t, Button("ABXY"[i], 32));
++      icons.Look(t);
++    }
++  };
++  const auto left = place(0, Format::k_8_8_8_8), right = place(1, Format::k_4_4_4_4);
++  for (const bool named : {false, true}) {
++    INFO(named);
++    rex::title_names_buttons = named;
++    ButtonIcons icons(title);
++    put(left, "LB"), put(right, "RB");
++    look_at_buttons(icons);
++    CHECK(icons.Look(left).size() == (named ? 1 : 0));
++    CHECK(icons.Look(right).size() == (named ? 1 : 2));
++  }
++  // Another word is no sign, whatever the title's names say.
++  ButtonIcons icons(title);
++  put(left, "LS");
++  look_at_buttons(icons);
++  CHECK(icons.Look(left).empty());
+ }
+--- a/tests/unit/kernel/movie_buttons_test.cpp
++++ b/tests/unit/kernel/movie_buttons_test.cpp
+@@ -508,3 +508,35 @@
+   CHECK(!DrawShape(32, small, 'B'));
+   CHECK(small == before);
+ }
++
++REX_TEST_CASE("Names of outside pictures tell that a title has buttons", "[kernel][movie_buttons]") {
++  CHECK(ParsePictureName("textures/button_icons/hud/button_b") == 'b');
++  CHECK(ParsePictureName("Textures\\UI\\Btn_X.tga") == 'x');
++  CHECK(ParsePictureName("xbox360_ButtonY_icon.dds") == 'y');
++  for (const char* name : {"", "a", "map_a", "button", "button_lb", "button_a_b", "button_back", "ps3/button_a", "textures/button_icons/panel_a", "button_a_glow", "abutton_b"}) {
++    INFO(name);
++    CHECK_FALSE(ParsePictureName(name));
++  }
++  const auto movie = [](const std::vector<std::string>& names, u32 type) {
++    Bytes out;
++    PutTag(out, 9, {1, 2, 3});
++    for (const auto& name : names) {
++      Bytes body(type == 1001 ? 8 : 10, 0);
++      for (const std::string& text : {name, name + ".tga"}) body.push_back(static_cast<u8>(text.size())), body.insert(body.end(), text.begin(), text.end());
++      PutTag(out, type, body);
++    }
++    PutTag(out, 0, {});
++    return out;
++  };
++  for (const u32 type : {1001u, 1009u}) {
++    CHECK(NamesAllButtons(movie({"t/button_a", "t/logo", "t/button_b", "t/button_x", "t/button_y"}, type)));
++    CHECK_FALSE(NamesAllButtons(movie({"t/button_a", "t/button_b", "t/button_x"}, type)));
++    CHECK_FALSE(NamesAllButtons(movie({"t/button_a", "t/button_b", "s/button_x", "s/button_y"}, type)));
++  }
++  CHECK_FALSE(NamesAllButtons(movie({"t/button_a", "t/button_b", "t/button_x", "t/button_y"}, 1003)));
++  // A length that goes past the end of its tag, and a movie that is cut off.
++  Bytes broken = movie({"t/button_a", "t/button_b", "t/button_x", "t/button_y"}, 1009);
++  for (size_t n = 0; n < broken.size(); ++n) NamesAllButtons(std::span(broken).first(n));
++  for (u8& byte : broken) byte = byte == 10 ? 250 : byte;
++  CHECK_FALSE(NamesAllButtons(broken));
++}
+--- /dev/null
++++ b/include/rex/button_names.h
+@@ -0,0 +1,17 @@
++/**
++ * @file        rex/button_names.h
++ * @brief       What a title's own names tell about its buttons
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/platform.h>
++
++namespace rex {
++
++/** The title's Flash movies name pictures of A, B, X and Y. So a picture that looks like one of them is one, even alone. The kernel sets it for the graphics. */
++extern REX_API std::atomic<bool> title_names_buttons;
++
++}  // namespace rex
