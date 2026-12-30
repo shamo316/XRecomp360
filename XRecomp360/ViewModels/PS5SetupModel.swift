@@ -93,6 +93,7 @@ final class PS5SetupModel {
         case .step(let step): (self.step, download, activity, lastLine) = (step, nil, nil, nil)
         case .bytes(let name, let bytes): download = (name, bytes)
         case .activity(let activity): (self.activity, download) = (activity, nil)
+        case .noUpdates(let problem): error = problem
         case .line(let line):
             let text = line.text.trimmingCharacters(in: .whitespaces)
             if !text.isEmpty, line.source != .app { (lastLine, download) = (text, nil) }

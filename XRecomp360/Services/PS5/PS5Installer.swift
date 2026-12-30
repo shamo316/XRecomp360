@@ -31,6 +31,8 @@ public enum PS5SetupEvent: Sendable {
     case bytes(String, ByteProgress)
     case activity(RunActivity)
     case line(OutputLine)
+    /// The setup goes on without the tool for small updates.
+    case noUpdates(AppError)
 }
 
 /// Sets up everything that a PS5 build needs, without tools that a person has to install first. It uses programs of macOS itself and what it downloads.
@@ -177,6 +179,13 @@ public actor PS5Installer {
         }
     }
 
+    /// What the exit codes of this step in `linux.sh` mean.
+    private static let converterProblems: [Int32: String] = [
+        65: "The download of the tool for small updates is not the expected one, so it was not used.",
+        69: "The tool for small updates could not be downloaded.",
+        70: "The tool for small updates could not be built.",
+    ]
+
     /// Without it everything but small updates works, so a problem here does not stop the setup.
     private func addConverter(_ kit: PS5Kit, _ onEvent: @escaping Handler) async throws {
         let step = PS5SetupStep.converter
@@ -188,9 +197,12 @@ public actor PS5Installer {
             try save(done.merging([step.rawValue: PS5SetupCatalog.converterStamp]) { $1 })
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
-            let reason = (error as? AppError)?.explanation ?? error.localizedDescription
-            logger.warning("PS5", "Small game updates cannot be made yet, everything else works. \(reason)")
-            onEvent(.line(OutputLine(.app, "Small game updates cannot be made yet, everything else works. \(reason)")))
+            var problem = AppError.wrap(error, title: "", suggestion: "")
+            problem.title = "Small updates are not ready yet"
+            problem.suggestion = Self.converterProblems[69] == problem.explanation ? "Check the internet connection, then choose Continue Setup again." : "Choose Continue Setup again. Making a .pkg works without it."
+            logger.warning("PS5", "Small game updates cannot be made yet, everything else works. \(problem.explanation)")
+            onEvent(.line(OutputLine(.app, "Small game updates cannot be made yet, everything else works. \(problem.explanation)")))
+            onEvent(.noUpdates(problem))
         }
     }
 
@@ -212,7 +224,7 @@ public actor PS5Installer {
             let text: String? = switch event {
             case .step(let step): "=== \(Date.now.formatted(date: .omitted, time: .standard)) \(step.title)"
             case .line(let line): line.text
-            case .bytes, .activity: nil
+            case .bytes, .activity, .noUpdates: nil
             }
             if let text { handle.withLock { try? $0?.write(contentsOf: Data((text + "\n").utf8)) } }
             onEvent(event)
@@ -293,7 +305,7 @@ public actor PS5Installer {
             try place(try await fetch(PS5SetupCatalog.llvm, onEvent), "llvm.tar.xz")
             try await inLinux("cxx", onEvent)
         case .rexglue: try await inLinux("rexglue", onEvent)
-        case .converter: try await inLinux("converter", onEvent)
+        case .converter: try await inLinux("converter", reasons: Self.converterProblems, onEvent)
         case .compiler:
             try await startLinux(onEvent)
             try await tool(toolchain.appending(path: "vm.sh"), ["bash", "/shared/setup/linux.sh", "compiler"], onEvent)
@@ -371,11 +383,11 @@ public actor PS5Installer {
         try FileManager.default.copyItem(at: file, to: target)
     }
 
-    private func inLinux(_ step: String, _ onEvent: @escaping Handler) async throws {
+    private func inLinux(_ step: String, reasons: [Int32: String] = [:], _ onEvent: @escaping Handler) async throws {
         try await startLinux(onEvent)
         let rexglue = ["REXGLUE_COMMIT": SDKCatalog.current.commit, "REXGLUE_VERSION": SDKCatalog.current.version]
         let commits = PS5SetupCatalog.commits.merging(rexglue) { $1 }.merging(PS5SetupCatalog.converter) { $1 }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        try await tool(toolchain.appending(path: "vm.sh"), ["x64", "env"] + commits + ["bash", "/shared/setup/linux.sh", step], onEvent)
+        try await tool(toolchain.appending(path: "vm.sh"), ["x64", "env"] + commits + ["bash", "/shared/setup/linux.sh", step], reasons: reasons, onEvent)
     }
 
     private func startLinux(_ onEvent: @escaping Handler) async throws {
@@ -398,11 +410,11 @@ public actor PS5Installer {
         ToolFinder(standardFolders: []).environment.merging(["LIMA_HOME": toolchain.appending(path: "home").path, "PS5_CHECK": toolchain.path]) { $1 }.merging(extra) { $1 }
     }
 
-    private func tool(_ program: URL, _ arguments: [String], extra: [String: String] = [:], _ onEvent: @escaping Handler) async throws {
-        try await Self.run(ToolCommand(program, arguments, folder: toolchain, environment: environment(extra)), onEvent)
+    private func tool(_ program: URL, _ arguments: [String], extra: [String: String] = [:], reasons: [Int32: String] = [:], _ onEvent: @escaping Handler) async throws {
+        try await Self.run(ToolCommand(program, arguments, folder: toolchain, environment: environment(extra)), reasons: reasons, onEvent)
     }
 
-    static func run(_ command: ToolCommand, _ onEvent: @escaping Handler) async throws {
+    static func run(_ command: ToolCommand, reasons: [Int32: String] = [:], _ onEvent: @escaping Handler) async throws {
         onEvent(.line(OutputLine(.app, "$ \(command.display)")))
         let tail = LineTail()
         let result = try await ProcessRunner.run(command) { line in
@@ -412,7 +424,7 @@ public actor PS5Installer {
         }
         if result.wasCancelled { throw CancellationError() }
         guard result.succeeded else {
-            throw AppError(title: "A step of the setup failed", explanation: "\(command.executable.lastPathComponent) ended with code \(result.status).",
+            throw AppError(title: "A step of the setup failed", explanation: reasons[result.status] ?? "\(command.executable.lastPathComponent) ended with code \(result.status).",
                            suggestion: "Check the internet connection and the free space, then choose Set Up again. It goes on where it stopped.", details: "\(command.display)\n\(tail.text)")
         }
     }

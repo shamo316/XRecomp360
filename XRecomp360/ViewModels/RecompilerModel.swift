@@ -499,7 +499,7 @@ final class RecompilerModel {
                     case .bytes(_, let bytes): queue.add(.bytes(bytes))
                     case .line(let line): queue.add(.line(line))
                     case .activity(let activity): queue.add(.activity(activity))
-                    case .step: break
+                    case .step, .noUpdates: break
                     }
                 }
             } catch is CancellationError {

@@ -1,6 +1,7 @@
 import Foundation
 import os
 import Testing
+import Virtualization
 @testable import XRecomp360Core
 
 @Suite struct PS5InstallerTests {
@@ -70,6 +71,50 @@ import Testing
         let installer = PS5Installer(root: sandbox.url(String(repeating: "long", count: 20)), backend: repositoryRuntime, logger: logger)
         await #expect { try await installer.install { _ in } } throws: { ($0 as? AppError)?.title == "The path of the setup is too long" }
         #expect(!installer.hasStarted)
+    }
+
+    private static var hasRosetta: Bool {
+        #if arch(arm64)
+        VZLinuxRosettaDirectoryShare.availability == .installed
+        #else
+        false
+        #endif
+    }
+
+    /// A stand-in for Lima answers as a finished Linux system does, and the step for small updates ends with the code that linux.sh gives.
+    @Test(.enabled(if: hasRosetta), arguments: [
+        (69, "The tool for small updates could not be downloaded.", "Check the internet connection, then choose Continue Setup again."),
+        (65, "The download of the tool for small updates is not the expected one, so it was not used.", "Choose Continue Setup again. Making a .pkg works without it."),
+        (70, "The tool for small updates could not be built.", "Choose Continue Setup again. Making a .pkg works without it."),
+        (0, "", ""),
+    ]) func saysWhyThereAreNoSmallUpdates(code: Int, explanation: String, suggestion: String) async throws {
+        // Lima's paths must be short, and the folder for temporary files is not.
+        let root = URL(filePath: "/tmp/xr-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func program(_ path: String, _ text: String) throws {
+            let file = root.appending(path: path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #expect(FileManager.default.createFile(atPath: file.path, contents: Data(("#!/bin/sh\n" + text).utf8), attributes: [.posixPermissions: 0o755]))
+        }
+        for name in ["ultrapack/PS5 UltraPack.app/Contents/Resources/backend/native/ultrapkg-tool", "packwright/Packwright.app/Contents/MacOS/Packwright"] { try program("pkg-tools/\(name)", "") }
+        try program("ps5-check/lima/bin/limactl", """
+            [ "$1" != list ] || { echo Running; exit; }
+            [ "$1" != --version ] || { echo limactl; exit; }
+            case "$*" in
+            *pgrep*) exit 1 ;;
+            *"linux.sh converter") exit \(code) ;;
+            *linux.sh*) exit 9 ;;
+            *'clang=$('*) printf 'clang=1\\nlld=1\\ntoolkit=yes\\ncxx=200108\\ndriver=yes\\nsource=yes\\nend=yes\\n' ;;
+            esac
+            """)
+        let installer = PS5Installer(root: root, backend: repositoryRuntime, logger: logger), problems = OSAllocatedUnfairLock(initialState: [AppError]())
+        try JSONEncoder().encode(installer.stamps()).write(to: root.appending(path: "setup.json"))
+        let kit = try await installer.install { if case .noUpdates(let problem) = $0 { problems.withLock { $0.append(problem) } } }
+        #expect(kit.isComplete && installer.kit != nil && kit.makesUpdates == (code == 0), "Packages can be made")
+        let problem = problems.withLock { $0 }
+        #expect(problem.map(\.explanation) == (code == 0 ? [] : [explanation]) && problem.allSatisfy { $0.suggestion == suggestion })
+        let script = try String(contentsOf: AppData.folder.appending(path: "ps5-setup/linux.sh"), encoding: .utf8)
+        #expect(code == 0 || script.contains("exit \(code); }"))
     }
 
     /// The real setup: PS5_SETUP_ROOT is a new or half finished folder with a short path. Takes long and downloads about 2 GB.
