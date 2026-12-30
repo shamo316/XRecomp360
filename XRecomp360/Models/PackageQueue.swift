@@ -17,25 +17,21 @@ public struct PackageQueue: Sendable {
         public var showsPS5Buttons: Bool
         public var sharpensPicture: Bool
         public var smoothsEdges: Bool
-        /// `nil` when the triggers of the pad are free.
-        public var pedals: RacingPedals?
 
-        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false, pedals: RacingPedals? = nil) {
+        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false) {
             self.holdsAt30 = holdsAt30
             self.showsPS5Buttons = showsPS5Buttons
             self.sharpensPicture = sharpensPicture
             self.smoothsEdges = smoothsEdges
-            self.pedals = pedals
         }
 
-        /// A queue that an older version kept has fewer switches.
+        /// A queue that an older version kept has fewer switches, or the triggers of the DualSense, which are only set in the game now.
         public init(from decoder: any Decoder) throws {
             let kept = try decoder.container(keyedBy: CodingKeys.self), usual = Self()
             holdsAt30 = try kept.decodeIfPresent(Bool.self, forKey: .holdsAt30) ?? usual.holdsAt30
             showsPS5Buttons = try kept.decodeIfPresent(Bool.self, forKey: .showsPS5Buttons) ?? usual.showsPS5Buttons
             sharpensPicture = try kept.decodeIfPresent(Bool.self, forKey: .sharpensPicture) ?? usual.sharpensPicture
             smoothsEdges = try kept.decodeIfPresent(Bool.self, forKey: .smoothsEdges) ?? usual.smoothsEdges
-            pedals = try kept.decodeIfPresent(RacingPedals.self, forKey: .pedals)
         }
     }
 

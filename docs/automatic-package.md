@@ -161,9 +161,9 @@ It also looks for problems that a setting of ReXGlue helps with, and writes the 
 
 ## Settings and known problems
 
-`settings.txt` in the `ps5` folder of the project has one `name=value` in each line: `hold_at_30=1`, `triggers=pedals.2.2.5`, or a setting of ReXGlue whose name begins with `gpu.` or `runtime.`. The app copies it into the package, and the program reads it at the start. A new setting needs a new package, not a new build. A program that was built before this was added knows only `hold_at_30`.
+`settings.txt` in the `ps5` folder of the project has one `name=value` in each line: `hold_at_30=1`, or a setting of ReXGlue whose name begins with `gpu.` or `runtime.`. The app copies it into the package, and the program reads it at the start. A new setting needs a new package, not a new build. A program that was built before this was added knows only `hold_at_30`.
 
-`triggers=pedals.B.T.Z` lets a DualSense push back like the pedals of a car. B is the strength of the brake on L2, T of the throttle on R2, and Z of the short buzz when the game's vibration jumps, each a digit from 0 to 8. With 0 an effect does not exist. `triggers=off`, no line, or a line that is written in another way turns all of it off, and `game.log` says which it was. A game of the Xbox 360 knows nothing of this, so it is chosen for each game by hand.
+The triggers of a DualSense are set in the game, with L1 + R1 + touchpad. They are off at first, and `/data/xrecomp360/triggers` keeps the choice for each game. The app writes no setting for them. The program still reads the line `triggers=pedals.B.T.Z` or `triggers=gun.A.T.Z` that a test version wrote, with a digit from 0 to 8 for each strength, and the app leaves it as it is. Between such a line and the choice in the game, the last change counts. A missing line is no change.
 
 `SDKData/known-problems.json` names games by their title id. Most of it are facts from the public compatibility reports of the emulator Xenia, so an entry is a lead and no proof. The app acts on an entry only when the setting does no harm to a game that does not need it. It never changes a value that is already in `settings.txt`. That a game's speed follows its pictures is only used to word the hint after a log.
 

@@ -76,7 +76,7 @@ struct PackageQueueTests {
         var queue = PackageQueue()
         queue.add([one, two])
         #expect(queue.items[0].switches == .init(holdsAt30: false, showsPS5Buttons: true))
-        let switches = PackageQueue.Switches(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, smoothsEdges: true, pedals: .init(brake: 8, throttle: 0, buzz: 5))
+        let switches = PackageQueue.Switches(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, smoothsEdges: true)
         queue.set(switches, for: queue.items[0].id)
         queue.start()
         let first = queue.startNext()!
@@ -182,7 +182,7 @@ struct KeptQueueTests {
         queue.add([GameDisc(url: url("two"), number: 2, count: 2, game: "A 1", program: "x")])
         let two = try #require(queue.items.last).id
         queue.goWithoutDiscs(two)
-        queue.set(.init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 4, throttle: 1, buzz: 3)), for: two)
+        queue.set(.init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true), for: two)
         queue.rename(two, "Second Disc")
         queue.start()
         queue.finish(queue.startNext()!.id, .done(url("pkg")))
@@ -195,11 +195,25 @@ struct KeptQueueTests {
         #expect(back.items.map(\.url) == ["running", "waiting", "two", "chosen"].map(url))
         #expect(back.items.map(\.state) == [.held, .held, .held, .chosen] && back.startNext() == nil, "Nothing starts by itself")
         let kept = back.items[2]
-        #expect(kept.name == "Second Disc" && kept.goesWithoutDiscs && kept.switches == .init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 4, throttle: 1, buzz: 3)) && kept.discs == queue.items.first { $0.id == two }?.discs)
+        #expect(kept.name == "Second Disc" && kept.goesWithoutDiscs && kept.switches == .init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true) && kept.discs == queue.items.first { $0.id == two }?.discs)
         #expect(back.items[3].warnings == ["Look"])
         #expect(try back.kept() == PackageQueue(kept: back.kept()).kept())
         back.resume()
         #expect(back.startNext()?.url == url("running"))
         #expect(throws: (any Error).self) { try PackageQueue(kept: Data("{".utf8)) }
+    }
+
+    /// The test version of v0.6.1 kept the triggers of the DualSense with the switches. They are only set in the game now.
+    @Test func aQueueWithTriggersFromATestVersionLoads() throws {
+        var queue = PackageQueue()
+        queue.add([URL(filePath: "/games/one.iso")])
+        let switches = PackageQueue.Switches(holdsAt30: true, sharpensPicture: true)
+        queue.set(switches, for: queue.items[0].id)
+        let now = String(decoding: try queue.kept(), as: UTF8.self)
+        let old = now.replacing(#""holdsAt30":true"#, with: #""holdsAt30":true,"pedals":{"brake":2,"throttle":1,"buzz":3}"#)
+        #expect(old != now)
+        let back = try PackageQueue(kept: Data(old.utf8))
+        #expect(back.items.count == 1 && back.items.first?.switches == switches)
+        #expect(!String(decoding: try back.kept(), as: UTF8.self).contains("pedals"))
     }
 }

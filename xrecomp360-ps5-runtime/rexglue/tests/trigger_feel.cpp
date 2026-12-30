@@ -7,7 +7,7 @@
 
 using namespace std::chrono_literals;
 
-constexpr TriggerChoice kPedals{TriggerKind::kPedals, {.l2 = 2, .r2 = 1, .buzz = 3}};  // what the app begins with
+constexpr TriggerChoice kPedals{TriggerKind::kPedals, {.l2 = 2, .r2 = 1, .buzz = 3}};  // what the test version began with
 
 static void Check(bool good, const char* what) {
   if (good) return;
