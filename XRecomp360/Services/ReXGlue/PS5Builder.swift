@@ -192,9 +192,7 @@ public struct PS5Output: Sendable, Equatable {
     static let sharpKey = "gpu.xenos.present_sharp", filterKey = "gpu.anisotropic_override"
     public var smoothsEdges: Bool { switches.smoothsEdges }
     static let edgesKey = "gpu.xenos.swap_post_effect"
-    public var pedals: RacingPedals? { switches.pedals }
-    static let pedalsKey = "triggers"
-    /// The lines of `settings.txt`: the limit, the triggers, and settings of ReXGlue.
+    /// The lines of `settings.txt`: the limit, settings of ReXGlue, and in older projects the triggers of the DualSense. The app never changes that line.
     var settingValues: [String: String] { Self.values(in: settings) }
     static func values(in file: URL) -> [String: String] {
         let lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
@@ -708,7 +706,6 @@ extension PS5Output {
         try set(Self.filterKey, on ? "5" : nil)
     }
     public func setSmoothsEdges(_ on: Bool) throws { try set(Self.edgesKey, on ? "fxaa" : nil) }
-    public func setPedals(_ pedals: RacingPedals?) throws { try set(Self.pedalsKey, pedals?.setting) }
 
     /// Without a value the line goes.
     func set(_ key: String, _ value: String?) throws {

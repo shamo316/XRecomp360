@@ -168,28 +168,41 @@ std::string DescribeTriggers(const TriggerChoice& choice) {
 /// Shows the overlay for the triggers while it is open and keeps what was chosen there. The threads that read the pads and draw never wait for a file.
 class TriggerKeeper {
  public:
-  /// setting is what stands behind "triggers=" in settings.txt.
+  /// setting is what stands behind "triggers=" in settings.txt, or empty. Without it and without a choice from before, the triggers are off.
   TriggerKeeper(const std::string& setting, uint32_t title)
       : saved_(FileOf(title), setting, [](const std::string& text) { Say("%s", text.c_str()); }) {
-    const auto read = ReadTriggers(setting);
+    is_new_ = saved_.IsNew();
+    if (!is_new_) saved_.Remember();
+    const auto read = ReadTriggers(setting.empty() ? "off" : setting);
     if (!read) Say("Triggers: their line in settings.txt is not understood");
     trigger_menu.Set(saved_.Load(TriggerSetting(read.value_or(TriggerChoice{}))));
     Say("Triggers: %s. L1, R1 and the touch pad together change them in the game", DescribeTriggers(trigger_menu.Now()).c_str());
   }
 
   /// Call it ten times a second, and with last after the game has ended.
-  void Look(bool last = false) {
+  /// has_pictures is whether the game has shown one by now.
+  void Look(bool has_pictures, bool last = false) {
     if (trigger_menu.is_open() && !IsTriggerOverlayShown() && !last) {
       std::lock_guard guard(screen_lock);
       if (screen) {
         screen->PostTask([] {  // ReXGlue's window thread, the only one that may add it
           std::lock_guard guard(screen_lock);
-          if (screen && trigger_menu.is_open() && !IsTriggerOverlayShown()) screen->AddDialog(MakeTriggerOverlay(trigger_menu));
+          if (screen && trigger_menu.is_open() && !IsTriggerOverlayShown()) screen->AddDialog(MakeTriggerOverlay(trigger_menu, OverlayTitle(APP_VERSION)));
         });
       }
     }
     const auto news = trigger_menu.Ask();
     if (news.opened != opened_) Say("Triggers: the overlay was opened");
+    // Once for each game, unless somebody has found it already.
+    if (is_new_ && news.opened) {
+      is_new_ = false;
+      saved_.Remember();
+    } else if (is_new_ && !last && hint_time_.Look(has_pictures, NowMs() - last_message_ms)) {
+      is_new_ = false;
+      Notify("Hold L1 + R1 and press the touchpad for trigger settings");
+      Say("Triggers: the message about the overlay was shown");
+      saved_.Remember();
+    }
     const bool save = news.closed != closed_ || (last && news.opened != news.closed);
     opened_ = news.opened, closed_ = news.closed;
     if (!save) return;
@@ -207,6 +220,8 @@ class TriggerKeeper {
   }
 
   SavedTriggers saved_;
+  HintTime hint_time_;
+  bool is_new_ = false;
   unsigned opened_ = 0, closed_ = 0;
 };
 
@@ -229,7 +244,7 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder, std::
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen(update_settings_file ? update_settings_file : (folder / "settings.txt").c_str(), "r");
-  triggers = "off";
+  triggers.clear();
   char text[200];
   while (file && std::fgets(text, sizeof text, file)) {
     std::string line = text;
@@ -332,9 +347,9 @@ void RunGame(const char* argument) {
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
-      triggers.Look();
       unsigned pictures = 0;
       for (const auto& some : rex::gpu::vulkan::picture_counts.times) pictures += some;
+      triggers.Look(pictures > 0);
       if (picture_watch.Look(pictures) && update_report.result == kUpdateRuns) update_worked(), Say("Update %u has shown pictures for five seconds, so it counts as good", update_build);
 #ifdef __PROSPERO__
       // Until the shaders from before are made the screen would only be black. That can take most of a minute after an update of the driver.
@@ -373,7 +388,7 @@ void RunGame(const char* argument) {
   }
   ended = true;
   pulse.join();
-  triggers.Look(true);
+  triggers.Look(false, true);
   shaders.Update(true);
   Say("RESULT the game ended (reason %d, code %d)", exit_reason.load(), code);
   if (exit_reason < 0) Notify("the game did not start, see game.log");

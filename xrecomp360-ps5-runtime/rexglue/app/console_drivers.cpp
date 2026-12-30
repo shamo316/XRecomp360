@@ -208,6 +208,7 @@ class ConsoleInput final : public hid::IInputDriver {
     Feel(*slot, state, in_system_menu ? TriggerChoice{} : trigger_menu.Now());
     if (in_system_menu) return out;  // believed to mean that the system's own menu has the pad
     if (menu.hidden) return out;  // connected, with nothing pressed
+    state.buttons = (state.buttons & ~TriggerMenu::kTouchPad) | (menu.touch ? TriggerMenu::kTouchPad : 0);
     for (const Button& button : kButtons) {
       if (state.buttons & button.console) out.buttons |= button.pad;
     }

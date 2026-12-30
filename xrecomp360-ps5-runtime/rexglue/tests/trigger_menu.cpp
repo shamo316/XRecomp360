@@ -92,42 +92,42 @@ static void CheckMoves() {
   player.Hold(Menu::kDown, 3s), player.Tap(Menu::kLeft);
   Check(player.Row() == 0 && player.menu.Now().kind == TriggerKind::kOff, "nothing below while it is off");
   player.Hold(Menu::kRight, 3s), player.Hold(0);
-  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {2, 1, 3}}, "on, with its first strengths, and only one step however long");
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {2, 2, 5}}, "on, with its first strengths, and only one step however long");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight);
-  Check(player.Row() == 1 && player.Now() == TriggerStrengths{3, 1, 3}, "the brake");
+  Check(player.Row() == 1 && player.Now() == TriggerStrengths{3, 2, 5}, "the brake");
   player.Tap(Menu::kDown), player.Tap(Menu::kLeft);
-  Check(player.Row() == 2 && player.Now() == TriggerStrengths{3, 0, 3} && player.buzzes == 0, "the throttle");
+  Check(player.Row() == 2 && player.Now() == TriggerStrengths{3, 1, 5} && player.buzzes == 0, "the throttle");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight);
-  Check(player.Row() == 3 && player.Now() == TriggerStrengths{3, 0, 4} && player.buzzes == 1, "the buzz, to be felt at once");
+  Check(player.Row() == 3 && player.Now() == TriggerStrengths{3, 1, 6} && player.buzzes == 1, "the buzz, to be felt at once");
   player.Tap(Menu::kDown);
   Check(player.Row() == 3, "the last row");
   player.Hold(Menu::kRight, 390ms);
-  Check(player.Now().buzz == 5, "one step at first");
+  Check(player.Now().buzz == 7, "one step at first");
   player.Hold(Menu::kRight, 100ms);
-  Check(player.Now().buzz == 6, "then more while it is held");
+  Check(player.Now().buzz == 8, "then more while it is held");
   player.Hold(Menu::kRight, 5s);
-  Check(player.Now().buzz == 8 && player.buzzes == 5, "up to 8, and no buzz without a change");
+  Check(player.Now().buzz == 8 && player.buzzes == 3, "up to 8, and no buzz without a change");
   player.Hold(0), player.Hold(Menu::kLeft, 5s);
-  Check(player.Now().buzz == 0 && player.buzzes == 13, "down to 0");
+  Check(player.Now().buzz == 0 && player.buzzes == 11, "down to 0");
   player.Hold(0, 2s);
   Check(player.Now().buzz == 0, "nothing more when it is up");
   player.Hold(Menu::kUp, 5s), player.Hold(0);
   Check(player.Row() == 0, "back to the first row");
   player.Tap(Menu::kRight);
-  Check(player.menu.Now() == TriggerChoice{TriggerKind::kGun, {2, 4, 3}}, "the other feel has its own");
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kGun, {1, 1, 5}}, "the other feel has its own");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight), player.Tap(Menu::kUp), player.Tap(Menu::kLeft);
-  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {3, 0, 0}}, "and the first one keeps its own");
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {3, 1, 0}}, "and the first one keeps its own");
   player.Tap(Menu::kLeft), player.Tap(Menu::kLeft);
   Check(!player.menu.Now().Any(), "off");
   player.Tap(Menu::kRight);
-  Check(player.Now() == TriggerStrengths{3, 0, 0}, "and on again as before");
+  Check(player.Now() == TriggerStrengths{3, 1, 0}, "and on again as before");
   player.Tap(Menu::kDown), player.Hold(Menu::kRight, 300ms);
   player.menu.Pause(), player.now += 5s;
   player.Hold(Menu::kRight, 1s);
   Check(player.Now().l2 == 4, "the system's menu ends a held button");
   player.Tap(Menu::kCombo);
   const auto news = player.menu.Ask();
-  Check(!player.menu.Look() && news.opened == 1 && news.closed == 1 && news.setting.Now() == TriggerChoice{TriggerKind::kPedals, {4, 0, 0}}, "closed, with what was chosen");
+  Check(!player.menu.Look() && news.opened == 1 && news.closed == 1 && news.setting.Now() == TriggerChoice{TriggerKind::kPedals, {4, 1, 0}}, "closed, with what was chosen");
   player.Open();
   Check(player.Row() == 0, "it begins at the top");
 }
@@ -195,10 +195,90 @@ static void CheckFile(const fs::path& folder) {
   fs::remove_all(folder);
 }
 
+/// Without a line in settings.txt, and the message at the first start.
+static void CheckWithoutLine(const fs::path& folder) {
+  fs::remove_all(folder);
+  const fs::path path = folder / "triggers" / "4D530910.txt", hint = folder / "triggers" / "4D530910.hint";
+  std::vector<std::string> said;
+  const auto keeper = [&](std::string line) { return SavedTriggers(path, line, [&](const std::string& text) { said.push_back(text); }); };
+  using Result = SavedTriggers::Result;
+  TriggerSetting on;
+  on.kind = TriggerKind::kPedals;
+  Check(on.Now().strengths == TriggerStrengths{2, 2, 5}, "the first strengths");
+  auto none = keeper("");
+  Check(none.IsNew() && none.Load({}).kind == TriggerKind::kOff && said.empty() && !fs::exists(folder), "no line and no file: off, and new");
+  Check(none.Remember() && fs::exists(hint) && !keeper("").IsNew() && none.Remember() && said.empty(), "the message comes once");
+  Check(none.Save(on) == Result::kSaved && keeper("").Load({}) == on, "what was chosen counts at the next start");
+  fs::remove(hint);
+  Check(!keeper("").IsNew(), "who has used the overlay needs no message");
+  // An older app wrote the line. A new one leaves it, but a project made anew has none.
+  const TriggerSetting line(*ReadTriggers("pedals.2.1.3"));
+  Check(keeper("pedals.2.1.3").Load(line) == line && !fs::exists(path), "a line that is new counts");
+  TriggerSetting gun = line;
+  gun.kind = TriggerKind::kGun;
+  auto old = keeper("pedals.2.1.3");
+  Check(old.Load(line) == line && old.Save(gun) == Result::kSaved && keeper("pedals.2.1.3").Load(line) == gun, "the last change counts");
+  auto without = keeper("");
+  Check(without.Load({}) == gun, "it still does when the line is gone");
+  Check(without.Save(on) == Result::kSaved && keeper("").Load({}) == on && keeper("pedals.2.1.3").Load(line) == on, "and when it comes back");
+  Check(keeper("off").Load({}).kind == TriggerKind::kOff, "written by hand it is a change");
+  fs::remove_all(folder);
+  std::ofstream(folder) << "a file where the folder should be";
+  said.clear();
+  Check(none.IsNew() && !none.Remember() && said.size() == 1 && none.IsNew(), "it cannot be written, and says so");
+  fs::remove(folder);
+
+  HintTime time;
+  for (int i = 0; i < 500; ++i) Check(!time.Look(false, 60000), "no picture yet");
+  int first = 0, shown = 0;
+  for (int i = 1; i < 2000; ++i) {
+    // The count of pictures goes back to 0 now and then, and another message comes after nine seconds.
+    if (time.Look(i % 7 != 0, i < 90 ? 60000 : (i - 90) * 100)) ++shown, first = first ? first : i;
+  }
+  Check(shown == 1 && first == 170, "ten seconds after the first picture, eight after another message, and once");
+}
+
+static void CheckTitle() {
+  Check(OverlayTitle("0.6.1") == "XRecomp360 v0.6.1" && OverlayTitle("0.10.12") == "XRecomp360 v0.10.12", "the version stands after the name");
+  for (const char* none : {"", "unknown"}) Check(OverlayTitle(none) == "XRecomp360", "without a version only the name");
+}
+
+/// Which readings of the touch pad reach the game as Back.
+static void CheckTouch() {
+  Player player;
+  const auto touches = [&](uint32_t buttons, std::chrono::milliseconds time) {
+    int seen = 0;
+    for (const auto end = player.now + time; player.now < end; player.now += 16ms) {
+      const auto answer = player.menu.Read(0, buttons, 0, 0, player.now);
+      Check(!answer.hidden || !answer.touch, "hidden is hidden");
+      seen += answer.touch;
+    }
+    return seen;
+  };
+  for (const uint32_t second : {Menu::kL1, Menu::kR1}) {
+    Check(touches(Menu::kTouchPad, 48ms) == 0 && touches(Menu::kTouchPad | second, 48ms) == 0, "the touch pad first: it waits for the others");
+    Check(touches(Menu::kCombo, 1s) == 0 && player.menu.is_open() && touches(0, 1s) == 0, "and the game never gets it");
+    Check(touches(Menu::kCombo, 1s) == 0 && !player.menu.is_open(), "closed with the three");
+    Check(touches(Menu::kTouchPad, 1s) == 0 && touches(0, 1s) == 0, "whichever is let go last");
+  }
+  Check(touches(Menu::kL1 | Menu::kR1, 1s) == 0 && touches(Menu::kCombo, 1s) == 0 && touches(0, 1s) == 0, "the touch pad last");
+  Check(touches(Menu::kCircle, 1s) == 0 && touches(0, 1s) == 0 && !player.menu.is_open(), "closed with Circle");
+  const int held = touches(Menu::kTouchPad, 992ms);
+  Check(held == 62 - 8 && touches(0, 1s) == 0, "alone it is Back after a moment, for as long as it is held");
+  Check(touches(Menu::kTouchPad, 32ms) == 0 && touches(0, 1s) == 5, "a short press is Back too, long enough to be seen");
+  Check(touches(Menu::kTouchPad, 32ms) + touches(0, 32ms) + touches(Menu::kTouchPad, 32ms) + touches(0, 1s) >= 5 && touches(0, 1s) == 0, "nothing stays pressed after two quick ones");
+  Check(touches(Menu::kTouchPad | Menu::kL1, 1s) > 40 && touches(0, 1s) == 0, "with one of the others it is Back as well");
+  touches(Menu::kTouchPad, 32ms), player.menu.Pause();
+  Check(touches(0, 1s) == 0, "the system's own menu ends it");
+}
+
 int main(int, char** arguments) {
+  CheckTouch();
+  CheckTitle();
   CheckCombo();
   CheckHidden();
   CheckMoves();
   CheckFile(arguments[1]);
+  CheckWithoutLine(arguments[1]);
   std::puts("trigger menu: all good");
 }
