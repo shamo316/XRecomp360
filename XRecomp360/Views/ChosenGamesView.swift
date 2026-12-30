@@ -57,14 +57,7 @@ struct ChosenGamesView: View {
             }
         }
         addOns(item)
-        Toggle("Show PS5 buttons in place of Xbox buttons", isOn: Binding(get: { item.switches.showsPS5Buttons }, set: { change(item, \.showsPS5Buttons, $0) }))
-            .accessibilityIdentifier("queue.buttons")
-        Toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", isOn: Binding(get: { item.switches.holdsAt30 }, set: { change(item, \.holdsAt30, $0) }))
-            .accessibilityIdentifier("queue.hold30")
-        Toggle("Sharper picture (experimental), more work for the PS5's graphics", isOn: Binding(get: { item.switches.sharpensPicture }, set: { change(item, \.sharpensPicture, $0) }))
-            .accessibilityIdentifier("queue.sharp")
-        Toggle("Smoother edges (experimental)", isOn: Binding(get: { item.switches.smoothsEdges }, set: { change(item, \.smoothsEdges, $0) }))
-            .accessibilityIdentifier("queue.edges")
+        SwitchToggles(switches: item.switches) { queue.set($0, for: item.id) }
     }
 
     /// The add-ons that go into the package. Files and whole folders can be chosen together.
@@ -85,12 +78,6 @@ struct ChosenGamesView: View {
             .padding(.leading, 12)
             .accessibilityElement(children: .contain).accessibilityIdentifier("queue.addOn")
         }
-    }
-
-    private func change(_ item: PackageQueue.Item, _ key: WritableKeyPath<PackageQueue.Switches, Bool>, _ on: Bool) {
-        var switches = item.switches
-        switches[keyPath: key] = on
-        queue.set(switches, for: item.id)
     }
 }
 

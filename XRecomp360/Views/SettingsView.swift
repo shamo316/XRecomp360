@@ -50,6 +50,7 @@ struct SettingsView: View {
                 Text("XRecomp360 looks for CMake, Ninja and Git in the extra folder first, then in \(ToolFinder.standardFolders.map(\.path).joined(separator: ", ")).").foregroundStyle(.secondary)
             }
             .disabled(model.recompiler.isBusy)
+            ConsoleSettings(settings: settings)
             StorageSettings()
             Section("Logging") {
                 Picker("Record", selection: $settings.logLevel) {
@@ -61,6 +62,22 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .task { await model.recompiler.refreshTools() }
+    }
+}
+
+/// The same address as in the sheet of Send to PS5.
+private struct ConsoleSettings: View {
+    @Bindable var settings: SettingsModel
+
+    var body: some View {
+        Section {
+            TextField("Address", text: $settings.consoleHost).accessibilityIdentifier("settings.ps5.address")
+            TextField("Port", value: $settings.consolePort, format: .number.grouping(.never)).accessibilityIdentifier("settings.ps5.port")
+        } header: {
+            Text("Send to PS5")
+        } footer: {
+            Text("For small game updates over FTP. NASPkg uses port \(ConsoleAddress.standardPort, format: .number.grouping(.never)). The FTP program shows its address. It stays on this Mac and is never written to the logs.").foregroundStyle(.secondary)
+        }
     }
 }
 

@@ -53,6 +53,25 @@ Both apps show the version at a finished game, such as "Made with XRecomp360 v0.
 
 The rule is in `Models/GameVersion.swift` and `windows/app/engine/gameversion.py`. The tests of both apps read `Tests/game-versions.json`.
 
+## Small updates
+
+A `.pkg` made with v0.6.1 or later holds a start program that looks for a newer program before the game starts. **Make Update** builds that newer program from the same project.
+
+| On the console, below `/data/xrecomp360/updates/<app id>/` | What it is |
+|---|---|
+| `info.bin` | Which game, `.pkg` and computer the update fits, with the sizes and checksums of the three files below. It is copied last, so half an update is never used |
+| `update-<number>/update.prx` | The program of the game |
+| `update-<number>/settings.txt` | All settings of the game. They replace the ones in the `.pkg` |
+| `update-<number>/names.bin` | The names of functions, for `game.log` |
+
+- The game files, add-ons, name and picture stay those of the `.pkg`. When one of them changed, or the `.pkg` is from before v0.6.1, the app says that a new `.pkg` is needed.
+- When an update does not fit, is damaged or stopped before the game came up, the program in the `.pkg` starts and a message says why.
+- Each program of a game gets a higher number. Each computer has its own mark for a game, so an update from the other computer is refused.
+- **Send to PS5** uses FTP. It writes each file under a temporary name, renames it when all of it is there, and sends `info.bin` last. It works only in the folder of the one game. Of the older updates it removes all but the last one, and only files with the names above. The address is kept in the app's settings, a name and password are not kept, and none of them is written to a log.
+- The size that an FTP program shows for `update.prx` can differ from the file on the Mac, because NASPkg shows such files decrypted. That is no error.
+
+The rules are in `Services/ReXGlue/PS5Update.swift`, `Services/PS5/UpdateSender.swift` and `xrecomp360-ps5-runtime/rexglue/app/update.h`.
+
 ## What stays on the Mac
 
 The unpacked game is about as large as the package, and larger than everything else in a project. The package holds the same files, so the app removes them from `rexglue/ps5` when the package is made and has passed its check. The next package unpacks the game again, which took 17 to 47 seconds in the tests. **Make .pkg** on the PS5 Builder page does that by itself too.

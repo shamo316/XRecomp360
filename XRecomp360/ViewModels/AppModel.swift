@@ -23,6 +23,8 @@ final class AppModel {
     let ps5: PS5Model
     let updates: UpdateModel
     let queue: PackageQueueModel
+    let gameUpdates: GameUpdatesModel
+    let sending: SendUpdateModel
 
     @ObservationIgnored private let store: any ProjectStoring
     @ObservationIgnored private let logger: AppLogger
@@ -46,6 +48,8 @@ final class AppModel {
         tools = environment.recompiler
         settings = environment.settings
         queue = PackageQueueModel(file: environment.queueFile, logger: environment.logger)
+        gameUpdates = GameUpdatesModel(store: environment.store)
+        sending = SendUpdateModel(settings: environment.settings, logger: environment.logger)
         projects = ProjectsModel(store: environment.store)
         dashboard = DashboardModel(store: environment.store)
         logs = LogsModel(logger: environment.logger)
@@ -58,7 +62,11 @@ final class AppModel {
             guard let self else { return true }
             return self.canStartCommand && self.error == nil && !self.recompiler.isBusy && !self.queue.isRunning && !self.isAskingForDiscs && !self.ps5.setup.isRunning && !self.analyzer.isBusy
         }
-        queue.make = { [weak self] in try await self?.makePackage($0) ?? .init(state: .cancelled) }
+        queue.make = { [weak self] item in
+            guard let self else { return .init(state: .cancelled) }
+            if let id = item.update { return try await self.makeUpdate(of: id) }
+            return try await self.makePackage(item)
+        }
         queue.isFree = { [weak self] in
             guard let self else { return true }
             // The next game becomes the active project, which an open sheet may still be about.
@@ -303,7 +311,11 @@ final class AppModel {
 
     /// Puts the game of the active project into the list again, with its discs and switches.
     func chooseAgain() {
-        guard !isAskingForDiscs, let project = recompiler.project, let url = project.gameSource?.url else { return }
+        if let project = recompiler.project { choose(project) }
+    }
+
+    private func choose(_ project: Project) {
+        guard !isAskingForDiscs, let url = project.gameSource?.url else { return }
         let discs = PS5Output(project).discs.map(\.url)
         let isListed = discs.first.map(PathValidator.canonicalPath) == PathValidator.canonicalPath(url)
         Task { await add(isListed ? [url] + discs.dropFirst().filter { FileManager.default.fileExists(atPath: $0.path) } : [url]) }
@@ -427,15 +439,15 @@ final class AppModel {
     }
 
     private static func switches(of project: Project) -> PackageQueue.Switches {
-        let output = PS5Output(project)
-        return .init(holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, sharpensPicture: output.sharpensPicture, smoothsEdges: output.smoothsEdges)
+        PS5Output(project).switches
     }
 
     /// Makes a game of the list again, with the switches that its project has now.
     func retry(_ id: UUID) {
-        guard let url = queue.queue.items.first(where: { $0.id == id })?.url else { return }
+        guard let item = queue.queue.items.first(where: { $0.id == id }) else { return }
+        let url = item.url
         Task {
-            if let source = try? GameSourceDetector.detect(url), let known = await knownProject(for: source) { queue.set(Self.switches(of: known), for: id) }
+            if item.update == nil, let source = try? GameSourceDetector.detect(url), let known = await knownProject(for: source) { queue.set(Self.switches(of: known), for: id) }
             queue.retry(id)
         }
     }
@@ -503,15 +515,57 @@ final class AppModel {
         let output = PS5Output(project)
         try output.setDiscs(item.discs)
         try output.setAddOns(item.addOns)
-        if output.holdsAt30 != item.switches.holdsAt30 { try output.setHoldsAt30(item.switches.holdsAt30) }
-        if output.showsPS5Buttons != item.switches.showsPS5Buttons { try output.setShowsPS5Buttons(item.switches.showsPS5Buttons) }
-        if output.sharpensPicture != item.switches.sharpensPicture { try output.setSharpensPicture(item.switches.sharpensPicture) }
-        if output.smoothsEdges != item.switches.smoothsEdges { try output.setSmoothsEdges(item.switches.smoothsEdges) }
+        try output.apply(item.switches)
         await analyzer.stop()
         try await activate(project)
         guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: item.goesWithoutDiscs) else { return .init(state: .cancelled) }
         let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
         if let package = end.package { return .init(state: .done(package), warnings: warnings, made: output.made) }
+        return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings, log: recompiler.shown?.logFile)
+    }
+
+    // MARK: Small updates
+
+    /// True while a package or an update of this game is made or waits for its turn.
+    func isMaking(_ id: UUID) -> Bool { recompiler.isBusy && recompiler.project?.id == id }
+
+    /// The update gets in line like a package. Its page and the Queue show how it goes.
+    func makeUpdate(_ game: UpdatableGame) {
+        run("The update could not be started") {
+            let project = try await self.store.load(game.id)
+            guard let source = project.gameSource else { throw AppError(title: "This project has no game", explanation: "The game that it was made from is not known.", suggestion: "Choose the game on the Make .pkg page.") }
+            self.queue.addUpdate(of: game.id, disc: GameDisc(url: source.url), name: game.name)
+        }
+    }
+
+    func setSwitches(_ switches: PackageQueue.Switches, for id: UUID) {
+        run("The switch could not be changed") {
+            try await self.gameUpdates.set(switches, for: id)
+            await self.recompiler.refresh()
+        }
+    }
+
+    /// Chooses the game for a new package.
+    func remake(_ id: UUID) {
+        run("The game could not be chosen") {
+            self.choose(try await self.store.load(id))
+            self.section = .makePackage
+        }
+    }
+
+    func send(_ update: URL, of id: UUID) {
+        run("The update could not be sent") {
+            let project = try await self.store.load(id)
+            self.sending.open(.init(id: id, name: PS5Output(project).title, appID: PS5Output(project).appID, folder: update))
+        }
+    }
+
+    private func makeUpdate(of id: UUID) async throws -> PackageQueueModel.Result {
+        await analyzer.stop()
+        try await activate(try await store.load(id))
+        guard !queue.isStopping, let end = await recompiler.makePackageInQueue(withoutMissingDiscs: true, isUpdate: true) else { return .init(state: .cancelled) }
+        let warnings = end.notes.filter { $0.kind == .warning }.map(\.text)
+        if let update = end.package { return .init(state: .done(update), warnings: warnings) }
         return .init(state: end.error.map { .failed($0) } ?? .cancelled, warnings: warnings, log: recompiler.shown?.logFile)
     }
 

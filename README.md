@@ -27,6 +27,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
   - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution.
   - **Smoother edges:** softens the jagged edges on objects (FXAA anti-aliasing), while trying to keep the text crisp.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
+- **Small game updates:** a game made with v0.6.1 or later can be renewed on the PS5 without a new `.pkg`, with the fixes of a newer app or other switches. **Send to PS5** copies the update over your own network. See [Small game updates](#small-game-updates).
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
 - **Name and picture:** the PS5 library shows the game's own name and picture.
@@ -34,7 +35,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Sets itself up:** the app gets the tools it needs with one button. You need no Terminal and no other programs.
 - **Clean Up** in Settings removes what finished games leave on your computer. It shows the games and sizes and asks first. Your `.pkg` files stay.
 - **Updates in the app:** it tells you about a new version and installs it when you say so.
-- **Private:** there is no account. The app goes online only to get its tools and to look for updates, and sends nothing about you or your games.
+- **Private:** there is no account. The app goes online only to get its tools and to look for updates, and sends nothing about you or your games. **Send to PS5** connects to the address you enter, and only when you choose it.
 
 **More in the Mac app, for people who want to look deeper**
 
@@ -95,6 +96,19 @@ More about this:
 
 - [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
 - [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
+
+## Small game updates
+
+The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
+
+1. Close the game on the PS5.
+2. Start NASPkg or another FTP program on the PS5, choose **Send to PS5** and enter the address it shows. Or copy the folder by hand to `/data/xrecomp360/updates/`. The file `How to use this update.txt` says how.
+3. Start the game. A message says which update started.
+
+- The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
+- A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
+- An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
+- After an update of the app, a Mac may ask for **Continue Setup** on this page once. Making a `.pkg` works without it.
 
 ## Games Compatibility
 
@@ -231,6 +245,7 @@ On Windows, the first three and LLVM are already in the installer.
 - [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by Mihawk-99 turns a program into the form that the PS5 starts. GPL-3.0-or-later.
 - [PS5 UltraPack](https://github.com/knutwurst/ps5-ultrapack) by knutwurst makes the `.pkg`. GPL-3.0-or-later.
 - [Packwright](https://github.com/itsmemac/Packwright) by itsmemac checks the `.pkg`. GPL-3.0.
+- [ps5-native-app-boilerplate](https://github.com/mpereiraesaa/ps5-native-app-boilerplate) by BlackBearReloaded turns a program into a small game update. GPL-3.0-or-later.
 - [LLVM](https://github.com/llvm/llvm-project), [Lima](https://github.com/lima-vm/lima), [Meson](https://github.com/mesonbuild/meson) and [Ubuntu](https://ubuntu.com) are the build tools.
 
 **Only in the Windows app**

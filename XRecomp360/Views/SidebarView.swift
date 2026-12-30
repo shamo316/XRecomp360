@@ -8,6 +8,7 @@ struct SidebarView: View {
         List(selection: Binding(get: { model.section }, set: { if let section = $0 { model.section = section } })) {
             row(.makePackage)
             row(.queue)
+            row(.gameUpdates)
             DisclosureGroup(isExpanded: $model.showsSteps) {
                 ForEach(AppSection.stepByStep) { row($0) }
             } label: {

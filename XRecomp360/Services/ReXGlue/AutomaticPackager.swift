@@ -1,7 +1,9 @@
 import Foundation
 
 public enum AutomaticStep: Int, CaseIterable, Sendable, Identifiable {
-    case read, generate, unpack, build, package
+    case read, generate, unpack, build, package, update
+
+    public static let forPackage = [read, generate, unpack, build, package], forUpdate = [read, generate, build, update]
 
     public var id: Int { rawValue }
 
@@ -12,6 +14,7 @@ public enum AutomaticStep: Int, CaseIterable, Sendable, Identifiable {
         case .unpack: "Unpack the game files"
         case .build: "Build the PS5 program"
         case .package: "Make and check the .pkg"
+        case .update: "Make and check the update"
         }
     }
 }
@@ -65,8 +68,9 @@ public struct AutomaticPackager: Sendable {
                        suggestion: "Choose all discs of the game together.")
     }
 
+    /// With `isUpdate` it makes a small update for the last package instead, and gives back its folder. The game's files are not needed for it.
     @discardableResult
-    public func run(_ id: UUID, sdk: SDKInstallation, kit: PS5Kit, askForDiscs: DiscQuestion = stopsForMissingDisc, onEvent: @escaping Handler) async throws -> URL {
+    public func run(_ id: UUID, sdk: SDKInstallation, kit: PS5Kit, isUpdate: Bool = false, askForDiscs: DiscQuestion = stopsForMissingDisc, onEvent: @escaping Handler) async throws -> URL {
         let forward: Recompiler.Handler = { onEvent(.run($0)) }
         func note(_ kind: AutomaticNote.Kind, _ text: String) async throws {
             onEvent(.note(AutomaticNote(kind, text)))
@@ -88,8 +92,9 @@ public struct AutomaticPackager: Sendable {
             project = try await recompiler.pin(project, to: sdk)
             try await note(.info, "The game was made with ReXGlue \(before) before. This version of the app uses \(sdk.version), so its code is made again.")
         }
+        if isUpdate { try await recompiler.requireUpdate(project, sdk: sdk, kit: kit) }
         for text in try Self.requireComplete(try PS5Output(project).parts(source)) { try await note(.warning, text) }
-        var isUnpacked = try await requireSpace(project, source, sdk: sdk)
+        var isUnpacked = isUpdate ? true : try await requireSpace(project, source, sdk: sdk)
         try Recompiler.requireSpaceForLinux(kit)
         if try Recompiler.manifest(of: project) == nil { try await finish(recompiler.createProject(project, sdk: sdk, onEvent: forward), id) }
         try await analyzer.analyze(project, sdk: sdk)
@@ -105,7 +110,7 @@ public struct AutomaticPackager: Sendable {
             discs = now
         }
         // Here the game was read in any case, whichever way it was chosen, and nothing was made from it yet.
-        if !GameDisc.missing(from: discs).isEmpty {
+        if !isUpdate, !GameDisc.missing(from: discs).isEmpty {
             let wanted = try await askForDiscs(discs)
             try Task.checkCancellation()
             if wanted != discs {
@@ -115,7 +120,7 @@ public struct AutomaticPackager: Sendable {
                 isUnpacked = try await requireSpace(project, source, sdk: sdk)
             }
         }
-        let addOns = try output.checkedAddOns(titleID: info.titleID)
+        let addOns = isUpdate ? [] : try output.checkedAddOns(titleID: info.titleID)
         if !addOns.isEmpty { try await note(.info, "With \(Self.count(addOns.count, "add-on")): \(Self.list(addOns.map(\.name))).") }
         for addOn in addOns where !AddOnReader.programs(in: addOn).isEmpty { try await note(.warning, Self.programWarning(addOn)) }
         try await store.rememberGame(GameDisc(url: source.url, info: info), for: id)
@@ -125,6 +130,17 @@ public struct AutomaticPackager: Sendable {
 
         onEvent(.step(.generate))
         try await generate(project, modules, sdk: sdk, onEvent: forward, note: note)
+
+        if isUpdate {
+            onEvent(.step(.build))
+            try await build(project, sdk: sdk, kit: kit, isUpdate: true, onEvent: forward, note: note)
+            onEvent(.step(.update))
+            try await finish(recompiler.finishUpdate(project, sdk: sdk, kit: kit, onEvent: forward), id)
+            guard let update = PS5Output(project).update else {
+                throw AppError(title: "No update was made", explanation: "There is none in \(PS5Output(project).updates.path).", suggestion: "Try again.")
+            }
+            return update
+        }
 
         onEvent(.step(.unpack))
         if !isUnpacked { try await finish(recompiler.unpackForPS5(project, sdk: sdk, onEvent: forward), id) }
@@ -417,16 +433,16 @@ public struct AutomaticPackager: Sendable {
     // MARK: Build
 
     /// A build that stops without an error in the code can have failed because of the build system, so it gets a second chance. What was compiled is kept.
-    private func build(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
+    private func build(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, isUpdate: Bool = false, onEvent: @escaping Recompiler.Handler, note: Note) async throws {
         do {
-            let run = try await recompiler.buildForPS5(project, sdk: sdk, kit: kit, onEvent: onEvent)
+            let run = try await recompiler.buildForPS5(project, sdk: sdk, kit: kit, isUpdate: isUpdate, onEvent: onEvent)
             if run.outcome == .succeeded { return }
             if run.outcome == .cancelled { throw CancellationError() }
             if try await store.diagnostics(run: run.id, project: project.id).contains(where: { $0.severity == .error && $0.file != nil }) { throw try await failure(run, project.id) }
         } catch let error as AppError where error.title == Recompiler.linuxDidNotStart {}
         try Task.checkCancellation()
         try await note(.warning, "The build stopped without an error in the code, so it was started once more.")
-        try await finish(recompiler.buildForPS5(project, sdk: sdk, kit: kit, onEvent: onEvent), project.id)
+        try await finish(recompiler.buildForPS5(project, sdk: sdk, kit: kit, isUpdate: isUpdate, onEvent: onEvent), project.id)
     }
 
     // MARK: A crash on the console

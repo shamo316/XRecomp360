@@ -43,6 +43,14 @@ public enum PS5SetupCatalog {
         "VULKAN_COMMIT": "7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc",
     ]
 
+    /// Only for small updates, so it is not among the ones above: a setup without it can make every package.
+    static let converter = [
+        "CONVERTER_COMMIT": "30597512539e7edfde079cbcaf4a626bc0a948c5",
+        "CONVERTER_FILES": "elf_object.cpp elf_object.hpp hash.hpp native_app_builder.cpp sce_module_writer.cpp sce_module_writer.hpp self_container.cpp self_container.hpp",
+        "CONVERTER_SHA256": "74b4b51fd630fff9f203ba57417de4e74b1a6f4ff7be8edb3e730503174915dd",
+    ]
+    static var converterStamp: String { "1 \(converter["CONVERTER_COMMIT"]!)" }
+
     static let macTools: [File] = [lima, ultraPack, packwright]
     static let buildTools: [File] = [cmake, ninja]
 
@@ -54,6 +62,7 @@ public enum PS5SetupCatalog {
         part("LLVM 20.1.8", "The C++ library for the PS5", "Apache-2.0 with LLVM exception", "https://github.com/llvm/llvm-project"),
         part("PS5_Mesa", "The graphics driver", "MIT, and others in Mesa", "https://github.com/mihawk-99/PS5_Mesa"),
         part("PS5_Vulkan", "Turns a program into the form that the PS5 starts", "GPL-3.0-or-later", "https://github.com/mihawk-99/PS5_Vulkan"),
+        part("ps5-native-app-boilerplate", "Turns a program into a small game update", "GPL-3.0-or-later", "https://github.com/mpereiraesaa/ps5-native-app-boilerplate"),
         part("ReXGlue \(SDKCatalog.current.version) source", "Runs the recompiled game", "BSD-3-Clause", "https://github.com/rexglue/rexglue-sdk"),
         part("Meson 1.6.1", "Builds the graphics driver", "Apache-2.0", "https://github.com/mesonbuild/meson"),
         part("PS5 UltraPack 3.0.0", "Makes the .pkg", "GPL-3.0-or-later", "https://github.com/knutwurst/ps5-ultrapack"),

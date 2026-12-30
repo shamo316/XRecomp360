@@ -41,7 +41,7 @@ struct QueueView: View {
                         list("Finished", finished) {
                             Button("Clear Finished") { queue.removeFinished() }.accessibilityIdentifier("queue.clear")
                         }
-                        Text("Finished packages were checked on this Mac only. Play them on the PS5 to find out whether they start, look right and run at the right speed.")
+                        Text("Finished games were checked on this Mac only. Play them on the PS5 to find out whether they start, look right and run at the right speed.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -54,15 +54,20 @@ struct QueueView: View {
 
     private func now(_ state: RecompilerModel.Automatic) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(state.isRunning ? "Now" : "Last Repair").font(.title3.weight(.semibold))
+            Text(state.isRunning ? "Now" : state.isUpdate ? "Last Update" : "Last Repair").font(.title3.weight(.semibold))
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(queue.queue.running?.name ?? recompiler.project?.displayName ?? "").font(.headline).lineLimit(1).truncationMode(.middle).accessibilityIdentifier("queue.now")
+                    Text(nowName).font(.headline).lineLimit(1).truncationMode(.middle).accessibilityIdentifier("queue.now")
                     progress(state)
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private var nowName: String {
+        guard let item = queue.queue.running else { return recompiler.project?.displayName ?? "" }
+        return item.update == nil ? item.name : "Update for \(item.name)"
     }
 
     private func list(_ title: String, _ items: [PackageQueue.Item], @ViewBuilder action: () -> some View) -> some View {
@@ -88,9 +93,9 @@ struct QueueView: View {
         HStack(alignment: .firstTextBaseline) {
             icon(item.state).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.name).lineLimit(1).truncationMode(.middle)
+                Text(item.update == nil ? item.name : "Update for \(item.name)").lineLimit(1).truncationMode(.middle)
                 DiscLine(item: item)
-                if let text = text(item.state) {
+                if let text = text(item) {
                     Text(text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 if let made = item.made { MadeWithLine(made: made) }
@@ -102,7 +107,9 @@ struct QueueView: View {
             switch item.state {
             case .running, .chosen: EmptyView()
             case .waiting, .held: Button("Remove") { queue.remove(item.id) }.accessibilityLabel("Remove \(item.name)")
-            case .done(let package): Button("Show in Finder") { model.showInFinder(package) }.accessibilityLabel("Show \(item.name) in Finder")
+            case .done(let package):
+                if let id = item.update { Button("Send to PS5…") { model.send(package, of: id) }.accessibilityLabel("Send the update of \(item.name) to the PS5") }
+                Button("Show in Finder") { model.showInFinder(package) }.accessibilityLabel("Show \(item.name) in Finder")
             case .failed:
                 if let log = item.log { Button("Show Log File") { model.showInFinder(log) } }
                 Button("Try Again") { model.retry(item.id) }.accessibilityLabel("Try \(item.name) again")
@@ -112,6 +119,12 @@ struct QueueView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queue.item")
     }
+
+    private static func updateText(_ update: URL) -> String {
+        "\(Recompiler.size(update).formatted(.byteCount(style: .file))). Send it with Send to PS5. Or close the game, copy the folder inside to \(PS5Output.updatesOnConsole) on the PS5 and leave it there. The file in it says how."
+    }
+
+    private func updateHint(_ update: URL) -> some View { Text(Self.updateText(update)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private func icon(_ state: PackageQueue.State) -> some View {
         switch state {
@@ -123,9 +136,10 @@ struct QueueView: View {
         }
     }
 
-    private func text(_ state: PackageQueue.State) -> String? {
-        switch state {
+    private func text(_ item: PackageQueue.Item) -> String? {
+        switch item.state {
         case .chosen, .waiting, .held, .running: nil
+        case .done(let update) where item.update != nil: Self.updateText(update)
         case .done(let package):
             package.lastPathComponent + ((try? package.resourceValues(forKeys: [.fileSizeKey]).fileSize).map {
                 ", \(Int64($0).formatted(.byteCount(style: .file))). Needs about \(PS5Output.spaceToInstall(Int64($0)).formatted(.byteCount(style: .file))) of free space on the PS5"
@@ -136,7 +150,7 @@ struct QueueView: View {
     }
 
     @ViewBuilder private func progress(_ state: RecompilerModel.Automatic) -> some View {
-        ForEach(AutomaticStep.allCases) { step in
+        ForEach(state.isUpdate ? AutomaticStep.forUpdate : AutomaticStep.forPackage) { step in
             let done = state.package != nil || step.rawValue < state.step.rawValue, current = step == state.step && !done
             HStack {
                 Image(systemName: done ? "checkmark.circle.fill" : current ? (state.error != nil ? "xmark.circle.fill" : "circle.dotted") : "circle")
@@ -157,7 +171,14 @@ struct QueueView: View {
             if let log = recompiler.shown?.logFile { Button("Show Log File") { model.showInFinder(log) } }
         }
         if state.wasCancelled { Text("Cancelled. The next run goes on with what is there.").foregroundStyle(.secondary) }
-        if let package = state.package {
+        if state.isUpdate, let update = state.package {
+            HStack {
+                StatusBadge(text: "The update is ready", tone: .good).accessibilityIdentifier("ps5.update.ready")
+                Button("Send to PS5…") { model.send(update, of: state.projectID) }
+                Button("Show in Finder") { model.showInFinder(update) }
+            }
+            updateHint(update)
+        } else if let package = state.package {
             HStack {
                 StatusBadge(text: "The .pkg is ready", tone: .good).accessibilityIdentifier("ps5.auto.ready")
                 Button("Show in Finder") { model.showInFinder(package) }

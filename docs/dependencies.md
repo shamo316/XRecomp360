@@ -51,11 +51,12 @@ In `ThirdParty/ps5-check`. The app runs them through the scripts of `xrecomp360-
 
 ## Package tools
 
-In `ThirdParty/pkg-tools`, next to the PS5 build tools. `xrecomp360-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains neither. The setup downloads both from the release pages of their authors.
+In `ThirdParty/pkg-tools`, next to the PS5 build tools. `xrecomp360-ps5-runtime/make-pkg.sh` runs them, and the app runs that script. The app contains none of them. The setup downloads UltraPack and Packwright from the release pages of their authors, and the source of the converter from its repository.
 
 | Dependency | Version | Source | Licence |
 |---|---|---|---|
 | PS5 UltraPack | 3.0.0 | https://github.com/knutwurst/ps5-ultrapack | GPL-3.0-or-later |
+| ps5-native-app-boilerplate | commit `30597512539e7edfde079cbcaf4a626bc0a948c5` | https://github.com/mpereiraesaa/ps5-native-app-boilerplate | GPL-3.0-or-later. Only the converter in `tooling/native`, built in the Linux system for small game updates |
 | Packwright | 1.5.3 | https://github.com/itsmemac/Packwright | GPL-3.0 |
 
 - UltraPack holds key material for the package formats of the PS4 and PS5 (`Util/Keys.cs`, `Keys/ProsperoKeys.cs` and `.pem` and `.bin` files in its source). It comes from the older open tools LibOrbisPkg and LibProsperoPkg. Some of these are Sony's keys, not the authors' own. So the app never contains the tool or hands it on, and each person gets it from its author. Packwright holds no keys.
