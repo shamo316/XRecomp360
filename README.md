@@ -102,6 +102,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Forza Motorsport 4 | Playable | v0.6.0+ |
 | Ninja Blade | Playable | v0.6.0+ |
 | Banjo-Kazooie: Nuts & Bolts | Playable | v0.6.0+ |
 | Tomb Raider (2013) | Playable | v0.6.0+ |
