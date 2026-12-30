@@ -5,7 +5,7 @@ import XRecomp360Core
 /// Sends one finished update to the PS5. The address is kept in the settings. A name and password are kept nowhere, only while the app is open.
 @MainActor @Observable
 final class SendUpdateModel {
-    enum State: Equatable { case asking, sending(sent: Int, total: Int), failed(SendProblem), done(Int) }
+    enum State: Equatable { case asking, sending(sent: Int, total: Int), failed(SendProblem), done(UpdateSender.Sent) }
 
     struct Update: Identifiable, Equatable {
         /// The project.
@@ -44,15 +44,18 @@ final class SendUpdateModel {
         guard let update, let address, canSend else { return }
         settings.setConsole(address)
         (host, port, state) = (address.host, "\(address.port)", .sending(sent: 0, total: 0))
-        let sender = UpdateSender(address: address, login: asksForLogin ? ConsoleLogin(name: name, password: password) : nil, logger: logger)
-        task = Task {
+        var sender = UpdateSender(address: address, login: asksForLogin ? ConsoleLogin(name: name, password: password) : nil, logger: logger)
+        if !settings.consoleAnswered { sender.firstWait = UpdateSender.firstWaitForPerson }
+        task = Task { [sender] in
             do {
-                let number = try await sender.send(update.folder, appID: update.appID) { sent, total in
+                let sent = try await sender.send(update.folder, appID: update.appID) { sent, total in
                     Task { @MainActor in self.show(sent, total) }
                 }
-                state = .done(number)
+                settings.consoleAnswered = true
+                state = .done(sent)
             } catch let problem as SendProblem {
                 if problem == .wantsLogin { asksForLogin = true }
+                if ![.noAnswer, .notAllowed, .nothingListening, .incomplete].contains(problem) { settings.consoleAnswered = true }
                 state = .failed(problem)
             } catch { state = .asking }
         }

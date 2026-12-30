@@ -43,6 +43,7 @@
 #include "save_copies.h"
 #include "saved_data_place.h"
 #include "update.h"
+#include "update_notes.h"
 
 #include GAME_INIT_HEADER
 #if __has_include("app_title.h")
@@ -107,11 +108,6 @@ void Say(const char* format, ...) {
     std::fprintf(log_file, "%s\n", line);
     std::fflush(log_file);
   }
-}
-
-/// Which of the two programs this is: the one in the .pkg, or a newer one from the console's storage.
-[[maybe_unused]] std::string WhichProgram() {
-  return update_report.result == kUpdateRuns ? "update " + std::to_string(update_build) : "installed program";
 }
 
 /// Shows a message in the corner of the console's screen.
@@ -389,7 +385,7 @@ void OpenLog([[maybe_unused]] const char* name) {
     if (errors >= 0) dup2(errors, 2), dup2(errors, 1);
     break;
   }
-  Notify((WhichProgram() + " started, build " BUILD_ID + (log_file ? "" : ", but it cannot write a log")).c_str());
+  Notify(StartText(update_report, update_build, BUILD_ID, APP_VERSION, log_file != nullptr).c_str());
 #else
   std::error_code error;
   std::filesystem::create_directories(DATA_FOLDER "/logs", error);

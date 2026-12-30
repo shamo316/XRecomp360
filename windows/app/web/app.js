@@ -189,6 +189,7 @@ function updated(game) {
     ready ? el("div", { className: "box" }, el("strong", { className: "good", textContent: `Update ${ready.number} is ready (${size(ready.size)})` }),
       el("p", {}, "Send it to your PS5, or copy the folder ", el("strong", { textContent: game.app_id }), " into ", el("strong", { textContent: ready.place }), " there while the game is closed. The text file next to it says how."),
       now?.state === "done" ? el("p", { className: "good", textContent: `Update ${now.number} is on the PS5. Close the game and start it again.` }) : now?.state === "cancelled" ? el("p", { className: "quiet", textContent: "The sending was cancelled. The game still uses what it had before." }) : null,
+      now?.state === "done" && now.warning ? el("p", { className: "bad", textContent: now.warning }) : null,
       now?.state === "failed" ? problem(now.error) : null,
       sending ? el("p", { className: "quiet", textContent: now.all ? `${now.text}: ${now.done} %` : now.text }) : null, sending ? el("progress", now.all ? { max: now.all, value: now.done, ariaLabel: now.text } : { ariaLabel: now.text }) : null,
       el("div", { className: "row" },

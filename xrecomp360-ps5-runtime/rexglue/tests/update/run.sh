@@ -95,14 +95,17 @@ as_game() { chmod 0755 "$W" "$W"/installed; setpriv --reuid 1234 --regid 1234 --
 if [ "$(id -u)" = 0 ]; then
   for mode in 0644 0755 0777; do put good; other $mode; : > out; chmod 0666 out
     setpriv --reuid 1234 --regid 1234 --clear-groups touch "$U/x" "$A/x" 2>/dev/null && { echo "FAIL the folder can be written"; bad=1; }
-    as_game works; expect "a folder of root in which the game cannot write, files $mode" "update build 6, answer 14 code 0" no; [ "$(ls "$U" | tr '\n' ' ')" = "names.bin settings.txt update.prx " ] || { echo "FAIL the folder was changed"; bad=1; }; done
+    as_game works; grep -q "The game could not change them, error: 1 " "$L" || [ $mode = 0777 ] || { echo "FAIL the log does not say that the permissions stay"; bad=1; }; expect "a folder of root in which the game cannot write, files $mode" "update build 6, answer 14 code 0" no; [ "$(ls "$U" | tr '\n' ' ')" = "names.bin settings.txt update.prx " ] || { echo "FAIL the folder was changed"; bad=1; }; done
   put good; other 0644; for n in 1 2; do as_game; done; as_game; expect "two tries there too" "installed build 5, answer 9 code 2" yes
   put good; other 0644; chmod 0555 own; as_game; grep -q "installed build 5, answer 10 " out && echo "ok    no folder for notes" || { echo "FAIL no folder for notes"; cat out; bad=1; }
   put good; other 0644; chmod 0600 "$A/info.bin"; as_game; expect "info.bin cannot be read" "installed build 5, answer 6 code d" no
   put good; other 0644; chmod 0600 "$U/settings.txt"; as_game; expect "settings.txt cannot be read" "installed build 5, answer 6 code d" no
   put good; other 0644; chmod 0600 "$U/update.prx"; as_game; expect "update.prx cannot be read" "installed build 5, answer 6 code d" no
   put good; other 0644; chmod 0700 "$U"; as_game; expect "the folder cannot be opened" "installed build 5, answer 6 code d" no
+  put good; other 0666; for n in 1 2 3 4 5; do FAKE_MODULES=refuse as_game; done; expect "refused five times, for permissions that the game cannot change" "installed build 5, answer 11 code 8002000d" no
+  grep -q "Set the permissions of update.prx to 777: 2147614733 " "$L" && [ ! -e own/update-$ID.started ] && echo "ok    the log says what to do" || { echo "FAIL the log"; cat "$L"; bad=1; }
+  chmod 0777 "$U/update.prx"; as_game works; expect "and tried again when only its permissions were set" "update build 6, answer 14 code 0" no
 else echo "FAIL these need root"; bad=1; fi
-put good; chmod 0644 "$U/update.prx"; go works; [ "$(stat -c %a "$U/update.prx")" = 777 ] && echo "ok    the game's own file gets every permission" || { echo "FAIL permissions"; bad=1; }
+put good; chmod 0666 "$U/update.prx"; go works; grep -q "The game changed them to: 511 " "$L" && [ "$(stat -c %a "$U/update.prx")" = 777 ] && echo "ok    the game's own file gets every permission" || { echo "FAIL permissions"; bad=1; }
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$H/tests/update_notes.cpp" -o notes && ./notes "$W/notes-folder" || bad=1
 exit $bad

@@ -206,6 +206,7 @@ extension Recompiler {
            If there is a folder \(output.appID) already, put the new files into it.
         3. Wait until everything is copied, then start the game.
         4. A message says "update \(number) started". If it says "installed program started", a second message says why the update was not used.
+           If the console refused it, set the permissions of update.prx in the folder update-\(number) to 777 with PS5Upload, then start the game again.
 
         Leave the folder on the PS5. The game loads the update from it at every start.
         For the next update, close the game and copy the new folder the same way. You don't need to delete anything.

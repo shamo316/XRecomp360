@@ -17,8 +17,9 @@ struct SendUpdateView: View {
                     if total == 0 { hint("If macOS asks whether XRecomp360 may find devices on your local network, choose Allow.") }
                 }
                 .accessibilityElement(children: .combine).accessibilityIdentifier("send.progress")
-            case .done(let number):
-                Label("Update \(number) is on the PS5. Close the game and start it again.", systemImage: "checkmark.circle").foregroundStyle(.green).accessibilityIdentifier("send.done")
+            case .done(let sent):
+                Label("Update \(sent.number) is on the PS5. Close the game and start it again.", systemImage: "checkmark.circle").foregroundStyle(.green).accessibilityIdentifier("send.done")
+                if let warning = sent.warning { Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("send.warning") }
             case .asking, .failed:
                 if case .failed(let problem) = model.state {
                     Label(problem.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("send.problem")

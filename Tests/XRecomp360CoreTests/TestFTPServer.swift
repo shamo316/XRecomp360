@@ -17,12 +17,22 @@ final class TestFTPServer: @unchecked Sendable {
         /// Takes the command and never answers.
         var silentAt: String?
         var hello = "220 Ready"
+        /// Only the first connections are ended at `cut`, `cutAfterBytes` or `silentAt`.
+        var badConnections = Int.max
+        /// The permissions that a new file gets.
+        var newFiles: mode_t = 0o666
+        /// Knows MLST, like NASPkg. Others show permissions only in LIST.
+        var hasMLST = true
+        /// The bad connections end before the greeting.
+        var closesAtOnce = false
+        /// Stands still for so many seconds after the last byte of a program.
+        var storing = 0.0
     }
 
     let port: Int
     private let data: URL, habits: Habits, listener: Int32
     private let lock = NSLock(), ended = DispatchSemaphore(value: 0)
-    private var all: [String] = [], open: Set<Int32> = [], received = 0, isStopped = false
+    private var all: [String] = [], open: Set<Int32> = [], received = 0, isStopped = false, connections = 0
 
     /// Every command that came, passwords too.
     var commands: [String] { lock.withLock { all } }
@@ -83,8 +93,9 @@ final class TestFTPServer: @unchecked Sendable {
         defer { end(client) }
         func say(_ text: String) { _ = (text + "\r\n").withCString { write(client, $0, strlen($0)) } }
         var buffer = "", passive: Int32 = -1, renamed: URL?, name = "", isIn = false, counts: [String: Int] = [:]
-        let files = FileManager.default
+        let files = FileManager.default, isBad = lock.withLock { connections += 1; return connections <= habits.badConnections }
         defer { if passive >= 0 { Darwin.close(passive) } }
+        if isBad, habits.closesAtOnce { return }
         say(habits.hello)
         while true {
             while !buffer.contains("\r\n") {
@@ -98,11 +109,11 @@ final class TestFTPServer: @unchecked Sendable {
             lock.withLock { all.append(line) }
             let command = String(line.prefix { $0 != " " }), argument = line.dropFirst(command.count + 1)
             counts[command, default: 0] += 1
-            if let cut = habits.cut, cut.command == command, cut.time == counts[command] {
+            if isBad, let cut = habits.cut, cut.command == command, cut.time == counts[command] {
                 cutAll()
                 return
             }
-            if habits.silentAt == command { continue }
+            if isBad, habits.silentAt == command { continue }
             if habits.refuses.contains(command) {
                 say("550 No")
                 continue
@@ -144,6 +155,14 @@ final class TestFTPServer: @unchecked Sendable {
                 }
                 defer { finish() }
                 if command == "LIST" {
+                    var about = stat()
+                    if stat(file(argument).path, &about) == 0, about.st_mode & S_IFMT == S_IFREG {
+                        let mode = about.st_mode, rights = zip("rwxrwxrwx", (0..<9).map { mode & (0o400 >> $0) != 0 }).map { $1 ? String($0) : "-" }.joined()
+                        _ = "-\(rights) 1 ps5 ps5 5 Jan 01 00:00 \(argument)\r\n".withCString { write(line, $0, strlen($0)) }
+                        finish()
+                        say("226 Done")
+                        continue
+                    }
                     let names = (try? files.contentsOfDirectory(atPath: file(argument).path).sorted()) ?? []
                     let text = names.map { "drwxrwxrwx 1 ps5 ps5 \(String(repeating: " ", count: 10))0 Jan 01 00:00 \($0)\r\n" }.joined()
                     _ = text.withCString { write(line, $0, strlen($0)) }
@@ -153,12 +172,13 @@ final class TestFTPServer: @unchecked Sendable {
                 }
                 let target = file(argument)
                 guard files.createFile(atPath: target.path, contents: nil), let output = try? FileHandle(forWritingTo: target) else { say("550 No"); continue }
+                chmod(target.path, habits.newFiles)
                 var bytes = [UInt8](repeating: 0, count: 1 << 16), isFull = false
                 while case let count = read(line, &bytes, bytes.count), count > 0 {
                     received += count
                     try? output.write(contentsOf: Data(bytes[..<count]))
                     if let room = habits.room, received > room { isFull = true; break }
-                    if let limit = habits.cutAfterBytes, received > limit {
+                    if isBad, let limit = habits.cutAfterBytes, received > limit {
                         try? output.close()
                         cutAll()
                         return
@@ -166,10 +186,15 @@ final class TestFTPServer: @unchecked Sendable {
                 }
                 try? output.close()
                 finish()
+                if habits.storing > 0, argument.contains(".prx") { Thread.sleep(forTimeInterval: habits.storing) }
                 say(isFull ? "452 Full" : "226 Done")
             case "SIZE":
                 let size = (try? files.attributesOfItem(atPath: file(argument).path))?[.size] as? Int
                 say(size.map { "213 \(habits.showsDecryptedSizes && argument.contains(".prx") ? $0 * 2 + 77 : $0)" } ?? "550 No file")
+            case "MLST" where habits.hasMLST:
+                var about = stat()
+                guard stat(file(argument).path, &about) == 0 else { say("550 No file"); continue }
+                say("250-Listing\r\n type=file;size=5;UNIX.mode=0\(String(about.st_mode & 0o7777, radix: 8)); \(argument)\r\n250 End")
             case "RNFR":
                 renamed = file(argument)
                 say(files.fileExists(atPath: renamed!.path) ? "350 To what" : "550 No file")

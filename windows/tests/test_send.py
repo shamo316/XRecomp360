@@ -1,5 +1,5 @@
 """Sends small updates to an FTP server on this computer that behaves like the ones on a PS5, and badly in every way that matters. python3 test_send.py"""
-import os, socket, sys, tempfile, threading
+import contextlib, io, os, socket, stat, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 work = tempfile.mkdtemp(prefix="xr-send-")
@@ -20,9 +20,11 @@ def check(is_right, text):
 
 
 class Server:
-    """`files` and `folders` are the console. `wrong`: password, folder, rename, full, sizes. `cut` ends the connection at the command with this number."""
-    def __init__(self, wrong=(), cut=None):
+    """`files` and `folders` are the console. `wrong`: password, folder, rename, full, sizes. `cut` ends the connection at the command with this number, but only
+    the first `bad` connections. `new` are the permissions of a new file, and `storing` the seconds it takes to store a program."""
+    def __init__(self, wrong=(), cut=None, bad=99, new=0o666, storing=0):
         self.files, self.folders, self.wrong, self.cut, self.seen, self.halt = {}, {"/", "/data"}, wrong, cut, [], None
+        self.bad, self.new, self.storing, self.modes, self.connections = bad, new, storing, {}, 0
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.serve, daemon=True).start()
@@ -42,12 +44,13 @@ class Server:
     def talk(self, c):
         lines, passive, source, place, n = c.makefile("r", encoding="utf-8", newline="\r\n"), None, None, "/", 0
         say = lambda text: c.sendall((text + "\r\n").encode())  # noqa: E731
+        self.connections += 1
         say("220 ready")
         for line in lines:
             word, _, rest = line.strip().partition(" ")
             self.seen.append(line.strip())
             n += 1
-            if n == self.cut:
+            if n == self.cut and self.connections <= self.bad:
                 return c.shutdown(socket.SHUT_RDWR)
             if word == "USER":
                 say("331 password")
@@ -62,7 +65,13 @@ class Server:
                 place = rest if rest in self.folders else place
                 say("250 ok" if rest in self.folders else "550 no")
             elif word == "SITE":
-                say("502 no")
+                if "chmod" in self.wrong:
+                    say("502 no")
+                    continue
+                self.modes[rest.split()[-1]] = int(rest.split()[1], 8)
+                say("200 ok")
+            elif word == "MLST" and "mlst" not in self.wrong:
+                say(f"250-Listing\r\n type=file;UNIX.mode=0{self.modes[rest]:o}; {rest}\r\n250 End")
             elif word == "TYPE":
                 say("200 ok")
             elif word == "PASV":
@@ -79,7 +88,9 @@ class Server:
                     into += block
                     if self.halt:
                         self.halt()
-                self.files[rest] = bytes(into)
+                self.files[rest], self.modes[rest] = bytes(into), self.new
+                if self.storing and rest.endswith(".prx.part"):
+                    time.sleep(self.storing)
                 say("226 done")
             elif word == "SIZE":
                 size = len(self.files[rest]) + (77 if rest.endswith(".prx") or "sizes" in self.wrong else 0)
@@ -91,11 +102,13 @@ class Server:
                 if "rename" in self.wrong:
                     say("550 no")
                     continue
-                self.files[rest] = self.files.pop(source)
+                self.files[rest], self.modes[rest] = self.files.pop(source), self.modes.pop(source)
                 say("250 ok")
             elif word == "LIST":
                 say("150 go")
                 data = passive.accept()[0]
+                if rest in self.files and "list" not in self.wrong:
+                    data.sendall(f"{stat.filemode(stat.S_IFREG | self.modes[rest])} 1 0 0 5 Jan 1 00:00 {rest}\r\n".encode())
                 for name in sorted({p[len(place) + 1:].split("/")[0] for p in (*self.files, *self.folders) if p.startswith(place + "/")}):
                     data.sendall(f"drwxrwxrwx 1 0 0 0 Jan 1 00:00 {name}\r\n".encode())
                 data.close()
@@ -126,11 +139,14 @@ def update(number):
 
 def send(server, number, login=None, port=None, prepare=None):
     told = []
-    sender = sendtops5.Sender(update(number), APP, number, ("127.0.0.1", port or server.port), login, lambda *now: told.append(now), timeout=3)
+    sender = sendtops5.Sender(update(number), APP, number, ("127.0.0.1", port or server.port), login, lambda *now: told.append(now), timeout=3, file_wait=6, retry_wait=0.01)
     if prepare:
         prepare(sender)
     try:
-        sender.run()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            sender.run()
+        check("127.0.0.1" not in log.getvalue() and "secret" not in log.getvalue(), "the log names the address or the password")
+        send.warning, send.log = sender.warning, log.getvalue()
         return "sent", told
     except Cancelled:
         return "cancelled", told
@@ -176,6 +192,26 @@ for wrong, title in (("password", sendtops5.LOGIN[0]), ("folder", sendtops5.NOT_
     check(result == title and runs(server) == (None if wrong in ("folder", "password") else 2), f"{wrong}: {result}, {runs(server)}")
 server = Server(wrong=("password",))
 check(send(server, 2, ("me", "secret"))[0] == "sent" and send(server, 3, ("me", "other"))[0] == sendtops5.LOGIN[0], "with a name and a password")
+for new in (0o600, 0o666, 0o755):
+    for wrong in ((), ("mlst",)):
+        server = Server(new=new, wrong=wrong)
+        check(send(server, 2)[0] == "sent" and send.warning == "" and "permissions 777 on" in send.log, f"new files {new:o}, {wrong}")
+        check({server.modes[path] for path in (HOME, f"{HOME}/update-2", *server.files)} == {0o777} and len(server.files) == 4, "all files and folders may be run")
+        check(max(i for i, line in enumerate(server.seen) if line.startswith("SITE")) < server.seen.index(f"RNTO {HOME}/info.bin"), "permissions come before the game sees the update")
+for wrong, new, warns in ((("chmod",), 0o666, True), (("chmod",), 0o777, False), (("chmod", "mlst"), 0o666, True), (("chmod", "mlst"), 0o777, False), (("chmod", "mlst", "list"), 0o666, False)):
+    server = Server(wrong=wrong, new=new)
+    check(send(server, 2)[0] == "sent" and runs(server) == 2 and bool(send.warning) == warns, f"{wrong}, new files {new:o}: {send.warning}")
+for cut in range(1, 40):
+    server = Server(cut=cut, bad=2)
+    check(send(server, 2)[0] == "sent" and runs(server) == 2, f"two ends of the connection at command {cut} are repaired")
+server = Server(storing=4)
+check(send(server, 2)[0] == "sent" and server.connections == 1, "storing takes longer than an answer")
+server = Server(storing=8)
+result, _ = send(server, 2)
+check(result == sendtops5.SLOW[0] and server.connections == 2, f"storing takes too long: {result}, {server.connections}")
+server = Server(wrong=("full",))
+send(server, 2)
+check(server.connections == 1, "a full storage is said at once")
 free = socket.create_server(("127.0.0.1", 0))
 port = free.getsockname()[1]
 free.close()

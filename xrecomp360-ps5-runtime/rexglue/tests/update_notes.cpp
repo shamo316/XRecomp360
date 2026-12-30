@@ -31,6 +31,19 @@ int main(int, char** arguments) {
   report.result = kUpdateDamaged, report.file = kUpdateSettings;
   Check(WhyNoUpdate(report).starts_with("settings.txt is damaged"), "the wrong file is named");
 
+  report = {}, report.result = kUpdateRefused, report.code = 0x8002000d, report.mode = 0666;
+  Check(Has(WhyNoUpdate(report), "set its permissions to 777") && Has(UpdateLine(report, 3), "permissions 666"), "no permission to run");
+  report.mode = 0777;
+  Check(WhyNoUpdate(report) == "the console refused to load it", "refused for another reason");
+
+  UpdateReport installed{}, runs{};
+  runs.result = kUpdateRuns, runs.version = 2;
+  Check(StartText(installed, 1, "e1c92c9d", "0.6.1", true) == "installed program started, build e1c92c9d, v0.6.1", "the start of the installed program");
+  Check(StartText(report, 1, "e1c92c9d", "0.6.1", true) == "installed program started, build e1c92c9d, v0.6.1", "and with an update that was refused");
+  Check(StartText(runs, 2, "e1c92c9d", "0.6.2", true) == "update 2 started, build e1c92c9d, v0.6.2", "the start of an update");
+  for (const char* none : {"", "unknown"}) Check(StartText(runs, 2, "e1c92c9d", none, true) == "update 2 started, build e1c92c9d", "without a version");
+  Check(StartText(installed, 1, "e1c92c9d", "0.6.1", false) == "installed program started, build e1c92c9d, v0.6.1, but it cannot write a log", "without a log");
+
   // As a console may have it: new folders get fewer permissions than asked for.
   umask(0077);
   const std::filesystem::path updates = std::filesystem::path(arguments[1]) / "test" / "updates", own = updates / "PPSA99999";

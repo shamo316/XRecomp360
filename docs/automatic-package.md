@@ -68,6 +68,8 @@ A `.pkg` made with v0.6.1 or later holds a start program that looks for a newer 
 - When an update does not fit, is damaged or stopped before the game came up, the program in the `.pkg` starts and a message says why.
 - Each program of a game gets a higher number. Each computer has its own mark for a game, so an update from the other computer is refused.
 - **Send to PS5** uses FTP. It writes each file under a temporary name, renames it when all of it is there, and sends `info.bin` last. It works only in the folder of the one game. Of the older updates it removes all but the last one, and only files with the names above. The address is kept in the app's settings, a name and password are not kept, and none of them is written to a log.
+- Every file and folder gets the permissions 777, because the PS5 does not load an `update.prx` without the permission to run (it answers `0x8002000d`). The app reads them back and says so when the FTP program did not set them.
+- A connection that ends is opened again up to two times, and then the whole update is sent again. The console gets three minutes to store a file.
 - The size that an FTP program shows for `update.prx` can differ from the file on the Mac, because NASPkg shows such files decrypted. That is no error.
 
 The rules are in `Services/ReXGlue/PS5Update.swift`, `Services/PS5/UpdateSender.swift` and `xrecomp360-ps5-runtime/rexglue/app/update.h`.

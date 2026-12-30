@@ -26,6 +26,7 @@ final class SettingsModel {
         static let ps5ToolchainFolder = "ps5ToolchainFolder"
         static let consoleHost = "consoleHost"
         static let consolePort = "consolePort"
+        static let consoleAnswered = "consoleAnswered"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -51,6 +52,12 @@ final class SettingsModel {
     /// The FTP program of the PS5, for Send to PS5. Never written to a log.
     var consoleHost: String { didSet { defaults.set(consoleHost, forKey: Key.consoleHost) } }
     var consolePort: Int { didSet { defaults.set(consolePort, forKey: Key.consolePort) } }
+
+    /// This app reached a PS5 before, so macOS has its answer about the local network.
+    var consoleAnswered: Bool {
+        get { defaults.bool(forKey: Key.consoleAnswered) }
+        set { defaults.set(newValue, forKey: Key.consoleAnswered) }
+    }
 
     func setConsole(_ address: ConsoleAddress) {
         if consoleHost != address.host { consoleHost = address.host }
