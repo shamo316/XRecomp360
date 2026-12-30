@@ -40,7 +40,7 @@ struct TriggerEffects {
 };
 static_assert(sizeof(TriggerEffect) == 56 && sizeof(TriggerEffects) == 120);
 inline constexpr uint8_t kBothTriggers = 3;
-inline constexpr uint32_t kTriggerFree = 0, kTriggerResists = 1, kTriggerShakes = 3;
+inline constexpr uint32_t kTriggerFree = 0, kTriggerResists = 1, kTriggerGivesWay = 2, kTriggerShakes = 3;
 
 inline constexpr int kSystemUser = 0xFF, kMainPort = 0, kS16Stereo = 1;
 inline constexpr unsigned kPadAlreadyOpened = 0x80920004;

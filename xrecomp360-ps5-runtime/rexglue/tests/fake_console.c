@@ -52,6 +52,14 @@ int scePadReadState(int handle, uint8_t* state) {
     const uint32_t pressed = t - (long)(t / 2) * 2 < 0.25 ? (uint32_t)strtoul(getenv("FAKE_PAD_PRESSES"), NULL, 16) : 0;
     return memcpy(state, &pressed, 4), 0;
   }
+  const char* script = getenv("FAKE_PAD_SCRIPT");
+  if (script) {  // seconds:buttons:L2:R2, one after the other with spaces, each until the next one.
+    double from;
+    unsigned pressed, l2, r2;
+    int length;
+    for (; sscanf(script, "%lf:%x:%u:%u%n", &from, &pressed, &l2, &r2, &length) == 4 && from <= t; script += length) memcpy(state, &pressed, 4), state[8] = l2, state[9] = r2;
+    return 0;
+  }
   const unsigned step = (unsigned)(t / 0.25);
   if (step / 2 < 16) {  // pressed for a quarter of a second, then released
     const uint32_t pressed = step % 2 ? 0 : buttons[step / 2];

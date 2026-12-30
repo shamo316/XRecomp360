@@ -8,8 +8,10 @@
 #include "console_screen.h"
 #include "graphics_lines.h"
 #define KEEP_LOGS 4  // game.log.1 is the run before
+#include "saved_triggers.h"
 #include "shader_copies.h"
 #include "shell.h"
+#include "trigger_overlay.h"
 #include "update_notes.h"
 #include "what_runs.h"
 
@@ -155,18 +157,64 @@ void SayLargeUses() {
       mb(cache.memory_bytes), mb(cache.file_bytes), cache.file_error ? (", which stopped with error " + std::to_string(cache.file_error)).c_str() : "");
 }
 
-void ChooseTriggers(const std::string& setting) {
-  const auto read = ReadTriggers(setting);
-  trigger_strengths = read.value_or(TriggerStrengths{});
-  const auto& [brake, throttle, buzz] = trigger_strengths;
-  if (trigger_strengths.Any()) Say("Triggers: racing pedals, brake %d, throttle %d, buzz %d", brake, throttle, buzz);
-  else Say("Triggers: off%s", read ? "" : ". Their line in settings.txt is not understood");
+std::string DescribeTriggers(const TriggerChoice& choice) {
+  if (choice.kind == TriggerKind::kOff) return "off";
+  const TriggerFeelName& feel = kTriggerFeels[int(choice.kind) - 1];
+  std::string text = feel.name;
+  for (const auto& [name, strength] : {std::pair{feel.l2, choice.strengths.l2}, {feel.r2, choice.strengths.r2}, {"Buzz", choice.strengths.buzz}}) text += std::string(", ") + name + " " + std::to_string(strength);
+  return text;
 }
+
+/// Shows the overlay for the triggers while it is open and keeps what was chosen there. The threads that read the pads and draw never wait for a file.
+class TriggerKeeper {
+ public:
+  /// setting is what stands behind "triggers=" in settings.txt.
+  TriggerKeeper(const std::string& setting, uint32_t title)
+      : saved_(FileOf(title), setting, [](const std::string& text) { Say("%s", text.c_str()); }) {
+    const auto read = ReadTriggers(setting);
+    if (!read) Say("Triggers: their line in settings.txt is not understood");
+    trigger_menu.Set(saved_.Load(TriggerSetting(read.value_or(TriggerChoice{}))));
+    Say("Triggers: %s. L1, R1 and the touch pad together change them in the game", DescribeTriggers(trigger_menu.Now()).c_str());
+  }
+
+  /// Call it ten times a second, and with last after the game has ended.
+  void Look(bool last = false) {
+    if (trigger_menu.is_open() && !IsTriggerOverlayShown() && !last) {
+      std::lock_guard guard(screen_lock);
+      if (screen) {
+        screen->PostTask([] {  // ReXGlue's window thread, the only one that may add it
+          std::lock_guard guard(screen_lock);
+          if (screen && trigger_menu.is_open() && !IsTriggerOverlayShown()) screen->AddDialog(MakeTriggerOverlay(trigger_menu));
+        });
+      }
+    }
+    const auto news = trigger_menu.Ask();
+    if (news.opened != opened_) Say("Triggers: the overlay was opened");
+    const bool save = news.closed != closed_ || (last && news.opened != news.closed);
+    opened_ = news.opened, closed_ = news.closed;
+    if (!save) return;
+    Say("Triggers: %s", DescribeTriggers(news.setting.Now()).c_str());
+    const auto result = saved_.Save(news.setting);
+    Say("Triggers: %s", result == SavedTriggers::Result::kSame ? "nothing was changed" : result == SavedTriggers::Result::kSaved ? "saved for the next start" : "not saved, they count until the game ends");
+    if (result == SavedTriggers::Result::kFailed) Notify("the triggers could not be saved, they stay like this until the game ends, see game.log");
+  }
+
+ private:
+  static std::filesystem::path FileOf(uint32_t title) {
+    char name[16];
+    std::snprintf(name, sizeof name, "%08X.txt", unsigned(title));
+    return std::filesystem::path(COPIES_FOLDER).parent_path() / "triggers" / (title ? name : APP_ID ".txt");
+  }
+
+  SavedTriggers saved_;
+  unsigned opened_ = 0, closed_ = 0;
+};
 
 /// settings.txt lies next to the game's folder. The app writes it when it makes the package, so a change needs no new build. An update brings one of its
 /// own, which takes the place of the whole file: a line that is missing there is off, whatever the package says.
-/// Besides hold_at_30 and triggers it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
-std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
+/// Besides hold_at_30 and triggers it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line, and
+/// what stands behind triggers= in triggers.
+std::vector<std::string> ReadSettings(const std::filesystem::path& folder, std::string& triggers) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
                                     "--gpu.xenos.readback_memexport_late=true",  // the same for results of shaders, and one wait for all of a picture
                                     "--gpu.vulkan.graphics_threads_first=true",  // a game's thread that never waits took half of their core
@@ -181,7 +229,7 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
   FILE* file = std::fopen(update_settings_file ? update_settings_file : (folder / "settings.txt").c_str(), "r");
-  std::string triggers = "off";
+  triggers = "off";
   char text[200];
   while (file && std::fgets(text, sizeof text, file)) {
     std::string line = text;
@@ -203,7 +251,6 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
     }
   }
   if (file) std::fclose(file);
-  ChooseTriggers(triggers);
   return words;
 }
 
@@ -277,11 +324,15 @@ void RunGame(const char* argument) {
   ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", kept_shaders, FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
   if (shaders.IsLongStart()) Notify("this first start prepares the effects and takes up to a minute, the next ones should be shorter");
+  std::string trigger_line;
+  std::vector<std::string> settings = ReadSettings(folder, trigger_line);
+  TriggerKeeper triggers(trigger_line, FindTitleId(folder));
   WhatRuns what_runs;
   PictureWatch picture_watch;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
+      triggers.Look();
       unsigned pictures = 0;
       for (const auto& some : rex::gpu::vulkan::picture_counts.times) pictures += some;
       if (picture_watch.Look(pictures) && update_report.result == kUpdateRuns) update_worked(), Say("Update %u has shown pictures for five seconds, so it counts as good", update_build);
@@ -297,7 +348,7 @@ void RunGame(const char* argument) {
       if (tenths % 100 == 0) SayPictures(what_runs), shaders.Update();
       if (tenths % 300) continue;
       Say("Running for %d s, %u sound blocks, %u pad readings", tenths / 10, console_report.blocks.load(), console_report.readings.load());
-      if (trigger_strengths.Any()) Say("Triggers: changed %u times, %u of them a buzz, %u refused", console_report.trigger_effects.load(), console_report.buzzes.load(), console_report.bad_trigger_effects.load());
+      if (trigger_menu.Now().Any()) Say("Triggers: changed %u times, %u of them a buzz, %u refused", console_report.trigger_effects.load(), console_report.buzzes.load(), console_report.bad_trigger_effects.load());
       SayMemory();
       SayLargeUses();
       if (ps5_button_search) {
@@ -305,7 +356,6 @@ void RunGame(const char* argument) {
       }
     }
   });
-  std::vector<std::string> settings = ReadSettings(folder);
   // Without this each start makes all of them anew. Any line for it in settings.txt turns it off.
   const std::string results = "--gpu.vulkan.driver_results_folder=";
   if (!std::erase_if(settings, [&](const std::string& word) { return word.starts_with(results); })) settings.push_back(results + kept_shaders.string());
@@ -323,6 +373,7 @@ void RunGame(const char* argument) {
   }
   ended = true;
   pulse.join();
+  triggers.Look(true);
   shaders.Update(true);
   Say("RESULT the game ended (reason %d, code %d)", exit_reason.load(), code);
   if (exit_reason < 0) Notify("the game did not start, see game.log");

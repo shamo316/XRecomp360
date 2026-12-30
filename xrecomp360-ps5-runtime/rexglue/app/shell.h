@@ -13,6 +13,7 @@
 #include <strings.h>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,7 @@
 #include <rex/platform/exception_handler.h>
 #include <rex/platform/thread.h>
 #include <rex/string/text.h>
+#include <rex/ui/ui_system.h>
 #include <rex/xam/content_manager.h>
 
 #include "crash_report.h"
@@ -200,6 +202,9 @@ rex::IModule* Get(rex::CreateInterfaceFn create) {
 std::atomic<int> exit_reason = -1;  // set when the program ends
 std::filesystem::path program_folder;  // holds the folder game, disc2 and so on when the game has more discs, and addons when it has add-ons
 
+std::mutex screen_lock;
+rex::ui::IUISystem* screen = nullptr;  // while a game runs. Whoever uses it holds the lock
+
 class RecompiledApp : public rex::app::TitleApp {
  public:
   RecompiledApp() : TitleApp(GAME_NAME, GetRecompiledModule()) {}
@@ -220,7 +225,16 @@ class RecompiledApp : public rex::app::TitleApp {
     WatchForExceptions();
     if (auto base = TitleApp::OnTitleLaunch(title); !base) return base;
     AddContent(title);
+    std::lock_guard guard(screen_lock);
+    screen = REX_UI();
     return rex::Ok();
+  }
+  void OnTitleUnload(rex::kernel::TitleRuntime& title) override {
+    {
+      std::lock_guard guard(screen_lock);
+      screen = nullptr;
+    }
+    TitleApp::OnTitleUnload(title);
   }
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
     if (reason == rex::kernel::TitleExitReason::kNewLaunch) return TitleApp::OnTitleExit(reason);  // a disc with several games: starts again

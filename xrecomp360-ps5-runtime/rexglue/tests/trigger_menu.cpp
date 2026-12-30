@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Checks ../app/trigger_menu.h with a made-up clock and pad, and ../app/saved_triggers.h in a new folder. usage: trigger_menu <folder>
+#include "../app/saved_triggers.h"
+
+#include <cstdlib>
+#include <sys/stat.h>
+
+using namespace std::chrono_literals;
+using Menu = TriggerMenu;
+namespace fs = std::filesystem;
+
+static void Check(bool good, const std::string& what) {
+  if (good) return;
+  std::fprintf(stderr, "FAILED: %s\n", what.c_str());
+  std::exit(1);
+}
+
+/// A pad that is read every 16 ms.
+struct Player {
+  Menu menu;
+  Menu::Clock::time_point now{100s};
+  int buzzes = 0;
+
+  /// Returns whether the game saw it.
+  bool Hold(uint32_t buttons, std::chrono::milliseconds time = 16ms, int pad = 0, uint8_t l2 = 0, uint8_t r2 = 0) {
+    bool seen = false;
+    for (const auto end = now + time; now < end; now += 16ms) {
+      const auto answer = menu.Read(pad, buttons, l2, r2, now);
+      buzzes += answer.try_buzz;
+      seen |= !answer.hidden;
+    }
+    return seen;
+  }
+  void Tap(uint32_t buttons) { Hold(buttons), Hold(0); }
+  void Open() { Tap(Menu::kCombo), Check(menu.is_open(), "opened"); }
+  TriggerStrengths Now() { return menu.Now().strengths; }
+  int Row() { return menu.Look()->row; }
+};
+
+static void CheckCombo() {
+  const uint32_t three[] = {Menu::kL1, Menu::kR1, Menu::kTouchPad};
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      if (a == b) continue;
+      Player player;
+      Check(player.Hold(three[a], 1s) && player.Hold(three[a] | three[b], 5s) && !player.menu.is_open(), "two of them belong to the game, however long");
+      Check(!player.Hold(Menu::kCombo) && player.menu.is_open(), "the third opens it in every order, and the game does not see that");
+      Check(!player.Hold(Menu::kCombo, 5s) && player.menu.is_open(), "holding them does nothing more");
+      Check(!player.Hold(three[b]) && !player.Hold(Menu::kCombo) && player.menu.is_open(), "nor one that is let go and pressed again");
+      Check(!player.Hold(0) && !player.Hold(three[a]) && !player.Hold(Menu::kCombo) && !player.menu.is_open(), "the same three close it");
+      Check(!player.Hold(Menu::kCombo, 1s) && !player.Hold(three[a], 1s), "the game sees nothing until all are up");
+      Check(player.Hold(0) && player.Hold(three[a]), "and then everything again");
+      Check(player.Hold(0) && !player.Hold(Menu::kCombo) && player.menu.is_open(), "opened once more");
+    }
+  }
+  Player more;
+  Check(!more.Hold(Menu::kCombo | 0x4000 | Menu::kUp) && more.menu.is_open() && more.Row() == 0, "others may be down too");
+  Player system;
+  Check(system.Hold(0x80000001) && !system.Hold(Menu::kCombo | 1) && system.Hold(0x80000001) == false && system.menu.is_open(), "bits that are no buttons do not matter");
+  system.Hold(Menu::kCombo | 1);
+  Check(!system.menu.is_open() && system.Hold(1), "nor for letting go");
+}
+
+static void CheckHidden() {
+  Player player;
+  player.Open();
+  for (int bit = 0; bit < 32; ++bit) {
+    if ((1u << bit) != Menu::kCircle) Check(!player.Hold(1u << bit, 100ms) && player.menu.is_open(), "the game sees no button while it is open");
+  }
+  Check(!player.Hold(0, 1s, 0, 255, 255), "nor the triggers");
+  Check(player.Hold(0x4000, 1s, 1) && player.Hold(Menu::kCombo, 1s, 1) && player.menu.is_open(), "but it sees the other players");
+  Check(!player.Hold(Menu::kCircle, 1s, 0, 200, 0) && !player.menu.is_open(), "Circle closes it, and the game does not see that");
+  Check(!player.Hold(0, 1s, 0, 200, 0), "a held trigger is still hidden");
+  Check(!player.Hold(0x4000, 1s, 0, 0, 0) && player.Hold(0) && player.Hold(0x4000, 16ms, 0, 200, 0), "until all is up");
+  Player held;
+  held.Hold(Menu::kCombo | Menu::kCircle);
+  Check(held.menu.is_open(), "Circle that was held before does not close it");
+  Player second;
+  second.Hold(Menu::kCombo, 16ms, 2), second.Hold(0, 16ms, 2);
+  second.Hold(Menu::kDown | Menu::kRight, 16ms, 0);
+  Check(second.menu.is_open() && second.menu.Now().kind == TriggerKind::kOff, "only the pad that opened it is used");
+  second.menu.Gone(1);
+  Check(second.menu.is_open(), "another pad may go");
+  second.menu.Gone(2);
+  Check(!second.menu.is_open() && second.menu.Ask().closed == 1 && second.Hold(0x4000, 16ms, 2), "it closes when its pad is gone, which starts anew");
+}
+
+static void CheckMoves() {
+  Player player;
+  player.Open();
+  Check(player.menu.Now().kind == TriggerKind::kOff, "off");
+  player.Hold(Menu::kDown, 3s), player.Tap(Menu::kLeft);
+  Check(player.Row() == 0 && player.menu.Now().kind == TriggerKind::kOff, "nothing below while it is off");
+  player.Hold(Menu::kRight, 3s), player.Hold(0);
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {2, 1, 3}}, "on, with its first strengths, and only one step however long");
+  player.Tap(Menu::kDown), player.Tap(Menu::kRight);
+  Check(player.Row() == 1 && player.Now() == TriggerStrengths{3, 1, 3}, "the brake");
+  player.Tap(Menu::kDown), player.Tap(Menu::kLeft);
+  Check(player.Row() == 2 && player.Now() == TriggerStrengths{3, 0, 3} && player.buzzes == 0, "the throttle");
+  player.Tap(Menu::kDown), player.Tap(Menu::kRight);
+  Check(player.Row() == 3 && player.Now() == TriggerStrengths{3, 0, 4} && player.buzzes == 1, "the buzz, to be felt at once");
+  player.Tap(Menu::kDown);
+  Check(player.Row() == 3, "the last row");
+  player.Hold(Menu::kRight, 390ms);
+  Check(player.Now().buzz == 5, "one step at first");
+  player.Hold(Menu::kRight, 100ms);
+  Check(player.Now().buzz == 6, "then more while it is held");
+  player.Hold(Menu::kRight, 5s);
+  Check(player.Now().buzz == 8 && player.buzzes == 5, "up to 8, and no buzz without a change");
+  player.Hold(0), player.Hold(Menu::kLeft, 5s);
+  Check(player.Now().buzz == 0 && player.buzzes == 13, "down to 0");
+  player.Hold(0, 2s);
+  Check(player.Now().buzz == 0, "nothing more when it is up");
+  player.Hold(Menu::kUp, 5s), player.Hold(0);
+  Check(player.Row() == 0, "back to the first row");
+  player.Tap(Menu::kRight);
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kGun, {2, 4, 3}}, "the other feel has its own");
+  player.Tap(Menu::kDown), player.Tap(Menu::kRight), player.Tap(Menu::kUp), player.Tap(Menu::kLeft);
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {3, 0, 0}}, "and the first one keeps its own");
+  player.Tap(Menu::kLeft), player.Tap(Menu::kLeft);
+  Check(!player.menu.Now().Any(), "off");
+  player.Tap(Menu::kRight);
+  Check(player.Now() == TriggerStrengths{3, 0, 0}, "and on again as before");
+  player.Tap(Menu::kDown), player.Hold(Menu::kRight, 300ms);
+  player.menu.Pause(), player.now += 5s;
+  player.Hold(Menu::kRight, 1s);
+  Check(player.Now().l2 == 4, "the system's menu ends a held button");
+  player.Tap(Menu::kCombo);
+  const auto news = player.menu.Ask();
+  Check(!player.menu.Look() && news.opened == 1 && news.closed == 1 && news.setting.Now() == TriggerChoice{TriggerKind::kPedals, {4, 0, 0}}, "closed, with what was chosen");
+  player.Open();
+  Check(player.Row() == 0, "it begins at the top");
+}
+
+static void CheckFile(const fs::path& folder) {
+  fs::remove_all(folder);
+  const fs::path path = folder / "triggers" / "4D530910.txt";
+  std::vector<std::string> said;
+  const auto keeper = [&](std::string line) { return SavedTriggers(path, line, [&](const std::string& text) { said.push_back(text); }); };
+  const auto write = [&](const std::string& text) { std::ofstream(path, std::ios::binary) << text; };
+  const auto read = [&] {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  using Result = SavedTriggers::Result;
+  const TriggerSetting first(*ReadTriggers("pedals.2.1.3"));
+  TriggerSetting other = first;
+  other.kind = TriggerKind::kGun, other.strengths = {TriggerStrengths{8, 0, 5}, TriggerStrengths{1, 7, 0}};
+  {
+    auto keep = keeper("pedals.2.1.3");
+    Check(keep.Load(first) == first && said.empty() && !fs::exists(folder), "no file, and none is made");
+    Check(keep.Save(first) == Result::kSame && !fs::exists(folder), "nothing to save");
+    Check(keep.Save(other) == Result::kSaved && keep.Save(other) == Result::kSame && said.empty(), "saved once");
+    Check(read() == "XRecomp360 triggers 1\nline pedals.2.1.3\nnow gun\nfeel pedals.8.0.5\nfeel gun.1.7.0\nend\n", "what it holds");
+    Check(std::distance(fs::directory_iterator(path.parent_path()), {}) == 1, "nothing else is left there");
+    Check(keep.Save(first) == Result::kSaved && keeper("pedals.2.1.3").Load(first) == first && keep.Save(other) == Result::kSaved, "changed back is a change too");
+  }
+  const std::string good = read();
+  Check(keeper("pedals.2.1.3").Load(first) == other && said.size() == 2, "the same line: what was chosen counts");
+  TriggerSetting off = other;
+  off.kind = TriggerKind::kOff;
+  Check(ReadTriggerFile(WriteTriggerFile(off, "off"))->setting == off, "off keeps the strengths");
+  Check(ReadTriggerFile(WriteTriggerFile(off, "something = else"))->line == "something = else", "any line");
+  // Another line of a new .pkg or an update. Then the old choice is gone for good.
+  Check(keeper("pedals.2.1.4").Load(TriggerSetting(*ReadTriggers("pedals.2.1.4"))).Now().strengths == TriggerStrengths{2, 1, 4} && !fs::exists(path), "another line is newer");
+  Check(keeper("pedals.2.1.3").Load(first) == first, "and the old choice does not come back");
+  for (size_t size = 0; size < good.size(); ++size) {
+    write(good.substr(0, size));
+    Check(keeper("pedals.2.1.3").Load(first) == first, "half a file");
+  }
+  for (const auto& [from, to] : {std::pair{"triggers 1", "triggers 2"}, {"now gun", "now rifle"}, {"now gun", "now "}, {"feel gun.1.7.0", "feel gun.1.9.0"}, {"feel gun.1.7.0", "feel rifle.1.7.0"}, {"feel gun", "feet gun"}, {"end\n", "end\nend"}, {"feel gun.1.7.0", "feel off"}, {"now gun\n", ""}}) {
+    std::string bad = good;
+    bad.replace(bad.find(from), std::strlen(from), to);
+    write(bad);
+    Check(!ReadTriggerFile(bad) && keeper("pedals.2.1.3").Load(first) == first, std::string("a file with ") + to);
+  }
+  write(std::string(10000, 'x')), Check(keeper("pedals.2.1.3").Load(first) == first, "a long file");
+  auto after = keeper("pedals.2.1.3");
+  Check(after.Load(first) == first && after.Save(other) == Result::kSaved && read() == good, "a damaged file is replaced");
+  // The console can refuse to put a file in the place of another one, or to give one another name at all.
+  SavedTriggers::rename_file = [](const char* from, const char* to) { return fs::exists(to) ? (errno = EPERM, -1) : ::rename(from, to); };
+  Check(after.Save(first) == Result::kSaved && ReadTriggerFile(read())->setting == first, "not in the place of another file");
+  SavedTriggers::rename_file = [](const char*, const char*) { return errno = EPERM, -1; };
+  Check(after.Save(other) == Result::kSaved && read() == good, "no renaming at all");
+  SavedTriggers::rename_file = nullptr;
+  Check(std::distance(fs::directory_iterator(path.parent_path()), {}) == 1, "nothing else is left there");
+  fs::rename(path, path.string() + ".new");
+  Check(keeper("pedals.2.1.3").Load(first) == other, "the program ended just before the new file got its place");
+  fs::remove_all(folder);
+  std::ofstream(folder) << "a file where the folder should be";
+  said.clear();
+  Check(after.Save(first) == Result::kFailed && said.size() == 1, "it cannot be written, and says so");
+  fs::remove(folder);
+  Check(after.Save(first) == Result::kSaved, "the next time it is tried again");
+  fs::remove_all(folder);
+}
+
+int main(int, char** arguments) {
+  CheckCombo();
+  CheckHidden();
+  CheckMoves();
+  CheckFile(arguments[1]);
+  std::puts("trigger menu: all good");
+}

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Keeps what was chosen in the overlay for the triggers, one small file for each game. It lies in /data like the copies of the saves, so it stays when the
+// game is deleted and installed again.
+//
+// The file also has the line of settings.txt that counted when it was written. If the .pkg or an update brings another line, that one is newer and the file goes.
+#pragma once
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "trigger_menu.h"
+
+inline std::string WriteTriggerFile(const TriggerSetting& setting, const std::string& line) {
+  std::string text = "XRecomp360 triggers 1\nline " + line + "\nnow " + (setting.kind == TriggerKind::kOff ? "off" : kTriggerFeels[int(setting.kind) - 1].word) + "\n";
+  for (int i = 0; i < kTriggerFeelCount; ++i) text += "feel " + WriteTriggers({TriggerKind(i + 1), setting.strengths[i]}) + "\n";
+  return text + "end\n";
+}
+
+struct TriggerFile {
+  std::string line;
+  TriggerSetting setting;
+};
+/// Nothing if any part is missing, wrong or not known here. A feel that the file does not have yet keeps its first strengths.
+inline std::optional<TriggerFile> ReadTriggerFile(std::string_view text) {
+  std::vector<std::string_view> lines;
+  for (size_t end; (end = text.find('\n')) != text.npos; text.remove_prefix(end + 1)) lines.push_back(text.substr(0, end));
+  if (!text.empty() || lines.size() < 4 || lines[0] != "XRecomp360 triggers 1" || !lines[1].starts_with("line ") || !lines[2].starts_with("now ") || lines.back() != "end") return std::nullopt;
+  TriggerFile file{std::string(lines[1].substr(5)), {}};
+  const std::string_view word = lines[2].substr(4);
+  bool known = word == "off";
+  for (int i = 0; i < kTriggerFeelCount; ++i) {
+    if (word == kTriggerFeels[i].word) file.setting.kind = TriggerKind(i + 1), known = true;
+  }
+  if (!known) return std::nullopt;
+  for (size_t i = 3; i + 1 < lines.size(); ++i) {
+    if (!lines[i].starts_with("feel ")) return std::nullopt;
+    const auto feel = ReadTriggers(lines[i].substr(5));
+    if (!feel || feel->kind == TriggerKind::kOff) return std::nullopt;
+    file.setting.strengths[int(feel->kind) - 1] = feel->strengths;
+  }
+  return file;
+}
+
+class SavedTriggers {
+ public:
+  using Report = std::function<void(const std::string&)>;
+
+  /// line is what stands behind "triggers=" in settings.txt, whether it is understood or not.
+  SavedTriggers(std::filesystem::path file, std::string line, Report report) : file_(std::move(file)), line_(std::move(line)), report_(std::move(report)) {}
+
+  /// What counts at this start: the file, or first if there is none for this line.
+  TriggerSetting Load(const TriggerSetting& first) {
+    saved_ = first;
+    std::string text;
+    // The new one is all there is if the program ended just before it got its place.
+    if (!Get(file_, text) && !(errno == ENOENT && Get(file_.string() + ".new", text) && ReadTriggerFile(text))) {
+      if (errno != ENOENT) report_("Triggers: " + file_.string() + " cannot be read, " + std::strerror(errno));
+      return first;
+    }
+    const auto file = ReadTriggerFile(text);
+    if (!file) {
+      report_("Triggers: what was changed in the game before is damaged, so settings.txt counts");
+      return first;
+    }
+    if (file->line != line_) {
+      report_("Triggers: settings.txt was changed since they were last changed in the game, so it counts");
+      // Otherwise the old choice would come back with the old line.
+      if (std::remove(file_.c_str()) != 0 && !Put(file_, "")) report_("Triggers: " + file_.string() + " cannot be removed, " + std::strerror(errno));
+      return first;
+    }
+    report_("Triggers: as last changed in the game");
+    return saved_ = file->setting;
+  }
+
+  enum class Result { kSame, kSaved, kFailed };
+  Result Save(const TriggerSetting& setting) {
+    if (setting == saved_) return Result::kSame;
+    std::error_code error;
+    const auto folder = file_.parent_path();
+    std::filesystem::create_directories(folder, error);
+    if (!error) std::filesystem::permissions(folder, std::filesystem::perms(0777), error);  // so that a program for files can delete it
+    const std::string text = WriteTriggerFile(setting, line_);
+    const std::filesystem::path next = file_.string() + ".new";
+    std::string step = "written";
+    bool good = Put(next, text);
+    if (good) {
+      step = "put in its place";
+      good = Rename(next, file_);
+      // The console can refuse to put a file in the place of another one.
+      if (!good) std::remove(file_.c_str()), good = Rename(next, file_);
+      if (!good) good = Put(file_, text);
+    }
+    const int why = errno;
+    std::remove(next.c_str());
+    if (!good) {
+      report_("Triggers: " + file_.string() + " is not " + step + ", " + std::strerror(why));
+      return Result::kFailed;
+    }
+    std::filesystem::permissions(file_, std::filesystem::perms(0666), error);
+    saved_ = setting;
+    return Result::kSaved;
+  }
+
+  /// For the test: takes the place of rename.
+  static inline int (*rename_file)(const char*, const char*) = nullptr;
+
+ private:
+  static bool Rename(const std::filesystem::path& from, const std::filesystem::path& to) { return (rename_file ? rename_file : ::rename)(from.c_str(), to.c_str()) == 0; }
+
+  static bool Get(const std::filesystem::path& path, std::string& text) {
+    errno = 0;
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return false;
+    char part[4096];
+    const size_t size = std::fread(part, 1, sizeof part, file);
+    const bool good = !std::ferror(file);
+    std::fclose(file);
+    text.assign(part, size);
+    return good;
+  }
+  /// Writes it and reads it again.
+  static bool Put(const std::filesystem::path& path, const std::string& text) {
+    errno = 0;
+    FILE* file = std::fopen(path.c_str(), "wb");
+    if (!file) return false;
+    bool good = std::fwrite(text.data(), 1, text.size(), file) == text.size() && std::fflush(file) == 0 && (fsync(fileno(file)) == 0 || errno == EINVAL || errno == ENOTSUP);
+    good = std::fclose(file) == 0 && good;
+    std::string found;
+    return good && Get(path, found) && found == text;
+  }
+
+  std::filesystem::path file_;
+  std::string line_;
+  Report report_;
+  TriggerSetting saved_;
+};

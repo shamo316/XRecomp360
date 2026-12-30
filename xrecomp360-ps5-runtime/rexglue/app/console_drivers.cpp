@@ -26,7 +26,7 @@
 #include "console.h"
 
 ConsoleReport console_report;
-TriggerStrengths trigger_strengths;
+TriggerMenu trigger_menu;
 
 namespace {
 
@@ -201,8 +201,13 @@ class ConsoleInput final : public hid::IInputDriver {
     if (!slot || !Read(*slot, state)) return Gone();
     hid::PadState out;
     const bool in_system_menu = state.buttons & 0x80000000;
-    Feel(*slot, state, in_system_menu ? TriggerStrengths{} : trigger_strengths);
+    TriggerMenu::Answer menu;
+    if (in_system_menu) trigger_menu.Pause();
+    else menu = trigger_menu.Read(Place(*slot), state.buttons, state.trigger[0], state.trigger[1], TriggerMenu::Clock::now());
+    if (menu.try_buzz) slot->feel.Try(TriggerFeel::Clock::now());
+    Feel(*slot, state, in_system_menu ? TriggerChoice{} : trigger_menu.Now());
     if (in_system_menu) return out;  // believed to mean that the system's own menu has the pad
+    if (menu.hidden) return out;  // connected, with nothing pressed
     for (const Button& button : kButtons) {
       if (state.buttons & button.console) out.buttons |= button.pad;
     }
@@ -292,7 +297,10 @@ class ConsoleInput final : public hid::IInputDriver {
     std::fprintf(stderr, "[console] the pad of user place %zu is open, vibration mode 0x%08x\n", place + 1, unsigned(mode));
   }
 
+  int Place(const Slot& slot) const { return int(&slot - slots_.data()); }
+
   void Close(Slot& slot) {
+    trigger_menu.Gone(Place(slot));
     if (slot.handle >= 0) {
       if (slot.speeds.large || slot.speeds.small) Vibrate(slot, {});
       Feel(slot, {}, {});
@@ -311,6 +319,7 @@ class ConsoleInput final : public hid::IInputDriver {
     slot.speeds = {};
     slot.feel = {};
     slot.effects = {};  // a pad that comes back has none
+    trigger_menu.Gone(Place(slot));
     ++revision_;
     return false;
   }
@@ -323,9 +332,9 @@ class ConsoleInput final : public hid::IInputDriver {
   }
 
   /// Tells the pad only what changes. Each call is a message to it.
-  void Feel(Slot& slot, const console::Pad& state, const TriggerStrengths& strengths) {
-    if (!trigger_strengths.Any() || trigger_refusals_ >= 3) return;
-    const console::TriggerEffects effects = slot.feel.At(strengths, state.trigger[0], state.trigger[1], TriggerFeel::Clock::now());
+  void Feel(Slot& slot, const console::Pad& state, const TriggerChoice& choice) {
+    if (trigger_refusals_ >= 3) return;
+    const console::TriggerEffects effects = slot.feel.At(choice, state.trigger[0], state.trigger[1], TriggerFeel::Clock::now());
     if (std::memcmp(effects.effect, slot.effects.effect, sizeof effects.effect) == 0) return;
     const int result = scePadSetTriggerEffect(slot.handle, &effects);
     if (result != 0) {

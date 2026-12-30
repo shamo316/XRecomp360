@@ -94,9 +94,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 if(PS5)
   # ../build.sh links the app, because an installed app needs another start and another C library than the toolkit's compiler adds.
-  add_library(eboot STATIC ${MAIN} console_drivers.cpp console_screen.cpp save_copies.cpp saved_data_place.cpp ${HOOKS} ${GENERATED_SOURCES})
+  add_library(eboot STATIC ${MAIN} console_drivers.cpp console_screen.cpp trigger_overlay.cpp save_copies.cpp saved_data_place.cpp ${HOOKS} ${GENERATED_SOURCES})
 else()
-  add_executable(eboot ${MAIN} console_drivers.cpp console_screen.cpp save_copies.cpp saved_data_place.cpp ${HOOKS} ${GENERATED_SOURCES})
+  add_executable(eboot ${MAIN} console_drivers.cpp console_screen.cpp trigger_overlay.cpp save_copies.cpp saved_data_place.cpp ${HOOKS} ${GENERATED_SOURCES})
   set_target_properties(eboot PROPERTIES SUFFIX ".elf")
   target_compile_options(eboot PRIVATE -fPIC)  # so that the same objects can also be linked as an update, as on the console
   # ../build.sh compiles these for the console, because an update is linked without the first one.

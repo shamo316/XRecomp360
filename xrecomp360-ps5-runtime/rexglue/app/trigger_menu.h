@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The overlay in which the feel of the triggers is changed while a game runs. L1, R1 and the pressed touch pad together open and close it.
+// Here is what the buttons do. console_drivers.cpp gives it every reading of a pad, trigger_overlay.cpp draws it, and saved_triggers.h keeps what was chosen.
+//
+// While it is open the game sees a pad with nothing pressed, and also after that until every button is up. Otherwise the last press would reach it.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+
+#include "trigger_feel.h"
+
+/// Which feel is on, and the strengths of each one, so that changing the feel does not forget those of the other.
+struct TriggerSetting {
+  TriggerKind kind = TriggerKind::kOff;
+  std::array<TriggerStrengths, kTriggerFeelCount> strengths = [] {
+    std::array<TriggerStrengths, kTriggerFeelCount> first;
+    for (int i = 0; i < kTriggerFeelCount; ++i) first[i] = kTriggerFeels[i].first;
+    return first;
+  }();
+
+  TriggerSetting() = default;
+  explicit TriggerSetting(const TriggerChoice& choice) : kind(choice.kind) {
+    if (kind != TriggerKind::kOff) Strengths() = choice.strengths;
+  }
+  TriggerStrengths& Strengths() { return strengths[int(kind) - 1]; }  // not when it is off
+  TriggerChoice Now() const { return kind == TriggerKind::kOff ? TriggerChoice{} : TriggerChoice{kind, strengths[int(kind) - 1]}; }
+  bool operator==(const TriggerSetting&) const = default;
+};
+
+class TriggerMenu {
+ public:
+  using Clock = std::chrono::steady_clock;
+  static constexpr uint32_t kL1 = 0x400, kR1 = 0x800, kTouchPad = 0x100000, kCircle = 0x2000, kUp = 0x10, kRight = 0x20, kDown = 0x40, kLeft = 0x80;
+  static constexpr uint32_t kCombo = kL1 | kR1 | kTouchPad;
+  static constexpr uint32_t kEveryButton = 0x10FFFE;  // the other bits are not known to be buttons
+  static constexpr uint8_t kPressed = 30;             // from here on a trigger counts as pressed, as in the Xbox 360's own library
+  static constexpr int kRows = 4, kPads = 4;
+  static constexpr std::chrono::milliseconds kFirstWait{400}, kNextWait{120};
+
+  struct Answer {
+    bool hidden = false;  // the game gets a pad with nothing pressed
+    bool try_buzz = false;
+  };
+
+  void Set(const TriggerSetting& setting) {
+    std::lock_guard guard(mutex_);
+    setting_ = setting;
+  }
+  TriggerChoice Now() const {
+    std::lock_guard guard(mutex_);
+    return setting_.Now();
+  }
+
+  /// One reading of a pad. Only the pad that opened the overlay is used in it, and the game goes on seeing the others.
+  Answer Read(int pad, uint32_t buttons, uint8_t l2, uint8_t r2, Clock::time_point now) {
+    buttons &= kEveryButton;
+    Pad& one = pads_[pad];
+    const uint32_t pressed = buttons & ~one.buttons;
+    one.buttons = buttons;
+    if (!(buttons & kCombo)) one.may_open = true;
+    const bool combo = one.may_open && (buttons & kCombo) == kCombo;
+    if (combo) one.may_open = false;
+    if (owner_ != pad) {
+      if (combo && owner_ < 0) {
+        Open(pad);
+        return {.hidden = true};
+      }
+      if (one.waits && !buttons && l2 < kPressed && r2 < kPressed) one.waits = false;
+      return {.hidden = one.waits};
+    }
+    Answer answer{.hidden = true};
+    if (combo || pressed & kCircle) Close();
+    else answer.try_buzz = Move(buttons, pressed, now);
+    return answer;
+  }
+
+  /// The system's own menu has the pad, or the pad is gone. What was held does not go on.
+  void Pause() { direction_ = 0; }
+  void Gone(int pad) {
+    if (owner_ == pad) Close();
+    pads_[pad] = {};
+  }
+
+  // ---- For the threads that draw and save
+
+  struct View {
+    int row;
+    TriggerSetting setting;
+  };
+  bool is_open() const { return open_.load(std::memory_order_relaxed); }
+  std::optional<View> Look() const {
+    std::lock_guard guard(mutex_);
+    if (!open_) return std::nullopt;
+    return View{row_, setting_};
+  }
+  /// How often it was opened and closed, and what is chosen now.
+  struct News {
+    unsigned opened = 0, closed = 0;
+    TriggerSetting setting;
+  };
+  News Ask() const {
+    std::lock_guard guard(mutex_);
+    return {opened_, closed_, setting_};
+  }
+
+ private:
+  struct Pad {
+    uint32_t buttons = 0;
+    bool may_open = true;  // the three buttons were all up since the last time
+    bool waits = false;    // until everything is up
+  };
+
+  void Open(int pad) {
+    std::lock_guard guard(mutex_);
+    owner_ = pad;
+    pads_[pad].waits = true;
+    direction_ = 0;
+    row_ = 0;
+    ++opened_;
+    open_ = true;
+  }
+  void Close() {
+    std::lock_guard guard(mutex_);
+    owner_ = -1;
+    ++closed_;
+    open_ = false;
+  }
+
+  /// Returns true if the strength of the buzz changed.
+  bool Move(uint32_t buttons, uint32_t pressed, Clock::time_point now) {
+    constexpr uint32_t kDirections[] = {kUp, kDown, kLeft, kRight};
+    uint32_t go = 0;
+    for (const uint32_t direction : kDirections) {
+      if (pressed & direction) go = direction;
+    }
+    if (go) {
+      direction_ = go;
+      next_ = now + kFirstWait;
+    } else if (direction_ && !(buttons & direction_)) {
+      direction_ = 0;
+    } else if (direction_ && now >= next_) {
+      // The feel does not run through while the button is held.
+      if (row_ != 0 || direction_ == kDown) go = direction_;
+      next_ = now + kNextWait;
+    }
+    if (!go) return false;
+    std::lock_guard guard(mutex_);
+    const int step = go == kDown || go == kRight ? 1 : -1;
+    if (go == kUp || go == kDown) {
+      row_ = std::clamp(row_ + step, 0, setting_.kind == TriggerKind::kOff ? 0 : kRows - 1);  // nothing to change below while it is off
+      return false;
+    }
+    if (row_ == 0) {
+      setting_.kind = TriggerKind(std::clamp(int(setting_.kind) + step, 0, kTriggerFeelCount));
+      return false;
+    }
+    TriggerStrengths& strengths = setting_.Strengths();
+    uint8_t& strength = row_ == 1 ? strengths.l2 : row_ == 2 ? strengths.r2 : strengths.buzz;
+    const uint8_t before = strength;
+    strength = uint8_t(std::clamp(strength + step, 0, 8));
+    return row_ == 3 && strength != before;
+  }
+
+  // Only the thread that reads the pads uses these. ReXGlue makes one such call at a time.
+  std::array<Pad, kPads> pads_;
+  int owner_ = -1;
+  uint32_t direction_ = 0;
+  Clock::time_point next_{};
+
+  mutable std::mutex mutex_;  // for what the other threads look at
+  TriggerSetting setting_;
+  int row_ = 0;
+  unsigned opened_ = 0, closed_ = 0;
+  std::atomic<bool> open_ = false;
+};

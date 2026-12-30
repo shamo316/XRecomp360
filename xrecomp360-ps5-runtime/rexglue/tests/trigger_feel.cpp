@@ -7,7 +7,7 @@
 
 using namespace std::chrono_literals;
 
-constexpr TriggerStrengths kPedals{.brake = 2, .throttle = 1, .buzz = 3};  // what the app begins with
+constexpr TriggerChoice kPedals{TriggerKind::kPedals, {.l2 = 2, .r2 = 1, .buzz = 3}};  // what the app begins with
 
 static void Check(bool good, const char* what) {
   if (good) return;
@@ -58,9 +58,9 @@ int main() {
     // Each strength reaches its own effect, and 0 takes only that one away.
     const auto at = [&](TriggerStrengths strengths) {
       TriggerFeel feel;
-      feel.At(strengths, 255, 0, start);
+      feel.At({TriggerKind::kPedals, strengths}, 255, 0, start);
       feel.Motors(255, 0);
-      return feel.At(strengths, 255, 0, start + 16ms);  // a hit while L2 is held
+      return feel.At({TriggerKind::kPedals, strengths}, 255, 0, start + 16ms);  // a hit while L2 is held
     };
     auto effects = at({8, 7, 6});
     Check(shakes(effects.effect[0]) && effects.effect[0].values[1] == 6 && resists(effects.effect[1], 2, 7), "every strength in its own place");
@@ -76,14 +76,38 @@ int main() {
     Check(!effects.effect[0].mode && !effects.effect[1].mode, "nothing at all");
   }
   {
+    const TriggerChoice gun{TriggerKind::kGun, {2, 4, 3}};
+    TriggerFeel feel;
+    auto effects = feel.At(gun, 0, 0, start);
+    Check(resists(effects.effect[0], 2, 2), "aiming");
+    Check(effects.effect[1].mode == console::kTriggerGivesWay && effects.effect[1].values[0] == 4 && effects.effect[1].values[1] == 6 && effects.effect[1].values[2] == 4, "a trigger that gives way");
+    feel.Motors(255, 0);
+    effects = feel.At(gun, 0, 255, start + 16ms);
+    Check(resists(effects.effect[0], 2, 2) && shakes(effects.effect[1]), "a shot");
+    effects = TriggerFeel().At({TriggerKind::kGun, {0, 0, 3}}, 255, 255, start);
+    Check(!effects.effect[0].mode && !effects.effect[1].mode, "0 leaves out each one");
+  }
+  {
+    TriggerFeel feel;
+    feel.Try(start);
+    auto effects = feel.At(kPedals, 0, 0, start + 1ms);
+    Check(shakes(effects.effect[0]) && shakes(effects.effect[1]) && effects.effect[0].values[1] == 3, "a buzz to try, without holding anything");
+    effects = feel.At(kPedals, 0, 0, start + 160ms);
+    Check(resists(effects.effect[0], 2, 2) && resists(effects.effect[1], 2, 1), "which is short");
+    feel.Try(start + 1s);
+    Check(!shakes(feel.At({TriggerKind::kPedals, {2, 1, 0}}, 0, 0, start + 1s).effect[0]), "and not there with 0");
+    feel.Try(start + 2s);
+    Check(!feel.At({}, 0, 0, start + 2s).effect[0].mode, "nor when it is off");
+  }
+  {
     const auto reads = [](std::string_view text, int brake, int throttle, int buzz) {
       const auto read = ReadTriggers(text);
-      return read && read->brake == brake && read->throttle == throttle && read->buzz == buzz;
+      return read && read->strengths.l2 == brake && read->strengths.r2 == throttle && read->strengths.buzz == buzz && WriteTriggers(*read) == text;
     };
     Check(reads("pedals.2.1.3", 2, 1, 3) && reads("pedals.8.0.8", 8, 0, 8) && reads("pedals.0.8.0", 0, 8, 0), "three numbers");
-    Check(reads("off", 0, 0, 0) && reads("pedals.0.0.0", 0, 0, 0) && !ReadTriggers("off")->Any() && !ReadTriggers("pedals.0.0.0")->Any() && ReadTriggers("pedals.0.0.1")->Any(), "off");
+    Check(reads("off", 0, 0, 0) && reads("pedals.0.0.0", 0, 0, 0) && reads("gun.2.4.3", 2, 4, 3) && ReadTriggers("gun.2.4.3")->kind == TriggerKind::kGun && ReadTriggers("pedals.2.4.3")->kind == TriggerKind::kPedals && !ReadTriggers("off")->Any() && !ReadTriggers("pedals.0.0.0")->Any() && ReadTriggers("pedals.0.0.1")->Any(), "off");
     for (const char* bad : {"", "pedals", "pedals.", "pedals.2.1", "pedals.2.1.", "pedals.2.1.3.", "pedals.2.1.3.4", "pedals.9.1.3", "pedals.2.9.3", "pedals.2.1.9", "pedals.10.1.3", "pedals.02.1.3", "pedals.-1.1.3",
-                            "pedals.2..3", "pedals.a.1.3", "pedals 2 1 3", "pedals,2,1,3", "pedals.2.1.3 ", " pedals.2.1.3", "Pedals.2.1.3", "OFF", "on", "off.2.1.3", "pedalsX2.1.3"})
+                            "pedals.2..3", "pedals.a.1.3", "pedals 2 1 3", "pedals,2,1,3", "pedals.2.1.3 ", " pedals.2.1.3", "Pedals.2.1.3", "OFF", "on", "off.2.1.3", "pedalsX2.1.3", "gun", "gun.2.4", "gun.2.4.9", "gun.2.4.3.1", "rifle.2.4.3"})
       Check(!ReadTriggers(bad), bad);
   }
   std::puts("trigger feel: all good");
