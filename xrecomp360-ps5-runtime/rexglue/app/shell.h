@@ -189,8 +189,13 @@ void WriteCalls() {
 void OnCrash(int number, siginfo_t* info, void* context) {
   const auto& r = rex::platform::detail::RegistersOf(context);
   const auto start = reinterpret_cast<uintptr_t>(__image_start), end = reinterpret_cast<uintptr_t>(__text_end);
-  // A second crash, such as one in this function, ends the program at once.
-  for (int other : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP}) signal(other, SIG_DFL);
+  // A second crash of this thread, such as one in this function, ends the program at once. The other threads go on meanwhile: their writes to
+  // watched memory arrive as the same signal and are no crash, so the handlers stay. One that crashes too waits here for the end.
+  static std::atomic<pthread_t> crashed = nullptr;
+  if (pthread_t none = nullptr; !crashed.compare_exchange_strong(none, pthread_self())) {
+    if (none == pthread_self()) EndNow();
+    for (;;) std::this_thread::sleep_for(1s);
+  }
   char text[200];
   WriteLine(text, std::snprintf(text, sizeof text, "CRASH signal %d at +%lx (%lx), address %p, error %lx\n", number, (unsigned long)(r.mc_rip - start),
                                 (unsigned long)r.mc_rip, info->si_addr, (unsigned long)r.mc_err));
