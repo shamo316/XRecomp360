@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* A small update offers the console's loader its first function. The table is found by its first words, but the converter wants to see a name. */
+{ global: module_start; update_table; local: *; };

@@ -10,6 +10,7 @@
 #define KEEP_LOGS 4  // game.log.1 is the run before
 #include "shader_copies.h"
 #include "shell.h"
+#include "update_notes.h"
 #include "what_runs.h"
 
 #include <rex/kernel/fault_counts.h>
@@ -154,7 +155,8 @@ void SayLargeUses() {
       mb(cache.memory_bytes), mb(cache.file_bytes), cache.file_error ? (", which stopped with error " + std::to_string(cache.file_error)).c_str() : "");
 }
 
-/// settings.txt lies next to the game's folder. The Mac app writes it when it makes the package, so a change needs no new build.
+/// settings.txt lies next to the game's folder. The app writes it when it makes the package, so a change needs no new build. An update brings one of its
+/// own, which takes the place of the whole file: a line that is missing there is off, whatever the package says.
 /// Besides hold_at_30 it holds settings of ReXGlue, such as runtime.protect_zero=false. They are returned as words for its command line.
 std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
   std::vector<std::string> words = {"--gpu.xenos.readback_resolve=auto",  // gives back what the game reads, and nothing else
@@ -170,7 +172,7 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder) {
                                     "--gpu.vulkan.force_expand_rectangle_lists_in_vs=true", "--gpu.vulkan.force_expand_point_sprites_in_vs=true",
                                     "--gpu.vulkan.force_convert_quad_lists_to_triangle_lists=true",
                                     "--gpu.xenos.ps5_button_icons=true", "--gpu.xenos.ps5_button_icons_file=" DATA_FOLDER "/ps5-buttons.txt"};
-  FILE* file = std::fopen((folder / "settings.txt").c_str(), "r");
+  FILE* file = std::fopen(update_settings_file ? update_settings_file : (folder / "settings.txt").c_str(), "r");
   if (!file) return words;
   char text[200];
   while (std::fgets(text, sizeof text, file)) {
@@ -258,15 +260,21 @@ void RunGame(const char* argument) {
     Notify("the game's files are missing, copy the whole folder again");
     return;
   }
+  if (MakeUpdateFolder(UPDATE_FOLDER, APP_ID)) Say("Updates for this game go into " UPDATE_FOLDER "/" APP_ID);
+  else Say("The folder for updates cannot be made: " UPDATE_FOLDER "/" APP_ID);
   std::atomic<bool> ended = false;
   const std::filesystem::path kept_shaders = std::filesystem::path(COPIES_FOLDER).parent_path() / "shaders";
   ShaderCopies shaders(DATA_FOLDER "/user/cache/shaders/shareable", kept_shaders, FindTitleId(folder), [](const std::string& text) { Say("%s", text.c_str()); });
   shaders.Begin();
   if (shaders.IsLongStart()) Notify("this first start prepares the effects and takes up to a minute, the next ones should be shorter");
   WhatRuns what_runs;
+  PictureWatch picture_watch;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
     for (int tenths = 1; !ended; ++tenths) {
       std::this_thread::sleep_for(100ms);
+      unsigned pictures = 0;
+      for (const auto& some : rex::gpu::vulkan::picture_counts.times) pictures += some;
+      if (picture_watch.Look(pictures) && update_report.result == kUpdateRuns) update_worked(), Say("Update %u has shown pictures for five seconds, so it counts as good", update_build);
 #ifdef __PROSPERO__
       // Until the shaders from before are made the screen would only be black. That can take most of a minute after an update of the driver.
       if (static bool hidden = false; !hidden && (rex::gpu::vulkan::picture_counts.storage_is_ready || tenths >= 1200)) {
@@ -327,6 +335,8 @@ int main(int argc, char** argv) {
 #define APP_PLATFORM "Mac"
 #endif
   Say("Program made with version " APP_VERSION " of the " APP_PLATFORM " app");
+  Say("%s", UpdateLine(update_report, update_build).c_str());
+  if (const std::string why = WhyNoUpdate(update_report); !why.empty() && update_report.result != kUpdateOlder) Notify(("the update was not used: " + why).c_str());
   WatchForCrashes();
   say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());

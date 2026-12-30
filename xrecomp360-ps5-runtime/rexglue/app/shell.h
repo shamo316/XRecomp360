@@ -42,6 +42,7 @@
 #include "place_names.h"
 #include "save_copies.h"
 #include "saved_data_place.h"
+#include "update.h"
 
 #include GAME_INIT_HEADER
 #if __has_include("app_title.h")
@@ -58,7 +59,7 @@
 #include <unwind.h>
 // The program is an installed app. It sees its own folder as /app0, and the system keeps /download0 for it.
 #define DATA_FOLDER "/download0"
-#define NAMES_FILE "/app0/names.bin"
+#define NAMES_FILE update_names_file  // of the installed program or of the update that runs
 #define COPIES_FOLDER "/data/xrecomp360/saves"  // stays when the app is deleted, see save_copies.h
 extern "C" int sceKernelSendNotificationRequest(uint32_t device, void* request, size_t size, int wait);
 extern "C" int sceSystemServiceHideSplashScreen();
@@ -108,6 +109,11 @@ void Say(const char* format, ...) {
     std::fprintf(log_file, "%s\n", line);
     std::fflush(log_file);
   }
+}
+
+/// Which of the two programs this is: the one in the .pkg, or a newer one from the console's storage.
+[[maybe_unused]] std::string WhichProgram() {
+  return update_report.result == kUpdateRuns ? "update " + std::to_string(update_build) : "installed program";
 }
 
 /// Shows a message in the corner of the console's screen.
@@ -443,7 +449,7 @@ void OpenLog([[maybe_unused]] const char* name) {
     if (errors >= 0) dup2(errors, 2), dup2(errors, 1);
     break;
   }
-  Notify(log_file ? "build " BUILD_ID " started" : "build " BUILD_ID " started, but it cannot write a log");
+  Notify((WhichProgram() + " started, build " BUILD_ID + (log_file ? "" : ", but it cannot write a log")).c_str());
 #else
   std::error_code error;
   std::filesystem::create_directories(DATA_FOLDER "/logs", error);

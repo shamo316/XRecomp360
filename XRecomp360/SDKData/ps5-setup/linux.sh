@@ -95,4 +95,16 @@ compiler() { # The same Clang for ARM in the machine's own system. It needs no t
   for name in clang ld.lld llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-config; do [ -x "$folder/bin/$name" ] || { echo "$name for ARM was not installed"; exit 1; }; done
 }
 
-case "$1" in base|packages|sources|toolkit|cxx|rexglue|compiler) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac
+converter() { # A newer converter than the one in PS5_Vulkan: it can also make the module that a small update of a game is. Only its own folder of the source is taken.
+  local folder=/root/ps5-converter name
+  rm -rf "$folder" "$folder.new"; git init -q "$folder.new"; cd "$folder.new"
+  again git fetch -q --depth 1 https://github.com/mpereiraesaa/ps5-native-app-boilerplate "$CONVERTER_COMMIT"
+  [ "$(git rev-parse FETCH_HEAD)" = "$CONVERTER_COMMIT" ] || { echo "The converter is not at the expected commit"; exit 1; }
+  mkdir source; git archive FETCH_HEAD tooling/native | tar xf - -C source --strip-components 2; rm -rf .git
+  [ "$(cd source && cat $CONVERTER_FILES | sha256sum | cut -d' ' -f1)" = "$CONVERTER_SHA256" ] || { echo "The converter's source is not the expected one"; exit 1; }
+  for name in source/*; do case " $CONVERTER_FILES " in *" ${name#source/} "*) ;; *) rm -rf "$name" ;; esac; done
+  clang++-20 -std=c++20 -O2 source/*.cpp -lz -o module-tool
+  mv "$folder.new" "$folder"; echo "The converter for small updates is ready"
+}
+
+case "$1" in base|packages|sources|toolkit|cxx|rexglue|compiler|converter) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac
