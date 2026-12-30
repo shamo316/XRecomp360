@@ -127,14 +127,14 @@ import Testing
         #expect(output.pedals == nil, "The triggers are free unless somebody chooses pedals")
         try output.setPedals(.init())
         try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
-        #expect(try String(contentsOf: settings, encoding: .utf8).split(separator: "\n").contains("triggers=pedals.2.1.3"))
-        #expect(output.pedals == .init(brake: 2, throttle: 1, buzz: 3))
+        #expect(try String(contentsOf: settings, encoding: .utf8).split(separator: "\n").contains("triggers=pedals.2.2.5"))
+        #expect(output.pedals == .init(brake: 2, throttle: 2, buzz: 5))
         try output.setPedals(nil)
         #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind here too")
     }
 
     @Test func readsTheStrengthsAsThePS5ProgramDoes() {
-        for (text, pedals) in [("pedals.2.1.3", RacingPedals()), ("pedals.8.0.8", .init(brake: 8, throttle: 0, buzz: 8)), ("pedals.0.0.0", .init(brake: 0, throttle: 0, buzz: 0))] {
+        for (text, pedals) in [("pedals.2.2.5", RacingPedals()), ("pedals.2.1.3", .init(brake: 2, throttle: 1, buzz: 3)), ("pedals.8.0.8", .init(brake: 8, throttle: 0, buzz: 8)), ("pedals.0.0.0", .init(brake: 0, throttle: 0, buzz: 0))] {
             #expect(RacingPedals(setting: text) == pedals && pedals.setting == text)
         }
         for text in [nil, "", "off", "pedals", "pedals.2.1", "pedals.2.1.3.4", "pedals.9.1.3", "pedals.10.1.3", "pedals.2..3", "pedals.-1.1.3", "Pedals.2.1.3", "pedals.2.1.3 "] {

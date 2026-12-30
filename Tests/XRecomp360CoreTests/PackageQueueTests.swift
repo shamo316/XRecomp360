@@ -182,7 +182,7 @@ struct KeptQueueTests {
         queue.add([GameDisc(url: url("two"), number: 2, count: 2, game: "A 1", program: "x")])
         let two = try #require(queue.items.last).id
         queue.goWithoutDiscs(two)
-        queue.set(.init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 4)), for: two)
+        queue.set(.init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 4, throttle: 1, buzz: 3)), for: two)
         queue.rename(two, "Second Disc")
         queue.start()
         queue.finish(queue.startNext()!.id, .done(url("pkg")))

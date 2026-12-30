@@ -68,7 +68,7 @@ struct PS5UpdateTests {
         try await makePackage(project, kit)
         #expect(output.updateRefusal(project.gameSource) == nil && output.lastUpdate == nil && output.update == nil)
         #expect(!output.hasGame, "The unpacked game is gone, and an update does not need it")
-        try output.apply(.init(showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 5, throttle: 0)))
+        try output.apply(.init(showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 5, throttle: 0, buzz: 3)))
         let before = try await sandbox.snapshot(output.app), package = try Data(contentsOf: #require(output.package))
         let run = try await makeUpdate(project, kit)
         #expect(run.isCleanSuccess && run.summary?.hasPrefix("Update 2,") == true, "\(run)")

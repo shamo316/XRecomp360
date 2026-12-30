@@ -161,7 +161,7 @@ It also looks for problems that a setting of ReXGlue helps with, and writes the 
 
 ## Settings and known problems
 
-`settings.txt` in the `ps5` folder of the project has one `name=value` in each line: `hold_at_30=1`, `triggers=pedals.2.1.3`, or a setting of ReXGlue whose name begins with `gpu.` or `runtime.`. The app copies it into the package, and the program reads it at the start. A new setting needs a new package, not a new build. A program that was built before this was added knows only `hold_at_30`.
+`settings.txt` in the `ps5` folder of the project has one `name=value` in each line: `hold_at_30=1`, `triggers=pedals.2.2.5`, or a setting of ReXGlue whose name begins with `gpu.` or `runtime.`. The app copies it into the package, and the program reads it at the start. A new setting needs a new package, not a new build. A program that was built before this was added knows only `hold_at_30`.
 
 `triggers=pedals.B.T.Z` lets a DualSense push back like the pedals of a car. B is the strength of the brake on L2, T of the throttle on R2, and Z of the short buzz when the game's vibration jumps, each a digit from 0 to 8. With 0 an effect does not exist. `triggers=off`, no line, or a line that is written in another way turns all of it off, and `game.log` says which it was. A game of the Xbox 360 knows nothing of this, so it is chosen for each game by hand.
 
