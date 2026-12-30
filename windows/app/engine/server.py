@@ -235,7 +235,7 @@ class App:
                 rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs),
                              "add_ons": [{"file": os.path.basename(one["path"]), "name": one["name"], "size": one["size"], "path": to_windows(one["path"])} for one in p.add_ons], "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1",
-                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p), "result": entry.get("result") and to_windows(entry["result"])})
+                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "triggers": library.pedals(p.settings.get("triggers")), "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p), "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
                     "ps5": self.config.get("ps5", ""), "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
@@ -558,6 +558,7 @@ class App:
                 p, entry = self.project(body["id"]), self.entry(body["id"])
                 if entry["state"] in ("running", "waiting"):
                     raise AppError("The game is being made", suggestion="Cancel it first, then change it.")
+                triggers = library.triggers_line(body.get("triggers"))  # a wrong one changes nothing
                 if "name" in body:
                     title = " ".join(str(body["name"]).split())
                     if not title or len(title) > 100:
@@ -576,6 +577,8 @@ class App:
                     p.set("gpu.anisotropic_override", "5" if body["sharp"] else None)
                 if "edges" in body:
                     p.set("gpu.xenos.swap_post_effect", "fxaa" if body["edges"] else None)
+                if "triggers" in body:
+                    p.set("triggers", triggers)
             self.changed()
         elif name == "remove":
             with self.change:

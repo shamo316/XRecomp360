@@ -2,7 +2,7 @@
 import json, os, re, threading, uuid
 
 import disc
-from base import NATIVE, STATE, read_json, write_json
+from base import NATIVE, STATE, AppError, read_json, write_json
 
 lock = threading.RLock()
 
@@ -13,6 +13,21 @@ def standard_app_id(project_id):
     for byte in uuid.UUID(project_id).bytes:
         number = (number ^ byte) * 1099511628211 % (1 << 64)
     return f"PPSA{90000 + number % 9000}"
+
+
+def pedals(line):
+    """The strengths of brake, throttle and buzz in the line `triggers` of settings.txt, or None for all that the PS5 program takes as off."""
+    found = re.fullmatch(r"pedals\.([0-8])\.([0-8])\.([0-8])", line or "")
+    return found and [int(number) for number in found.groups()]
+
+
+def triggers_line(strengths):
+    """The line for three strengths, or None to turn the triggers off."""
+    if strengths is None:
+        return None
+    if not isinstance(strengths, list) or len(strengths) != 3 or not all(type(number) is int and 0 <= number <= 8 for number in strengths):
+        raise AppError("The strengths of the triggers must be numbers from 0 to 8")
+    return "pedals." + ".".join(map(str, strengths))
 
 
 class Project:
