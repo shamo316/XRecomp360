@@ -338,7 +338,7 @@ int main(int argc, char** argv) {
   Say("%s", UpdateLine(update_report, update_build).c_str());
   if (const std::string why = WhyNoUpdate(update_report); !why.empty() && update_report.result != kUpdateOlder) Notify(("the update was not used: " + why).c_str());
   WatchForCrashes();
-  say_threads = WhatRuns::SayNow;
+  crash_setup.say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayCostOfClock();
   SayMemory();

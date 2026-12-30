@@ -28,6 +28,9 @@ cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAK
   -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DPS5_FILES_ON_LINUX=ON -DREXSDK_DIR="$WORK/sdk" -DGENERATED_DIR="$GENERATED" -DGAME_NAME="$GAME" -DBUILD_ID=linux -DMAIN="${MAIN:-main.cpp}" -DHOOKS="$HOOKS" \
   -DLD_LLD=ld.lld-20 -DLLVM_NM=llvm-nm-20 -DLLVM_OBJCOPY=llvm-objcopy-20
 ninja -C "$WORK/build" eboot
+rm -rf "$WORK/crashes"; mkdir "$WORK/crashes"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -msse4.1 -I"$WORK/sdk/src" -isystem "$WORK/sdk/include" -isystem "$WORK/build/sdk/include" -isystem "$WORK/sdk/thirdparty/simde" "$HERE/tests/crash_report.cpp" -o "$WORK/cr" -Wl,--start-group "$WORK"/sdk/out/linux-amd64/*.a -Wl,--end-group -lpthread -ldl
+"$WORK/cr" "$WORK/crashes"
 [ "$KEEP_SAVES" ] || rm -rf /tmp/recompforge  # with it, what an earlier run saved is still there
 rm -rf "$WORK/run"; mkdir -p "$WORK/run"; cp "$WORK/build/eboot.elf" "$WORK/run/"
 if [ "$MAIN" ]; then

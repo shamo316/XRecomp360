@@ -75,7 +75,8 @@ class WhatRuns {
                 measured / all, waited_us / 1e6, late);
   }
 
-  /// For a crash: the graphics thread's step, and the place of each thread. It takes no lock and no memory.
+  /// For a crash: the graphics thread's step, and the place of each thread. It takes no lock and no memory. The names of the threads are left
+  /// out, because the game gives them and they can be anything.
   static void SayNow(void (*write)(const char* text, int length)) {
     char text[400];
     const auto end = [&](int size) { write(text, std::min<int>(size, sizeof text - 1)); };
@@ -87,11 +88,13 @@ class WhatRuns {
         rex::kernel::ThreadNow now;
         if (!rex::kernel::thread_activity.GetNow(i, now) || now.is_caller != caller) continue;
         if (!caller && !now.start) continue;  // a thread of ReXGlue, which only marks what the log counts
-        for (char& c : now.name) if (c && (c < ' ' || c > '~')) c = '?';
-        now.name.back() = 0;
         const size_t doing = size_t(now.doing);
-        int size = std::snprintf(text, sizeof text, "%s %u from %08X %s: %s", caller ? "Crashed in thread" : "  thread", now.id, now.start, now.name.data(), doing < kDoings ? kDoingNames[doing] : "?");
-        for (size_t n = 0; n < now.calls.size() && now.calls[n] && size < 380; ++n) size += std::snprintf(text + size, sizeof text - size_t(size), "%s%08X", n ? "<" : " in ", now.calls[n]);
+        // The first call is a register of the thread and can hold anything. A game's code lies in this range.
+        const auto is_code = [](unsigned address) { return address >= 0x82000000 && address < 0xA0000000 && !(address & 3); };
+        int size = std::snprintf(text, sizeof text, "%s %u from %08X: %s", caller ? "Crashed in thread" : "  thread", now.id, is_code(now.start) ? now.start : 0, doing < kDoings ? kDoingNames[doing] : "?");
+        for (size_t n = 0; n < now.calls.size() && now.calls[n] && size < 380; ++n) {
+          size += std::snprintf(text + size, sizeof text - size_t(size), is_code(now.calls[n]) ? "%s%08X" : "%s?", n ? "<" : " in ", now.calls[n]);
+        }
         if (size < 399) size += std::snprintf(text + size, sizeof text - size_t(size), "\n");
         end(size);
       }
