@@ -21,6 +21,6 @@ cp "$WORK/build/xexinfo.exe" "$WORK"/src/out/win-amd64/rexglue.exe "$WORK"/src/o
 (cd "$HERE" && $NAME-windres utf8.rc -o "$WORK/utf8.o")
 $NAME-clang++ -std=c++20 -O2 -static -I"$HERE/shim" -ffile-prefix-map="$NATIVE=." "$NATIVE/native_app_builder.cpp" "$NATIVE/self_container.cpp" "$NATIVE/elf_object.cpp" "$NATIVE/sce_module_writer.cpp" "$WORK/utf8.o" -o "$OUT/ps5-native-tool.exe"
 # The newer converter, which can also make the module of a small update.
-$NAME-clang++ -std=c++20 -O2 -static -I"$HERE/shim" -ffile-prefix-map="$MODULE=." "$MODULE"/*.cpp "$WORK/utf8.o" -o "$OUT/ps5-module-tool.exe"
+$NAME-clang++ -std=c++20 -O2 -static -I"$HERE/shim" -ffile-prefix-map="$MODULE=." $(for name in elf_object native_app_builder sce_module_writer self_container; do echo "$MODULE/$name.cpp"; done) "$WORK/utf8.o" -o "$OUT/ps5-update-tool.exe"
 for file in "$OUT"/*.exe "$OUT"/*.dll; do $NAME-strip "$file"; ! strings -a "$file" | grep -qF "$HOME" || { echo "$file names a folder of this computer"; exit 1; }; done
 echo "Ready: $OUT"; ls "$OUT"

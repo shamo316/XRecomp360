@@ -143,7 +143,8 @@ def default_output():
     return os.path.join(folder, "XRecomp360")
 
 
-def busy(on):
+def busy(on, tell=True):
     """Keeps the PC awake while it works: ES_CONTINUOUS, with ES_SYSTEM_REQUIRED. The screen may still turn off. Windows counts it for the thread that calls."""
     ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if on else 0x80000000))
-    say(f"busy {int(on)}")
+    if tell:
+        say(f"busy {int(on)}")

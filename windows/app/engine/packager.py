@@ -2,7 +2,7 @@
 that each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong."""
 import binascii, hashlib, json, os, re, shutil, sys, time
 
-import disc, gameversion, manifest, smallupdate, tile
+import disc, gameupdates, gameversion, manifest, tile
 from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, Job, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
 from codecheck import Check
 
@@ -77,7 +77,7 @@ class Packager:
     def __init__(self, project, job, event, output, ask_free=None):
         """`event(kind, value)` gets step, note, activity and line. `output` is the folder for the finished package. `ask_free` tells the free bytes of the disk."""
         self.project, self.job, self.event, self.output = project, job, event, output
-        self.is_update, self.program = False, None  # the program that is being made, see smallupdate.py
+        self.is_update, self.program = False, None  # the program that is being made, see gameupdates.py
         self.free = ask_free or (lambda: shutil.disk_usage(STATE).free)
         os.makedirs(project.logs, exist_ok=True)
         self.log_path = os.path.join(project.logs, f"{stamp()}.log")
@@ -100,7 +100,7 @@ class Packager:
         return run(command, self.job, seen, cwd, env, self.log)
 
     def make(self, is_update=False):
-        """Gives back the finished .pkg, or with `is_update` what the record of smallupdate.py keeps about a new update for the last one."""
+        """Gives back the finished .pkg, or with `is_update` the folder of a new small update for the last one."""
         p, self.is_update = self.project, is_update
         self.log.write(f"XRecomp360 for Windows {version()}, {p.name}, {p.app_id}, title {p.title_id}{', small update' if is_update else ''}\n")
         try:
@@ -160,12 +160,14 @@ class Packager:
             programs = disc.add_on_programs(one["path"])
             if programs:
                 self.note("warning", f"The add-on “{one['name']}” holds program code ({listed(programs)}), which the app does not translate. It will probably not work, and the game may stop when it starts it.")
-        self.program = smallupdate.next_program(p.app_id, infos[0])
+        self.program = gameupdates.next_program(p.app_id, infos[0])
         if self.is_update:
-            smallupdate.require_fit(p.app_id, self.program)  # before the long part
+            gameupdates.require(p, self.program)
         else:
             self.disc_warnings(infos[0])
         self.find_modules(infos[0])
+        if self.is_update:
+            gameupdates.require(p, self.program, self.checksums())  # before the long part
         self.known_fixes(infos[0])
 
     def need_space(self):
@@ -556,7 +558,7 @@ class Packager:
         env = {"PS5_CHECK": f"{TOOLS}/ps5-check", "APP_VERSION": version(), "APP_PLATFORM": "Windows", "NINJA_EXTRA": jobs()}
         if NATIVE:
             command = [sys.executable, "-X", "utf8", f"{APP}/native/build_ps5.py", f"{TOOLS}/parts", f"{TOOLS}/llvm/bin", f"{TOOLS}/host/ps5-native-tool.exe", p.rex, p.rex_name, p.app_id, p.name, os.path.join(p.ps5, "build"), p.ps5]
-            env.update(JOBS=jobs()[2:], BUILD_NUMBER=str(self.program["number"]), TITLE_ID=f"0x{self.program['title']}", GAME_CHECK=f"0x{self.program['game']}")
+            env.update(JOBS=jobs()[2:], BUILD_NUMBER=str(self.program["number"]), TITLE_ID=f"0x{self.program['title_id']}", GAME_CHECK=f"0x{self.program['game']}", MAKER=f"0x{self.program['maker']:x}")
             if self.is_update:
                 remove(self.update_parts)
                 env["UPDATE_OUT"] = self.update_parts
@@ -564,7 +566,6 @@ class Packager:
             self.event("activity", {"text": "Preparing"})
             code, tail = self.tool(command, line, env=env)
             if code == 0 and os.path.isfile(os.path.join(self.update_parts, "update.prx") if self.is_update else os.path.join(p.app, "eboot.bin")):
-                smallupdate.keep(p.app_id, last=self.program["number"])
                 return
             errors = [text for text in tail if re.search(r"(fatal )?error: ", text)]
             if attempt == 2 or any(re.match(r".+?:\d+:(\d+:)? (fatal )?error: ", text) for text in errors):
@@ -579,7 +580,6 @@ class Packager:
 
     def finish_update(self):
         p, parts = self.project, self.update_parts
-        packed = smallupdate.require_fit(p.app_id, self.program)
 
         def line(text):
             if text.startswith("=== "):
@@ -591,12 +591,16 @@ class Packager:
             if code or not os.path.isfile(finished):
                 raise self.failed("“Make and check the update” failed", tail[-6:])
             os.makedirs(self.output, exist_ok=True)
-            update = smallupdate.place(p.name, p.app_id, self.program, packed["number"], {"update.prx": finished, "names.bin": os.path.join(parts, "names.bin")}, self.output)
+            self.job.check()
+            packed = gameupdates.require(p, self.program, self.checksums())
+            folder = gameupdates.place(p, self.program, packed["number"], {"update.prx": finished, "names.bin": os.path.join(parts, "names.bin")}, self.output)
         finally:
             remove(parts)
-        smallupdate.keep(p.app_id, update=update)
-        self.log.write(f"Update {update['number']} for the .pkg with program {packed['number']}: {update['folder']}\n")
-        return update
+        self.log.write(f"Update {self.program['number']} for the .pkg with program {packed['number']}\n")
+        return folder
+
+    def checksums(self):
+        return [m["info"]["sha256"] for m in self.modules]
 
     def package(self):
         p = self.project
@@ -628,7 +632,7 @@ class Packager:
         self.event("activity", {"text": COPYING})
         target = self.hand_over(os.path.join(packages, found[0]))
         if NATIVE:
-            smallupdate.keep(p.app_id, packed=self.program)
+            gameupdates.keep_package(p, self.program, self.checksums())
         gameversion.keep(p.app_id, made)  # only now, so that a package that was not finished does not count
         self.log.write(gameversion.text(made) + "\n")
         remove(packages)

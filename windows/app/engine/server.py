@@ -3,7 +3,7 @@ window that chooses a file. It answers only this PC, and only with the key that 
 usage: python3 server.py <port> <address to listen on>, with the key in XR_KEY"""
 import glob, http.server, json, mmap, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time, traceback, urllib.parse, uuid, zipfile
 
-import cleanup, disc, gameversion, library, packager, smallupdate
+import cleanup, disc, gameupdates, gameversion, library, packager, sendtops5
 from base import APP, NATIVE, SDK_VERSION, STATE, AppError, Cancelled, Job, build, end_earlier, hold_children, memory, read_json, remove, size_text, stamp, version, write_json
 
 if NATIVE:
@@ -90,6 +90,7 @@ class App:
         self.revision, self.job, self.now, self.lines = 1, None, None, []
         self.setup_error, self.wants_setup, self.cleaning = None, False, False
         self.requests, self.answers, self.open_request = [], {}, None
+        self.sending, self.sender = {}, None  # small updates on their way to the PS5, by project, and the one that is sent now
         self.windows = {"seen": None, "free": None, "disk": None}
         self.config = read_json(f"{STATE}/settings.json", {})
         self.updates = update.Updates(self, lambda file: desktop.say(f"install {file}")) if NATIVE else None
@@ -219,7 +220,7 @@ class App:
                 self.now, self.job = None, None
             self.save()
             if NATIVE and not any(e["state"] == "waiting" for e in self.queue):
-                desktop.busy(False)
+                desktop.busy(False, tell=self.sender is None)
 
     # What the page asks for
 
@@ -234,22 +235,69 @@ class App:
                 rows.append({**entry, "name": p.name, "app_id": p.app_id, "title_id": p.title_id, "path": [to_windows(d["path"]) for d in p.discs], "missing": disc.missing_discs(p.discs),
                              "add_ons": [{"file": os.path.basename(one["path"]), "name": one["name"], "size": one["size"], "path": to_windows(one["path"])} for one in p.add_ons], "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1",
-                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, "takes_updates": NATIVE and "packed" in smallupdate.record(p.app_id), "ready_update": self.ready_update(p) if entry["state"] == "done" else None, "result": entry.get("result") and to_windows(entry["result"])})
+                             "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p), "result": entry.get("result") and to_windows(entry["result"])})
             return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
-                    "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
+                    "ps5": self.config.get("ps5", ""), "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
 
     def made(self, p):
         made = gameversion.of(p.app_id)
         return {"text": gameversion.text(made), "hint": gameversion.hint(made, version())}
 
-    def ready_update(self, p):
-        found = NATIVE and smallupdate.ready(p.app_id)
-        return {"number": found["number"], "size": found["size"], "folder": to_windows(found["folder"]), "place": smallupdate.FOLDER} if found else None
+    def about_updates(self, p):
+        """What the page Game Updates shows about a game. It lists those of which a .pkg was made at some time."""
+        if not NATIVE or not (gameversion.record().get(p.app_id) or gameupdates.record(p.app_id)):
+            return {"listed": False, "refusal": None, "ready_update": None}
+        why, found = gameupdates.refusal(p), gameupdates.ready(p.app_id)
+        return {"listed": True, "refusal": why and {"title": why[0], "text": why[1], "remake": why[2]}, "changed": gameupdates.switches_changed(p), "sending": self.sending.get(p.id),
+                "ready_update": {"number": found["number"], "size": found["size"], "place": gameupdates.FOLDER} if found else None}
+
+    def send(self, project_id, login):
+        """Sends the last update of a game to the PS5, next to what else the app does."""
+        p = self.project(project_id)
+        found, address = gameupdates.ready(p.app_id), self.config.get("ps5")
+        if not address:
+            raise AppError("The address of the PS5 is missing", "XRecomp360 sends updates to the FTP program that runs on your PS5, for example NASPkg.", "Type the address on the Settings page.")
+        if not found:
+            raise AppError("There is no update to send", suggestion="Choose Make Update first.")
+        place = sendtops5.address_of(address)
+        with self.change:
+            if self.sender:
+                raise AppError("Another update is being sent", suggestion="Wait until it is on the PS5.")
+            if self.updates.state == "installing":
+                raise AppError("XRecomp360 is being updated", suggestion="It opens again in a moment.")
+            if self.entry(project_id)["state"] == "running":
+                raise AppError("This game is being made", suggestion="Wait until it is ready.")
+            now = self.sending[project_id] = {"state": "running", "number": found["number"], "text": "Connecting", "done": 0, "all": 0, "error": None}
+
+            def event(text, done, whole):
+                percent = done * 100 // whole if whole else 0
+                if (text, percent) != (now["text"], now["done"]):
+                    now.update(text=text, done=percent, all=100 if whole else 0)
+                    self.changed()
+            self.sender = sendtops5.Sender(os.path.join(found["folder"], p.app_id), p.app_id, found["number"], place, login, event)
+        threading.Thread(target=self.send_now, args=(self.sender, now), daemon=True).start()
+        self.changed()
+
+    def send_now(self, sender, now):
+        desktop.busy(True)
+        try:
+            sender.run()
+            now["state"] = "done"
+        except Cancelled:
+            now["state"] = "cancelled"
+        except AppError as error:
+            now.update(state="failed", error=error.json(), login=error.title == sendtops5.LOGIN[0])
+        except Exception as error:  # its text could hold the address
+            now.update(state="failed", error=AppError("The update could not be sent", type(error).__name__, "Copy the folder to the PS5 instead. The text file in it says how.").json())
+        with self.change:
+            self.sender = None
+            desktop.busy(False, tell=self.now is None)
+        self.changed()
 
     def idle(self):
         """Nothing is being made or waits, and no window is open."""
-        return not (self.now or self.wants_setup or self.cleaning or self.open_request or any(e["state"] == "waiting" for e in self.queue))
+        return not (self.now or self.sender or self.wants_setup or self.cleaning or self.open_request or any(e["state"] == "waiting" for e in self.queue))
 
     def add(self, paths):
         if not tools.is_ready():
@@ -366,6 +414,7 @@ class App:
                     return p.id
         title = packager.card(job, path)["title"]
         with self.change:
+            earlier = None
             p = library.find(found)
             entry = p and next((e for e in self.queue if e["id"] == p.id), None)
             if entry and entry["state"] in ("running", "waiting"):
@@ -373,9 +422,11 @@ class App:
             if p:
                 p.data["discs"] = [found]
                 p.save()
+                if entry:
+                    earlier = self.finished_part(entry) if entry["state"] == "done" else entry.get("earlier")
             else:
                 p = library.create(disc.name_of(path, kind, title), kind, [found], info, title)
-            self.queue = [e for e in self.queue if e["id"] != p.id] + [{"id": p.id, "state": "new", "error": None, "notes": [], "result": None}]
+            self.queue = [e for e in self.queue if e["id"] != p.id] + [{"id": p.id, "state": "new", "error": None, "notes": [], "result": None, **({"earlier": earlier} if earlier else {})}]
         return p.id
 
     def ask_windows(self, kind, **more):
@@ -455,13 +506,40 @@ class App:
         elif name == "make_update":
             if not NATIVE:
                 raise AppError("Small updates are not made here")
+            gameupdates.require(self.project(body["id"]))
             with self.change:
                 entry = self.entry(body["id"])
-                before = entry.pop("earlier", None) if entry["state"] == "new" else self.finished_part(entry) if entry["state"] == "done" else None
-                if before:
+                if self.sender and self.sending.get(body["id"], {}).get("state") == "running":
+                    raise AppError("The last update is being sent", suggestion="Wait until it is on the PS5.")
+                if entry["state"] not in ("running", "waiting"):
+                    # Afterwards the game is what it was: finished, or, with another state, still to be made.
+                    before = entry.pop("earlier", None) or self.finished_part(entry)
                     entry.pop("update", None)
+                    self.sending.pop(body["id"], None)
                     entry.update(state="waiting", before=before, notes=[])
             self.save()
+        elif name == "remake":
+            with self.change:
+                entry = self.entry(body["id"])
+                if entry["state"] not in ("running", "waiting", "new"):
+                    if entry["state"] == "done":
+                        entry["earlier"] = self.finished_part(entry)
+                    entry.update(state="new", error=None, result=None, notes=[])
+            self.save()
+        elif name == "send":
+            login = (str(body["user"]), str(body.get("password", ""))) if body.get("user") else None
+            if login and re.search(r"[\r\n]", "".join(login)):
+                raise AppError("The name or password is not right")
+            self.send(body["id"], login)
+        elif name == "stop_sending":
+            if self.sender:
+                self.sender.cancel()
+        elif name == "ps5":
+            text = str(body.get("address", "")).strip()
+            if text:
+                host, port = sendtops5.address_of(text)
+                text = host if port == sendtops5.PORT else f"{host}:{port}"
+            self.set("ps5", text)
         elif name == "cancel":
             with self.change:
                 if self.now and self.job and self.now["id"] == body.get("id"):
@@ -522,7 +600,7 @@ class App:
                     raise AppError("This is not a folder", chosen[0])
                 self.set("output", folder)
         elif name == "show":
-            update = body.get("update") and smallupdate.ready(self.project(body["update"]).app_id)
+            update = body.get("update") and gameupdates.ready(self.project(body["update"]).app_id)
             self.ask_windows("open", path=to_windows(update["folder"] if update else self.output))
         elif name == "log":
             return {"text": self.read_log(body["name"])}
@@ -536,11 +614,8 @@ class App:
             if entry["state"] in ("running", "waiting"):
                 raise AppError("The game is being made", suggestion="Wait until it is ready, then choose the log again.")
             p = self.project(body["id"])
-            settings = p.settings
             notes = packager.learn(p, from_windows(chosen[0]))
-            if p.settings != settings:
-                entry.pop("earlier", None)  # settings are in the .pkg, so an update could not bring this repair
-            elif entry["state"] == "done":
+            if entry["state"] == "done":
                 entry["earlier"] = self.finished_part(entry)
             entry.update(state="new", error=None, result=None, notes=[{"kind": "fixed", "text": note} for note in notes])
             self.save()

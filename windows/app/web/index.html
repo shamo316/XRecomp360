@@ -10,6 +10,7 @@
   <h1><img src="icon.png" alt="" width="36" height="36"> XRecomp360</h1>
   <button data-page="make">Make .pkg</button>
   <button data-page="queue">Queue <span id="count"></span></button>
+  <button data-page="games">Game Updates</button>
   <button data-page="logs">Logs</button>
   <button data-page="setup">Settings <span id="mark"></span></button>
   <p id="about"></p>
@@ -33,6 +34,11 @@
     <h2>Queue</h2>
     <div id="rows"></div>
   </section>
+  <section id="games" hidden>
+    <h2>Game Updates</h2>
+    <p>Change the switches of a finished game, or take over what a newer XRecomp360 does better, without a new .pkg. An update is much smaller, and the game loads it from the PS5’s storage at each start.</p>
+    <div id="game-rows"></div>
+  </section>
   <section id="logs" hidden>
     <h2>Logs</h2>
     <p>If something goes wrong, save a problem report and send the file. It has the logs, without your Windows user name and folders and without any file of a game.</p>
@@ -47,6 +53,10 @@
     <h3>Folder for finished .pkg files</h3>
     <div class="row"><code id="output"></code><button id="show">Open</button><button id="change">Change…</button></div>
     <p id="free" class="quiet"></p>
+    <h3>Your PS5</h3>
+    <p>For “Send to PS5” on the Game Updates page. It needs an FTP program that runs on the PS5, for example NASPkg.</p>
+    <form id="ps5-form" class="row"><input id="ps5" placeholder="192.0.2.50" aria-label="Address of the PS5" autocomplete="off" spellcheck="false" maxlength="260"><button>Save</button><span id="ps5-state" class="quiet" role="status"></span></form>
+    <p class="quiet">The port is 2121. Another one follows the address, as in 192.0.2.50:1337.</p>
     <h3>Clean up</h3>
     <p>Finished games leave files here that XRecomp360 only needs while it makes a .pkg. This removes them. Your .pkg files, disc images, add-ons, settings and logs stay, and you can make a game again at any time.</p>
     <div class="row"><button id="clean">Clean Up…</button></div>
@@ -60,4 +70,5 @@
 </main>
 <dialog id="message"><h3></h3><p></p><p></p><details><summary>Details</summary><pre></pre></details><form method="dialog"><button class="main">OK</button></form></dialog>
 <dialog id="ask" aria-labelledby="ask-title"><h3 id="ask-title"></h3><p></p><ul hidden></ul><p class="quiet" hidden></p><form method="dialog" class="row"><button value="" autofocus>Cancel</button><button value="yes" class="main"></button></form></dialog>
+<dialog id="login" aria-labelledby="login-title"><h3 id="login-title">The FTP program wants a name and password</h3><p>Type the ones that you set in it. XRecomp360 does not keep them.</p><form method="dialog"><label>Name <input name="user" autocomplete="off" required></label><label>Password <input name="password" type="password" autocomplete="off"></label><div class="row"><button value="" formnovalidate>Cancel</button><button value="yes" class="main">Send</button></div></form></dialog>
 </html>

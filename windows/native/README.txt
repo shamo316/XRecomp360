@@ -21,7 +21,12 @@ Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Document
 
 Finished games also leave files that only help to make the .pkg again faster. Clean Up on the Settings page removes them. The .pkg files stay.
 
-UPDATES
+GAME UPDATES
+A game whose .pkg was made with v0.6.1 or later can take small updates, without a new .pkg. On the page Game Updates, change the switches if you like, and choose Make Update.
+Send to PS5 brings it to an FTP program that runs on your PS5, for example NASPkg. Type the address of the PS5 on the Settings page first. You can also copy the folder yourself.
+An update is for your own PS5 and fits only the .pkg that was made on the same PC. XRecomp360 sends it only to the address that you typed.
+
+UPDATES OF XRECOMP360
 XRecomp360 looks for a new version when it opens and asks before it installs one. Your tools, projects and settings stay.
 It only takes updates that the maker of XRecomp360 signed. Settings has a switch to turn this off.
 

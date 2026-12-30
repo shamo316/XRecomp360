@@ -25,7 +25,7 @@ A=$RUNTIME/rexglue/app; cp "$A"/*.ld "$A"/*.x "$A/symbols.map" "$A/update.map" "
 for folder in psbc native; do find "$VULKAN/tooling/$folder" -maxdepth 1 -name '*.ld' -exec cp {} "$OUT/link/" \; 2>/dev/null || true; done
 cp "$A"/*.h "$A"/*.cpp "$A/build_number.c" "$OUT/app/"; rm -f "$OUT/app/main.cpp" "$OUT/app/saves_main.cpp"
 cp "$DRIVER/app/libc.prx" "$RUNTIME/selftest/icon0.png" "$A/param.json" "$OUT/console/"
-cp "$RUNTIME/rexglue/tools/place_names.py" "$RUNTIME/rexglue/tools/imports.py" "$OUT/tools/"
+cp "$RUNTIME/rexglue/tools/place_names.py" "$RUNTIME/rexglue/tools/imports.py" "$RUNTIME/rexglue/tools/make_update_info.py" "$OUT/tools/"
 (cd "$RUNTIME/rexglue" && sha256sum app/* rexglue-*.patch) > "$OUT/runtime.sha256"  # package.sh refuses parts of an older runtime
 # The compiler's options come from the real build, so they cannot become different ones. Folders are added by build_ps5.py.
 ninja -C "$WORK/build" -t commands eboot | grep -- '-c [^ ]*/game_main.cpp$' | python3 -I -c '
@@ -37,6 +37,8 @@ for word in words[:words.index("-MD")]:
     if not word.startswith("-") or "/root" in word.replace("-DIMGUI_USER_CONFIG", ""):
         sys.exit("Unknown option: " + word)
     keep.append(word)
+if "-DUPDATE_FOLDER=\"/data/xrecomp360/updates\"" not in keep:
+    sys.exit("The folder for small updates is another one than in gameupdates.py")
 json.dump(keep, open(sys.argv[1], "w"), indent=1)' "$OUT/options.json"
 (cd "$OUT" && find . -type f ! -name version | sort | xargs sha256sum | sha256sum | cut -c1-16) > "$OUT/version"
 echo "Ready: $OUT, $(du -sm "$OUT" | cut -f1) MB, version $(cat "$OUT/version")"

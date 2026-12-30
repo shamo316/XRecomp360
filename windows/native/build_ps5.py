@@ -235,7 +235,7 @@ class Build:
         self.check_calls(module)
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
-        converted, tool = module + ".converted", f"{os.path.dirname(self.converter)}/ps5-module-tool{EXE}"
+        converted, tool = module + ".converted", f"{os.path.dirname(self.converter)}/ps5-update-tool{EXE}"
         stubs = [word for name in STUBS for word in ("--stub", f"{lib}/{name}.so")]
         run([tool, "link", "--module", "--in", module, "--out", converted, *stubs, "--module-sdk", "0x02000009", "--companion-sdk", "0x08050001", "--file-name", "update.prx"])
         write(converted, re.sub(rb"libSceSaveData_native\.(s?prx)", rb"libSceSaveData.native.\1", read(converted)))
