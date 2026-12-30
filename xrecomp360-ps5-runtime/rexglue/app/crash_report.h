@@ -34,6 +34,8 @@ struct CrashSetup {
   const char* names_file = "";
   int (*log)() = [] { return -1; };              // the file of game.log, or -1
   void (*notify)(const char* text) = nullptr;    // on the console's screen
+  const char* game = "";                         // which game this is, see game_name.h
+  uint32_t title_id = 0;                         // the same for the screen, where the name in front is the short one
   const char* last_words = "";                   // the message with which ReXGlue gave up, only for the screen
   void (*say_threads)(void (*write)(const char* text, int length)) = nullptr;  // what the threads do, from what_runs.h
 };
@@ -190,9 +192,10 @@ inline void OnCrash(int number, siginfo_t* info, void* context) {
   // An address of the game is the one that its own code used.
   const DescribeValue address(reinterpret_cast<uint64_t>(info->si_addr), stack_place);
   WriteLine(text, std::snprintf(text, sizeof text, "CRASH signal %d at %s, address %s, error %lx\n", number, place, address.text, (unsigned long)r.error));
+  if (crash_setup.game[0]) WriteLine(crash_setup.game, int(std::strlen(crash_setup.game))), WriteLine("\n", 1);
   SyncLog();
   // Before the stack is read, because that can fail.
-  std::snprintf(text, sizeof text, "crash %d at %s, address %s", number, place, address.text);
+  std::snprintf(text, sizeof text, "crash %d at %s, address %s, title %08lX", number, place, address.text, (unsigned long)crash_setup.title_id);
   notify(text);
   if (crash_setup.last_words[0]) notify(crash_setup.last_words);
   int size = std::snprintf(text, sizeof text, "Registers:");

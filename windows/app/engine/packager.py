@@ -555,7 +555,7 @@ class Packager:
             if m := re.match(r"\[(\d+)/(\d+)\] (.+)", text):
                 self.event("activity", {"text": "Compiling" if m[3].startswith("Building") else "Linking" if m[3].startswith("Linking") else "Building", "done": int(m[1]), "all": int(m[2])})
         command = ["sh", f"{APP}/runtime/rexglue/build-game.sh", p.rex, p.rex_name, p.app_id, p.name]
-        env = {"PS5_CHECK": f"{TOOLS}/ps5-check", "APP_VERSION": version(), "APP_PLATFORM": "Windows", "NINJA_EXTRA": jobs()}
+        env = {"PS5_CHECK": f"{TOOLS}/ps5-check", "LOG_TITLE": p.title_for_log, "APP_VERSION": version(), "APP_PLATFORM": "Windows", "NINJA_EXTRA": jobs()}
         if NATIVE:
             command = [sys.executable, "-X", "utf8", f"{APP}/native/build_ps5.py", f"{TOOLS}/parts", f"{TOOLS}/llvm/bin", f"{TOOLS}/host/ps5-native-tool.exe", p.rex, p.rex_name, p.app_id, p.name, os.path.join(p.ps5, "build"), p.ps5]
             env.update(JOBS=jobs()[2:], BUILD_NUMBER=str(self.program["number"]), TITLE_ID=f"0x{self.program['title_id']}", GAME_CHECK=f"0x{self.program['game']}", MAKER=f"0x{self.program['maker']:x}")

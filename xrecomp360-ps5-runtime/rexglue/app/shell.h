@@ -40,6 +40,7 @@
 #include <rex/xam/content_manager.h>
 
 #include "crash_report.h"
+#include "game_name.h"
 #include "save_copies.h"
 #include "saved_data_place.h"
 #include "update.h"
@@ -50,6 +51,9 @@
 #include "app_title.h"  // from ../build.sh
 #else
 #define APP_TITLE GAME_NAME
+#endif
+#ifndef LOG_TITLE
+#define LOG_TITLE ""
 #endif
 #ifndef APP_VERSION
 #define APP_VERSION "unknown"

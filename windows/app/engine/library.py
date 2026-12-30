@@ -59,6 +59,15 @@ class Project:
         return other
 
     @property
+    def title_for_log(self):
+        """The name for files that people send in, such as game.log. A name that came from a folder can say something about its owner,
+        so the title in the game takes its place."""
+        path = self.discs[0]["path"].rstrip("/") if self.data["kind"] == "folder" else None
+        if path and self.name in (disc.name_of(path, "folder"), os.path.basename(path)):
+            return self.data.get("game_title") or ""
+        return self.name
+
+    @property
     def package_name(self):
         """[Game name]-[X360]-[PPSA90123].pkg, as on the Mac."""
         return f"[{disc.file_name(self.data['name'])}]-[X360]-[{self.data['app_id']}].pkg"

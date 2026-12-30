@@ -407,7 +407,9 @@ void SayCostOfClock() {
 
 int main(int argc, char** argv) {
   OpenLog("game.log");
-  Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.1");
+  Say("XRecomp360, " GAME_NAME ", build " BUILD_ID ", ReXGlue 0.16.1");  // the apps read this line
+  static const std::string game = GameLine(LOG_TITLE, update_title_id);
+  Say("%s", game.c_str());
 #ifndef APP_PLATFORM
 #define APP_PLATFORM "Mac"
 #endif
@@ -415,6 +417,7 @@ int main(int argc, char** argv) {
   Say("%s", UpdateLine(update_report, update_build).c_str());
   if (const std::string why = WhyNoUpdate(update_report); !why.empty() && update_report.result != kUpdateOlder) Notify(("the update was not used: " + why).c_str());
   WatchForCrashes();
+  crash_setup.game = game.c_str(), crash_setup.title_id = update_title_id;
   crash_setup.say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayCostOfClock();

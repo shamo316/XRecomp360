@@ -50,6 +50,7 @@ public enum ReportWriter {
 
     private static func head(_ kind: ReportKind, _ content: ReportContent) -> [String] {
         ["# \(kind.title): \(cell(content.project.displayName))", "",
+         "Title ID \(modules(content).lazy.compactMap(\.module.info?.titleID).first ?? "not known").", "",
          "Made by XRecomp360 on \(Timestamp.string(from: content.createdAt)) with ReXGlue \(content.project.sdkVersion ?? "(no version chosen)")" + (content.project.sdkCommit.map { ", commit \($0)" } ?? "") + ".", ""]
     }
 

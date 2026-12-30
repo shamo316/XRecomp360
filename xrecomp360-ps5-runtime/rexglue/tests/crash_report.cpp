@@ -67,7 +67,7 @@ std::string Crash(const std::string& folder, const char* name, const std::functi
     crash_setup = {.start = kStart, .end = kEnd, .names_file = "", .log = [] { return log_file; }, .notify = [](const char* text) {
                      const std::string line = std::string("SCREEN ") + text + "\n";
                      WriteLine(line.c_str(), int(line.size()));
-                   }, .last_words = "", .say_threads = WhatRuns::SayNow};
+                   }, .game = "Game: A made-up game, title ID 4D5307E7", .title_id = 0x4D5307E7, .last_words = "", .say_threads = WhatRuns::SayNow};
     struct sigaction action{};
     action.sa_sigaction = OnCrash;
     action.sa_flags = SA_SIGINFO;
@@ -150,7 +150,7 @@ int main(int, char** argv) {
   const uint64_t useful[8] = {0x3b4, kStart + 0x1234567, 0x4f6411230, 0x40000b3b4, 0xdeadbeefcafe, 1, 0, 0x5123456780 & 0x5ffffffff};
   std::copy_n(useful, 8, values);
   std::string report = Crash(folder, "useful", [&] { OnThread([] { CrashWith(0xB3B4); }); });
-  for (const char* part : {"CRASH signal 11 at ", "address b3b4, error 6", "rbx 3b4,", "rcx +1234567,", "r8 game f641xxxx,", "r9 game 0000b3b4,", "r12 other,", "r13 1,", "rsp stack,",
+  for (const char* part : {"CRASH signal 11 at ", "address b3b4, error 6\nGame: A made-up game, title ID 4D5307E7\n", ", title 4D5307E7\n", "rbx 3b4,", "rcx +1234567,", "r8 game f641xxxx,", "r9 game 0000b3b4,", "r12 other,", "r13 1,", "rsp stack,",
                            "RESULT stopped by a crash, the places follow\n", "  stack +1234567\n", "  stack +89abcd1\n", "SCREEN crash 11 at ", "SCREEN stack ", "The graphics thread was at: "}) {
     Check(report.find(part) != std::string::npos, std::string("useful: missing ") + part, report);
   }

@@ -429,7 +429,7 @@ import Testing
                 #expect(text.contains("RtlCaptureContext") && text.contains("0x82001000") && !text.contains("secret place"))
             }
         }
-        #expect(ReportWriter.write(.missing, as: .markdown, content).hasPrefix("# Missing functions report: =A \\| game"))
+        #expect(ReportWriter.write(.missing, as: .markdown, content).hasPrefix("# Missing functions report: =A \\| game\n\nTitle ID "))
         let csv = ReportWriter.write(.missing, as: .csv, content)
         #expect(csv.contains("\"'=1+1, \"\"quoted\"\"\"") && !csv.contains("DbgPrint"))
         #expect(Set(csv.split(separator: "\r\n").dropLast().map { $0.count { $0 == "," } }).count == 1)
