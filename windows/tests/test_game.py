@@ -210,24 +210,21 @@ def test_updates():
     second, _, _ = run(p, is_update=True)
     check(second == folder and os.listdir(os.path.join(folder, p.app_id)).count("update-2") == 0 and gameupdates.ready(p.app_id)["number"] == 3, "a second one after Clean Up takes the place of the first")
 
-    # The triggers of the DualSense
+    # The triggers of the DualSense are only set in the game. A line that a test version wrote is left alone, and nothing here makes one.
     def lines(folder, number):
         with open(os.path.join(folder, p.app_id, f"update-{number}", "settings.txt"), encoding="utf-8") as f:
             return f.read().splitlines()[1:]
-    p.set("triggers", library.triggers_line([2, 1, 3]))
+    p.set("triggers", "pedals.2.1.3")
     package, _, _ = run(p)
+    p.set("hold_at_30", "1")
     with open(f"{p.app}/settings.txt", encoding="utf-8") as f:
-        check("triggers=pedals.2.1.3" in f.read().splitlines() and not gameupdates.switches_changed(p), "the triggers are in the .pkg")
-    p.set("triggers", library.triggers_line([5, 0, 3]))
-    check(gameupdates.switches_changed(p), "another strength counts as another switch")
+        check("triggers=pedals.2.1.3" in f.read().splitlines(), "an old line for the triggers is in the .pkg")
     third, _, _ = run(p, is_update=True)
-    check(lines(third, 5) == ["hold_at_30=0", "triggers=pedals.5.0.3"] and not gameupdates.switches_changed(p), f"an update brings it: {lines(third, 5)}")
-    p.set("triggers", library.triggers_line(None))
+    check(lines(third, 5) == ["hold_at_30=1", "triggers=pedals.2.1.3"], f"an update carries it along: {lines(third, 5)}")
+    p.set("triggers", None)
+    p.set("hold_at_30", "0")
     fourth, _, _ = run(p, is_update=True)
-    check(lines(fourth, 6) == ["hold_at_30=0"], "and turns it off")
-    for wrong in ([9, 1, 3], [-1, 1, 3], [2.5, 1, 3], [True, 1, 3], ["2", 1, 3], [2, 1], [2, 1, 3, 4], "2.1.3", 2, False):
-        check(refused(lambda: library.triggers_line(wrong)) == "The strengths of the triggers must be numbers from 0 to 8", f"no strengths: {wrong}")
-    check(library.pedals("pedals.0.0.0") == [0, 0, 0] and all(library.pedals(line) is None for line in (None, "", "off", "pedals.2.1", "pedals.2.1.9", "pedals.2.1.10", "pedals.02.1.3", "pedals.2.1.3.4", "pedals.2.1.3 ", "Pedals.2.1.3", "pedals.2.1.3\n", "pedals.2.1.\u0663")), "a line that is not right shows as off")
+    check(lines(fourth, 6) == ["hold_at_30=0"], "without one there is none")
 
     # Refusals
     def why(change, back):
