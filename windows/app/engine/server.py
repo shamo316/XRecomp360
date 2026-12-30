@@ -88,6 +88,7 @@ class App:
     def __init__(self):
         self.change = threading.Condition(threading.RLock())
         self.revision, self.job, self.now, self.lines = 1, None, None, []
+        self.save_error = None  # why the list of games could not be written
         self.setup_error, self.wants_setup, self.cleaning = None, False, False
         self.requests, self.answers, self.open_request = [], {}, None
         self.sending, self.sender = {}, None  # small updates on their way to the PS5, by project, and the one that is sent now
@@ -111,7 +112,17 @@ class App:
     def save(self):
         with self.change:
             write_json(f"{STATE}/queue.json", self.queue)
+            self.save_error = None
         self.changed()
+
+    def save_or_tell(self):
+        """For the worker, which must go on with the next game. The page shows the problem until the list was written again."""
+        try:
+            self.save()
+        except Exception as error:
+            print(f"The list of games could not be saved: {error}", file=sys.stderr, flush=True)
+            self.save_error = AppError("The list of games could not be saved", str(error), "Check that there is free space on the drive. The games go on, but after a restart the list may show them as they were before.").json()
+            self.changed()
 
     def entry(self, project_id):
         found = next((e for e in self.queue if e["id"] == project_id), None)
@@ -187,7 +198,7 @@ class App:
                     self.setup_error = None
                 else:
                     entry.update(state="running", error=None, notes=[], result=None)
-            self.save()
+            self.save_or_tell()
             if NATIVE:
                 desktop.busy(True)
             try:
@@ -218,7 +229,7 @@ class App:
                     entry.update(state="failed", error=problem, finished=time.time())
             with self.change:
                 self.now, self.job = None, None
-            self.save()
+            self.save_or_tell()
             if NATIVE and not any(e["state"] == "waiting" for e in self.queue):
                 desktop.busy(False, tell=self.sender is None)
 
@@ -236,7 +247,7 @@ class App:
                              "add_ons": [{"file": os.path.basename(one["path"]), "name": one["name"], "size": one["size"], "path": to_windows(one["path"])} for one in p.add_ons], "discs": first["count"],
                              "buttons": p.settings.get("gpu.xenos.ps5_button_icons") != "false", "hold": p.settings.get("hold_at_30") == "1",
                              "sharp": p.settings.get("gpu.xenos.present_sharp") == "true", "edges": p.settings.get("gpu.xenos.swap_post_effect", "none") != "none", "triggers": library.pedals(p.settings.get("triggers")), "file": p.package_name, "made": self.made(p) if entry["state"] == "done" else None, **self.about_updates(p), "result": entry.get("result") and to_windows(entry["result"])})
-            return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
+            return {"revision": self.revision, "version": version(), "build": build(), "sdk": SDK_VERSION, "queue": rows, "now": self.now, "save_error": self.save_error, "lines": self.lines[-60:], "steps": packager.STEPS, "time": time.time(),
                     "setup": {"ready": tools.is_ready(), "started": tools.has_started(), "wanted": self.wants_setup, "error": self.setup_error, "native": NATIVE, "steps": tools.STEPS, "parts": tools.PARTS, "space": tools.SPACE},
                     "ps5": self.config.get("ps5", ""), "cleanable": bool(self.idle() and any(e["state"] == "done" for e in self.queue)), "output": to_windows(self.output), "free": self.free(), "windows": NATIVE or self.windows["seen"] is not None, "updates": self.updates and self.updates.json()}
 

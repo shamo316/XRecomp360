@@ -2,7 +2,7 @@
 import json, os, re, threading, uuid
 
 import disc
-from base import NATIVE, STATE, AppError, read_json, write_json
+from base import NATIVE, STATE, AppError, read_json, read_record, write_json, write_record
 
 lock = threading.RLock()
 
@@ -134,7 +134,7 @@ def find(d):
 def create(name, kind, discs, info, title=None):
     with lock:
         ids, project_id = {p.app_id for p in projects()}, str(uuid.uuid4())
-        known = read_json(os.path.join(STATE, "known.json"), {})
+        known = read_record(os.path.join(STATE, "known.json"))
         app_id = known.get(identity(discs[0]))
         while app_id is None or app_id in ids:
             app_id = standard_app_id(project_id)
@@ -146,5 +146,5 @@ def create(name, kind, discs, info, title=None):
         project.save()
         # A project that is made again gets the same id, so that the PS5 puts it in place of the earlier one.
         if identity(discs[0]):
-            write_json(os.path.join(STATE, "known.json"), {**known, identity(discs[0]): app_id})
+            write_record(os.path.join(STATE, "known.json"), {**known, identity(discs[0]): app_id})
         return project

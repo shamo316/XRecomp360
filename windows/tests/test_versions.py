@@ -1,5 +1,5 @@
 """Checks the version numbers of games against the table that the Mac app's tests use too. It needs no tools: python3 test_versions.py"""
-import json, os, sys, tempfile
+import json, os, shutil, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ["XR_STATE"] = state = tempfile.mkdtemp(prefix="xr-versions-")
@@ -23,5 +23,5 @@ assert gameversion.of("PPSA90001") == gameversion.UNCOUNTED
 gameversion.keep("PPSA90001", gameversion.following("0.6.1", None))
 gameversion.keep("PPSA90002", gameversion.following("0.6.1", "01.006.100"))
 assert [gameversion.of(f"PPSA9000{n}")["number"] for n in (1, 2, 3)] == ["01.006.100", "01.006.101", "01.000.000"]
-os.remove(os.path.join(state, "versions.json")), os.rmdir(state)
+shutil.rmtree(state)
 print(f"All {len(table['numbers']) + len(table['texts'])} lines of the table are right, and a number never goes down")

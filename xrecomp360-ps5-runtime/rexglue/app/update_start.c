@@ -46,7 +46,7 @@ const char *update_names_file = "/app0/names.bin", *update_settings_file;
 void update_worked(void) {}
 
 static int g_log = -1;
-static char g_folder[128], g_names[160], g_settings[160], g_mark[160];
+static char g_folder[128], g_names[160], g_settings[160], g_mark[160], g_note[168];
 static const char* const kFiles[] = UPDATE_FILES;
 static uint8_t g_buffer[1 << 20] __attribute__((aligned(64)));
 
@@ -82,6 +82,7 @@ static void OpenNotes(void) {
     snprintf(g_mark, sizeof g_mark, "%s/update-%.16s.log", folders[i], update_app_id);
     g_log = open(g_mark, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     snprintf(g_mark, sizeof g_mark, "%s/update-%.16s.tries", folders[i], update_app_id);
+    snprintf(g_note, sizeof g_note, "%s/update-%.16s.started", folders[i], update_app_id);
   }
 }
 
@@ -148,27 +149,45 @@ static bool CheckFile(int which, const struct UpdateFile* info, struct stat* fou
 
 /// The mark says which update was started and how often. It is there from before the update is loaded until it has shown pictures. A mark that was
 /// left behind counts, and after UPDATE_TRIES of them the same file is not tried again. Another update, or the same one copied anew, begins at one.
+/// The note next to it stays, and says which update was started last. When it names this one and the mark is gone, the update has shown its pictures, and
+/// from then on it gets more tries.
 struct Mark {
   uint8_t checksum[32];
   int64_t copied;  // when the file was written
-  uint32_t tries, reserved;
+  uint32_t tries, worked;  // "worked" is used only in the note
 };
+static bool ReadMark(const char* path, const struct Mark* mark, struct Mark* found) {
+  const int file = open(path, O_RDONLY);
+  if (file < 0) return false;
+  const bool same = read(file, found, sizeof *found) == (ssize_t)sizeof *found && memcmp(found, mark, offsetof(struct Mark, tries)) == 0;
+  close(file);
+  return same;
+}
+/// The console refused the update in an orderly way. It did not run, so nothing may say that it did.
+static void Forget(void) { unlink(g_note), unlink(g_mark); }
 static bool SetMark(const struct UpdateInfo* info, const struct stat* about) {
   struct Mark found, mark = {.copied = (int64_t)about->st_mtime, .tries = 1};
   memcpy(mark.checksum, info->files[kUpdateProgram].checksum, sizeof mark.checksum);
-  int file = open(g_mark, O_RDONLY);
-  if (file >= 0) {
-    const bool same = read(file, &found, sizeof found) == (ssize_t)sizeof found && memcmp(&found, &mark, offsetof(struct Mark, tries)) == 0;
-    close(file);
-    if (same) mark.tries = found.tries + 1;
-  }
+  const bool marked = ReadMark(g_mark, &mark, &found);
+  if (marked) mark.tries = found.tries + 1;
+  const bool noted = ReadMark(g_note, &mark, &found), worked = noted && (found.worked || !marked);
+  const uint32_t most = worked ? UPDATE_TRIES_WORKED : UPDATE_TRIES;
   update_report.tries = mark.tries;
-  if (mark.tries > UPDATE_TRIES) return End(kUpdateFailedBefore, UPDATE_TRIES, "Not used, it did not get as far as its pictures. Times it was started");
-  file = open(g_mark, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (mark.tries > most) return End(kUpdateFailedBefore, most, "Not used, it did not get as far as its pictures. Times it was started");
+  int file = open(g_mark, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (file < 0) return End(kUpdateNoMark, (uint64_t)errno, "Not used, the mark cannot be written");
   const bool written = write(file, &mark, sizeof mark) == (ssize_t)sizeof mark && fsync(file) == 0;
   if (close(file) != 0 || !written) return End(kUpdateNoMark, (uint64_t)errno, "Not used, the mark cannot be kept");
-  Log("Which try this is", mark.tries);
+  Log("Which try this is", mark.tries), Log("How many there are", most);
+  // Only after the mark is safe, because a note alone means that the update worked. Without a note there are fewer tries, and nothing else changes.
+  if (!noted || found.worked != worked) {
+    mark.worked = worked;
+    file = open(g_note, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (file >= 0) {
+      if (write(file, &mark, sizeof mark) == (ssize_t)sizeof mark) fsync(file);
+      close(file);
+    }
+  }
   return true;
 }
 
@@ -231,22 +250,22 @@ static void CheckForUpdate(int argc, char** argv) {
   Log("Milliseconds for loading", update_report.load_ms);
   Log("Free memory before", update_report.memory_before), Log("Free memory after", update_report.memory_after);
   // From here on, an update that is not used was refused in an orderly way. It is no crash, so the mark goes.
-  if (handle < 0) { unlink(g_mark), End(kUpdateRefused, (uint32_t)handle, "Not used, the console does not load it"); return; }
+  if (handle < 0) { Forget(), End(kUpdateRefused, (uint32_t)handle, "Not used, the console does not load it"); return; }
   module.size = sizeof module;
   const int asked = sceKernelGetModuleInfo(handle, &module);
   for (uint32_t i = 0; asked == 0 && i < module.count && i < 4; ++i) {
     const uint64_t from = module.segments[i].address, to = from + module.segments[i].size;
     Log("A part lies at", from), Log("  and has bytes", module.segments[i].size);
     // The graphics driver and our own memory (../../graphics/src/app_ps5.c) have fixed places in here. Guest memory looks for a free one.
-    if (from < UINT64_C(0x8000000000) && to > UINT64_C(0x4000000000)) { unlink(g_mark), End(kUpdateWrongPlace, i, "Not used, it lies where the program needs the memory"); return; }
+    if (from < UINT64_C(0x8000000000) && to > UINT64_C(0x4000000000)) { Forget(), End(kUpdateWrongPlace, i, "Not used, it lies where the program needs the memory"); return; }
   }
   const struct UpdateTable* table = asked == 0 ? FindTable(&module) : NULL;
-  if (!table) { unlink(g_mark), End(kUpdateNoTable, (uint32_t)asked, "Not used, its start was not found"); return; }
+  if (!table) { Forget(), End(kUpdateNoTable, (uint32_t)asked, "Not used, its start was not found"); return; }
   update_report.result = kUpdateRuns, update_report.code = 0;
   Log("It starts, at", (uint64_t)table->start);
   const struct UpdateHost host = {sizeof host, kUpdateFormat, argc, argv, g_names, g_settings, g_mark, &update_report, Log, IsMissingToo};
   const int missing = table->start(&host);
-  unlink(g_mark), End(kUpdateNoImports, (uint32_t)missing, "Not used, functions of the console are missing");
+  Forget(), End(kUpdateNoImports, (uint32_t)missing, "Not used, functions of the console are missing");
 }
 
 static void CheckAndClose(int argc, char** argv) {

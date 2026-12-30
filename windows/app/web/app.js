@@ -281,6 +281,7 @@ function show() {
   $("updates").hidden = !state.updates;
   if (state.updates) $("automatic").checked = state.updates.automatic;
   draw("update", state.updates && { ...state.updates, automatic: null }, () => updateBox(state.updates));
+  draw("unsaved", state.save_error, () => [problem(state.save_error)]);
   draw("new", [fresh, sent], () => fresh.map(newGame));
   $("start-row").hidden = !fresh.length;
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";

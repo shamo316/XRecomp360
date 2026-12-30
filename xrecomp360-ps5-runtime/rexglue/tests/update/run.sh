@@ -27,6 +27,10 @@ go works; expect "and again" "update build 6, answer 14 code 0" no
 put good; go; expect "no pictures yet, the mark stays" "update build 6, answer 14 code 0" yes; go; expect "so it gets a second try" "update build 6, answer 14 code 0" yes; go; expect "and no third" "installed build 5, answer 9 code 2" yes; go; expect "nor later" "installed build 5, answer 9 code 2" yes
 touch -d "2001-01-01" "$U/update.prx"; go works; expect "copied anew it is tried again" "update build 6, answer 14 code 0" no
 put good; go; go works; expect "good at the second try" "update build 6, answer 14 code 0" no; go; expect "which begins the count anew" "update build 6, answer 14 code 0" yes
+for n in 2 3 4 5 6; do go; expect "it worked before, so early end $n does not stop it" "update build 6, answer 14 code 0" yes; done; go; expect "but not for ever" "installed build 5, answer 9 code 6" yes
+put good; go works; go; go; go works; go; go; go; expect "the count begins anew when it works again" "update build 6, answer 14 code 0" yes
+put good; go works; fill newer "" "" "" 7; go; go; go; expect "a newer update has to show its own pictures" "installed build 5, answer 9 code 2" yes
+put good; FAKE_MODULES=refuse go; go; go; go; expect "refused by the console does not count as worked" "installed build 5, answer 9 code 2" yes
 fill newer "" "" "" 7; go works; expect "but a newer one is" "update build 7, answer 14 code 0" no
 put good; go crash; expect "a crash" "update build 6, answer 14 code 0" yes; go crash; expect "a second crash" "update build 6, answer 14 code 0" yes; go; expect "after two crashes" "installed build 5, answer 9 code 2" yes
 put good; for n in 1 2; do FAKE_MODULES=crash go; done; go; expect "after two crashes while loading" "installed build 5, answer 9 code 2" yes
@@ -74,7 +78,7 @@ rm -rf "$A/update-7"; go; expect "the folder of the update is gone" "installed b
 put good "" "" "" 6; clang++-20 -o installed-newer installed.o start.o b7.o fake.o all.o -ldl -lpthread; P=installed-newer; go; expect "a new .pkg after the update" "installed build 7, answer 5 code 6" no; P=installed
 for at in 0 7000 $(($(stat -c %s good.prx) - 1)); do put good; printf '\125' | dd of="$U/update.prx" bs=1 seek=$at conv=notrunc 2>/dev/null; go; expect "damaged at $at" "installed build 5, answer 8 code 3e8" no; done
 put good; mkdir "$M"; go; grep -q "installed build 5, answer 10 " out && echo "ok    the mark cannot be written" || { echo "FAIL mark"; bad=1; }
-put good; rm -r own; go works; expect "the own folder is missing, the other one serves" "update build 6, answer 14 code 0" no; [ "$(ls updates | tr '\n' ' ')" = "$ID update-$ID.log " ] || { echo "FAIL other folder"; ls updates; bad=1; }
+put good; rm -r own; go works; expect "the own folder is missing, the other one serves" "update build 6, answer 14 code 0" no; [ "$(ls updates | tr '\n' ' ')" = "$ID update-$ID.log update-$ID.started " ] || { echo "FAIL other folder"; ls updates; bad=1; }
 put good; FAKE_MODULES=refuse go; expect "the console refuses it" "installed build 5, answer 11 code 8002000d" no
 put good; FAKE_MODULES=no-table go; expect "no table in it" "installed build 5, answer 12 code 0" no
 put good; FAKE_MODULES=wrong-place go; expect "it lies in the way" "installed build 5, answer 15 code 1" no

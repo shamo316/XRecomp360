@@ -70,6 +70,41 @@ def read_json(path, default=None):
         return default
 
 
+def read_record(path):
+    """A record that is about to be changed or counted on. A file that is there and cannot be read stops the work, because an empty record in its
+    place would be written over what is known about all other games. A damaged file gives way to its copy."""
+    for pause in (0.05, 0.2, 1, 3, None):
+        try:
+            with open(path, encoding="utf-8") as f:
+                found = json.load(f)
+            if isinstance(found, dict):
+                return found
+            break
+        except FileNotFoundError:
+            break
+        except ValueError:
+            break
+        except OSError as error:
+            if pause is None:
+                raise AppError("A file of XRecomp360 cannot be read", f"{os.path.basename(path)}: {error.strerror or error}", "Another program may use it at the moment, such as a virus scanner or a backup. Try again in a minute. Nothing was changed.")
+            time.sleep(pause)
+    copy = read_json(path + ".copy")
+    if os.path.exists(path):
+        try:
+            os.replace(path, path + ".damaged")  # for a look later. The next record does not take its place
+        except OSError:
+            pass
+    return copy if isinstance(copy, dict) else {}
+
+
+def write_record(path, value):
+    write_json(path, value)
+    try:
+        write_json(path + ".copy", value)
+    except OSError:
+        pass  # the record itself is written
+
+
 def tree_size(path):
     if not os.path.isdir(path):
         return os.path.getsize(path)

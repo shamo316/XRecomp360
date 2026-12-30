@@ -607,7 +607,7 @@ class Packager:
         for name in os.listdir(p.app):
             if name.endswith("-unfinished"):
                 remove(os.path.join(p.app, name))
-        made = gameversion.following(version(), gameversion.record().get(p.app_id, {}).get("number"))
+        made = gameversion.following(version(), gameversion.last_number(p.app_id))
         self.finish_app(made["number"])
         packages = os.path.join(p.ps5, "pkg")
         remove(packages)

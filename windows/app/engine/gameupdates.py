@@ -4,7 +4,7 @@ gameversion.py. It never goes into a problem report."""
 import importlib.util, os, random, re, shutil, threading
 
 import disc
-from base import STATE, TOOLS, AppError, read_json, remove, rename, write_json
+from base import STATE, TOOLS, AppError, read_json, read_record, remove, rename, write_record
 
 FOLDER = "/data/xrecomp360/updates"  # on the PS5
 FILES = ("update.prx", "settings.txt", "names.bin")
@@ -27,13 +27,14 @@ def record(app_id):
 
 def keep(app_id, **values):
     with lock:
-        everything = records()
-        write_json(os.path.join(STATE, "updates.json"), {**everything, app_id: {**everything.get(app_id, {}), **values}})
+        path = os.path.join(STATE, "updates.json")
+        everything = read_record(path)
+        write_record(path, {**everything, app_id: {**everything.get(app_id, {}), **values}})
 
 
 def next_program(app_id, info):
     """The next program of a game. Its number counts only when the .pkg or the update is finished. The maker is another one for each game."""
-    known = record(app_id)
+    known = read_record(os.path.join(STATE, "updates.json")).get(app_id, {})  # another maker or a lower number would not fit the installed game
     return {"number": known.get("last", 0) + 1, "maker": known.get("maker") or random.SystemRandom().randint(1, 99_999_999),
             "title_id": (info.get("title_id") or "0").upper().zfill(8), "game": info["sha256"][:16].upper()}
 

@@ -33,6 +33,10 @@ enum { kUpdateFormat = 3 };
 #ifndef UPDATE_TRIES
 #define UPDATE_TRIES 2
 #endif
+/// The same for an update that has shown its pictures at some start before. Then it was most likely closed early, and is no broken one.
+#ifndef UPDATE_TRIES_WORKED
+#define UPDATE_TRIES_WORKED 6
+#endif
 
 /// What became of the update at this start.
 enum UpdateResult {

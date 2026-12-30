@@ -2,7 +2,7 @@
 GameVersion.swift of the Mac app has the same rule. Tests/game-versions.json checks both."""
 import os, re, threading
 
-from base import STATE, read_json, write_json
+from base import STATE, read_json, read_record, write_record
 
 FIRST_COUNTED = "0.6.0"  # the first version that kept a record for everybody
 UNCOUNTED = {"number": "01.000.000", "app": None}  # every package had this number before the app counted
@@ -46,6 +46,11 @@ def record():
     return read_json(os.path.join(STATE, "versions.json"), {})
 
 
+def last_number(app_id):
+    """The number of the last package, for the next one. It has to be right, so a record that cannot be read is an error."""
+    return read_record(os.path.join(STATE, "versions.json")).get(app_id, {}).get("number")
+
+
 def of(app_id):
     """For a game with a finished package."""
     return record().get(app_id) or UNCOUNTED
@@ -53,4 +58,5 @@ def of(app_id):
 
 def keep(app_id, made):
     with lock:
-        write_json(os.path.join(STATE, "versions.json"), {**record(), app_id: made})
+        path = os.path.join(STATE, "versions.json")
+        write_record(path, {**read_record(path), app_id: made})
