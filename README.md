@@ -115,6 +115,7 @@ The page **Game Updates** lists the games that this app made a `.pkg` of. Change
 2. Start NASPkg or another FTP program on the PS5, choose **Send to PS5** and enter the address it shows. Without a network, use a [USB drive](#with-a-usb-drive).
 3. Start the game. A message says which update started.
 
+- Updates are stored in `/data/xrecomp360/updates/` on the PS5. **Send to PS5** sets the permissions by itself. If you copy an update by hand, set its folder and everything in it to **777**.
 - The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
 - A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
 - An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
