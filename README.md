@@ -119,7 +119,7 @@ The page **Game Updates** lists the games that this app made a `.pkg` of. Change
 - The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
 - A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
 - An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
-- After the update to v0.6.1, choose **Continue Setup** once, on a Mac and on Windows. Then make each game's `.pkg` once more and install it.
+- After the update to v0.6.1, press **Continue Setup** once. On Windows, do it before you make a game. On a Mac, you find it on the page **Game Updates** once a finished game is listed there. Then make each game's `.pkg` once more and install it.
 
 ### With a USB drive
 
