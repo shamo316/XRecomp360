@@ -1,0 +1,460 @@
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -199,10 +199,149 @@
+     return nullptr;
+   }
+   return &kept.parts;
++}
++
++void SharedMemory::RememberTitleData(u32 start, u32 length) {
++  if (!length || start >= kBufferSize || length > kBufferSize - start ||
++      length > kLargestRemembered) {
++    return;
++  }
++  is_remembered_.resize(kBufferSize / kGuestPageSize / 64);
++  const u32 block_last = (start + length - 1) / kGuestPageSize;
++  for (u32 block = start / kGuestPageSize; block <= block_last; ++block) {
++    if (IsRemembered(block)) {
++      remembered_[block].last_picture = picture_;
++      continue;
++    }
++    const u32 at = block * kGuestPageSize;
++    auto data = std::make_shared<TitleData::Block>();
++    if (const u8* const compared = GetComparedPart(at)) {
++      std::memcpy(data->data(), compared, kGuestPageSize);
++    } else if (const u8* const title_data =
++                   GetPhysicalForRead(physical_memory_, at, kGuestPageSize)) {
++      // A write by the title to a valid page waits for the lock, so this is what the GPU has. The
++      // others are uploaded for the draw, and remembered then.
++      auto lock = AcquireLock();
++      std::memcpy(data->data(), title_data, kGuestPageSize);
++    } else {
++      continue;
++    }
++    remembered_[block] = {std::move(data), picture_};
++    is_remembered_[block >> 6] |= u64{1} << (block & 63);
++  }
++}
++
++std::shared_ptr<const SharedMemory::TitleData> SharedMemory::TakeTitleData(u32 start,
++                                                                           u32 length) const {
++  if (remembered_.empty() || !length || start >= kBufferSize || length > kBufferSize - start) {
++    return nullptr;
++  }
++  auto taken = std::make_shared<TitleData>();
++  taken->first_block = start / kGuestPageSize;
++  const u32 block_last = (start + length - 1) / kGuestPageSize;
++  taken->blocks.resize(block_last - taken->first_block + 1);
++  bool is_any = false;
++  for (u32 block = taken->first_block; block <= block_last; ++block) {
++    if (IsRemembered(block)) {
++      taken->blocks[block - taken->first_block] = remembered_.at(block).data;
++      is_any = true;
++    }
++  }
++  return is_any ? taken : nullptr;
++}
++
++SharedMemory::TitleData::Block& SharedMemory::GetRememberedForWrite(u32 block) {
++  std::shared_ptr<TitleData::Block>& data = remembered_.at(block).data;
++  if (data.use_count() > 1) {
++    data = std::make_shared<TitleData::Block>(*data);
++  }
++  return *data;
++}
++
++void SharedMemory::RememberPart(u32 start, const u8* data, u32 length) {
++  for (u32 done = 0; done < length;) {
++    const u32 at = start + done, within = at % kGuestPageSize;
++    const u32 size = std::min(length - done, kGuestPageSize - within);
++    if (IsRemembered(at / kGuestPageSize)) {
++      std::memcpy(GetRememberedForWrite(at / kGuestPageSize).data() + within, data + done, size);
++    }
++    done += size;
++  }
++}
++
++void SharedMemory::CopyForUpload(u8* destination, u32 start, const u8* title_data, size_t length) {
++  if (remembered_.empty()) {
++    std::memcpy(destination, title_data, length);
++    return;
++  }
++  for (size_t done = 0; done < length; done += kGuestPageSize) {
++    const size_t size = std::min<size_t>(length - done, kGuestPageSize);
++    const u32 block = static_cast<u32>((start + done) / kGuestPageSize);
++    const u8* source = title_data + done;
++    if (IsRemembered(block)) {
++      // The title can write meanwhile, so the GPU gets the copy that is remembered.
++      TitleData::Block& data = GetRememberedForWrite(block);
++      std::memcpy(data.data(), source, size);
++      source = data.data();
++    }
++    std::memcpy(destination + done, source, size);
++  }
+ }
+ 
++void SharedMemory::ForgetTitleData() {
++  remembered_.clear();
++  std::fill(is_remembered_.begin(), is_remembered_.end(), u64{0});
++}
++
++void SharedMemory::ForgetUnusedTitleData() {
++  std::erase_if(remembered_, [&](const auto& entry) {
++    if (picture_ - entry.second.last_picture < kPicturesToRemember) {
++      return false;
++    }
++    is_remembered_[entry.first >> 6] &= ~(u64{1} << (entry.first & 63));
++    return true;
++  });
++}
++
++void SharedMemory::GiveBackChanges(u8* destination, u32 start, std::span<const u8> data,
++                                   const TitleData* known) {
++  constexpr u32 kUnit = 4;  // the smallest that a shader writes
++  const u32 length = static_cast<u32>(data.size());
++  for (u32 done = 0; done < length;) {
++    const u32 at = start + done, block = at / kGuestPageSize, within = at % kGuestPageSize;
++    const u32 size = std::min(length - done, kGuestPageSize - within);
++    const u8* const result = data.data() + done;
++    u8* const memory = destination + done;
++    done += size;
++    const TitleData::Block* old = nullptr;
++    if (known && block >= known->first_block && block - known->first_block < known->blocks.size()) {
++      old = known->blocks[block - known->first_block].get();
++    }
++    if (!old) {
++      std::memcpy(memory, result, size);
++      continue;
++    }
++    if (std::memcmp(old->data() + within, result, size) == 0) {
++      continue;
++    }
++    // What the title and the GPU both have now. A copy taken earlier keeps the old data.
++    TitleData::Block* const now = IsRemembered(block) ? &GetRememberedForWrite(block) : nullptr;
++    for (u32 i = 0; i < size; i += kUnit) {
++      const u32 unit = std::min(kUnit, size - i);
++      if (std::memcmp(old->data() + within + i, result + i, unit) == 0) {
++        continue;
++      }
++      std::memcpy(memory + i, result + i, unit);
++      if (now && std::memcmp(now->data() + within + i, old->data() + within + i, unit) == 0) {
++        std::memcpy(now->data() + within + i, result + i, unit);
++      }
++    }
++  }
++}
++
+ void SharedMemory::GiveBackWhereWrittenByGPU(u32 start, std::span<const u8> data,
+-                                             IPhysicalWriteListener* listener) {
++                                             IPhysicalWriteListener* listener,
++                                             const TitleData* known) {
+   const u32 length = static_cast<u32>(data.size());
+   if (length == 0 || start >= kBufferSize || length > kBufferSize - start) {
+     return;
+@@ -216,7 +355,7 @@
+         (u64{1} << (page & 63))) {
+       if (u8* destination =
+               GetPhysicalForWriteback(physical_memory_, listener, at, end - at)) {
+-        std::memcpy(destination, data.data() + (at - start), end - at);
++        GiveBackChanges(destination, at, data.subspan(at - start, end - at), known);
+         KeepResultsInSharedPages(at, end - at);
+       }
+     }
+@@ -258,6 +397,9 @@
+   next_refresh_ = (next_refresh_ + 1) % kPicturesToRefreshAll;
+   ++picture_;
+   invalidation_generation_.fetch_add(1, std::memory_order_release);
++  if (picture_ % kPicturesToRemember == 0) {
++    ForgetUnusedTitleData();
++  }
+ }
+ 
+ void SharedMemory::SetExactWriteInvalidation(bool exact) {
+@@ -843,6 +985,7 @@
+       }
+       // The title can write to another place of the part meanwhile. The GPU gets the same copy.
+       std::memcpy(known + at, data + at, kPartSize);
++      RememberPart(start + at, known + at, kPartSize);
+       is_changed = true;
+       if (!changed_parts_.empty() &&
+           changed_parts_.back().address + changed_parts_.back().length == start + at &&
+@@ -1205,6 +1348,7 @@
+   if (!uploaded) {
+     // The GPU does not have the changes, so the pages are copied whole the next time.
+     StopComparingAll();
++    ForgetTitleData();
+   }
+   for (const auto& range : upload_ranges_) {
+     counts.pages_copied += range.second;
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -229,12 +229,40 @@
+    */
+   void KeepResultsInSharedPages(u32 start, u32 length);
+ 
++  static constexpr u32 kGuestPageSize = 4096;
++  /** What the title's memory held in 4 KiB blocks when the GPU got it. */
++  struct TitleData {
++    using Block = std::array<u8, kGuestPageSize>;
++    u32 first_block = 0;
++    std::vector<std::shared_ptr<Block>> blocks; /**< Null where nothing is remembered. */
++  };
++
+   /**
+    * Copies an older GPU result to the title's memory, only to pages where the newest data is still
+    * from the GPU. The title can already use the others for something else.
+    */
+   void GiveBackWhereWrittenByGPU(u32 start, std::span<const u8> data,
+-                                 IPhysicalWriteListener* listener);
++                                 IPhysicalWriteListener* listener,
++                                 const TitleData* known = nullptr);
++
++  /**
++   * Remembers from now on what the title's memory held where the GPU got it from. A shader can write
++   * to all of a range but often writes to little of it, and the title has other data in the rest.
++   * Call it on the GPU thread before the range is requested for the draw that writes there.
++   */
++  void RememberTitleData(u32 start, u32 length);
++
++  /** What is remembered of a range now, or null. Take it when the range is copied for the title. */
++  std::shared_ptr<const TitleData> TakeTitleData(u32 start, u32 length) const;
++
++  /**
++   * Copies to the title's memory what the GPU changed, and nothing that the title may have changed
++   * itself since. Parts of which nothing is remembered are copied whole.
++   *
++   * @param destination The title's memory at start.
++   */
++  void GiveBackChanges(u8* destination, u32 start, std::span<const u8> data,
++                       const TitleData* known);
+ 
+  protected:
+   /** A part of a compared page that the title changed. The data stays until the next request. */
+@@ -251,7 +279,11 @@
+    */
+   void EnableComparing() { can_compare_ = true; }
+ 
+-  static constexpr u32 kGuestPageSize = 4096;
++  /** Copies the title's memory for an upload, and remembers the same copy where that is needed. */
++  void CopyForUpload(u8* destination, u32 start, const u8* title_data, size_t length);
++  /** Call it when an upload failed, as the GPU then has something else. */
++  void ForgetTitleData();
++
+   /** A part of a 4 KiB block, empty when end is 0. */
+   struct KeptPart {
+     u16 start = 0;
+@@ -315,6 +347,24 @@
+     std::vector<u8> title_data;
+   };
+   std::unordered_map<u32, KeptPage> kept_pages_;  // used by the GPU thread only
++
++  // Also used by the GPU thread only.
++  static constexpr u32 kLargestRemembered = 16 * 1024 * 1024;
++  static constexpr u32 kPicturesToRemember = 128;
++  struct RememberedBlock {
++    std::shared_ptr<TitleData::Block> data;
++    u32 last_picture = 0;
++  };
++  std::unordered_map<u32, RememberedBlock> remembered_;
++  /** A bit for each block in remembered_. */
++  std::vector<u64> is_remembered_;
++  bool IsRemembered(u32 block) const {
++    return !remembered_.empty() && (is_remembered_[block >> 6] >> (block & 63) & 1);
++  }
++  /** The data of a block to write to. Copies that were taken keep theirs. */
++  TitleData::Block& GetRememberedForWrite(u32 block);
++  void RememberPart(u32 start, const u8* data, u32 length);
++  void ForgetUnusedTitleData();
+   IPhysicalMemory& physical_memory_;
+   IPhysicalWriteWatch& write_watch_;
+ 
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3635,6 +3635,9 @@
+   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
+   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+     u32 memexport_range_base_bytes = memexport_range.base_address_dwords << 2;
++    if (IsReadbackMemexportEnabled()) {
++      shared_memory_->RememberTitleData(memexport_range_base_bytes, memexport_range.size_bytes);
++    }
+     draw_request_ranges_.emplace_back(memexport_range_base_bytes, memexport_range.size_bytes);
+     memexport_extent_start = std::min(memexport_extent_start, memexport_range_base_bytes);
+     memexport_extent_end =
+@@ -3940,7 +3943,8 @@
+     region.size = length;
+     deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback.buffer, 1,
+                                              &region);
+-    readback.pending.push_back({range.address, length, readback.used});
++    readback.pending.push_back({range.address, length, readback.used,
++                                shared_memory_->TakeTitleData(range.address, length)});
+     readback.used += length;
+     if (length < range.length) {
+       range.address += length;
+@@ -4103,7 +4107,7 @@
+     for (const PendingReadback& pending : oldest->pending) {
+       shared_memory_->GiveBackWhereWrittenByGPU(
+           pending.address, {oldest->mapping + pending.offset, pending.length},
+-          primitive_processor_.get());
++          primitive_processor_.get(), pending.known.get());
+     }
+     oldest->pending.clear();
+     oldest->used = 0;
+@@ -4123,13 +4127,13 @@
+       readback.pending.erase(readback.pending.begin() + static_cast<ptrdiff_t>(i));
+       if (pending.address < address) {
+         readback.pending.insert(readback.pending.begin() + static_cast<ptrdiff_t>(i++),
+-                                {pending.address, address - pending.address, pending.offset});
++                                {pending.address, address - pending.address, pending.offset, pending.known});
+       }
+       if (pending_end > end) {
+         const u32 cut = static_cast<u32>(end - pending.address);
+         readback.pending.insert(readback.pending.begin() + static_cast<ptrdiff_t>(i++),
+                                 {static_cast<u32>(end), static_cast<u32>(pending_end - end),
+-                                 pending.offset + cut});
++                                 pending.offset + cut, pending.known});
+       }
+     }
+     if (readback.pending.empty()) {
+@@ -4335,7 +4339,9 @@
+         if (u8* destination =
+                 GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+                                         pending.address, pending.length)) {
+-          std::memcpy(destination, readback.mapping + pending.offset, pending.length);
++          shared_memory_->GiveBackChanges(destination, pending.address,
++                                          {readback.mapping + pending.offset, pending.length},
++                                          pending.known.get());
+           shared_memory_->KeepResultsInSharedPages(pending.address, pending.length);
+         }
+       }
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -889,6 +889,8 @@
+     u32 address;
+     u32 length;
+     u32 offset;
++    /** The title's data in the copy, which it does not get back. */
++    std::shared_ptr<const SharedMemory::TitleData> known;
+   };
+   struct MemexportReadback {
+     VkBuffer buffer = VK_NULL_HANDLE;
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -312,7 +312,8 @@
+         successful = false;
+         break;
+       }
+-      std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
++      CopyForUpload(upload_buffer_mapping, upload_range_start << GetPageSizeLog2(), upload_source,
++                    upload_buffer_size);
+       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
+         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
+         command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
+--- a/tests/unit/gpu/late_results_test.cpp
++++ b/tests/unit/gpu/late_results_test.cpp
+@@ -13,6 +13,8 @@
+ #include <rex/guest.h>
+ #include <rex/types.h>
+ 
++#include "xenos/physical_memory.h"
++
+ #include "fake_title_context.h"
+ #include "gpu_test_double.h"
+ #include "test_memory.h"
+@@ -95,4 +97,97 @@
+   CHECK(memory[length - 1] == 7);
+ }
+ 
++/** With the GPU's copy of the first 4 MiB. */
++class Copied final : public rex::gpu::SharedMemory {
++ public:
++  explicit Copied(FakeTitleContext& title) : SharedMemory(title, title), gpu(4 * 1024 * 1024) {
++    InitializeCommon();
++  }
++  using SharedMemory::GetPageSizeLog2;
++  std::vector<rex::u8> gpu;
++
++ protected:
++  bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
++    for (const auto& [page, count] : ranges) {
++      const rex::u32 start = page << GetPageSizeLog2(), length = count << GetPageSizeLog2();
++      MarkRangeValid(start, length, false);
++      CopyForUpload(gpu.data() + start, start,
++                    rex::gpu::GetPhysicalForRead(GetMemory(), start, length), length);
++    }
++    return true;
++  }
++};
++
++TEST_CASE("The title gets only what a shader changed", "[gpu]") {
++  rex::test::ReleaseTestMemory();
++  FakeTitleContext title(rex::test::GetTestMemory());
++  Copied shared(title);
++  const rex::u32 page_size = 1u << shared.GetPageSizeLog2(), start = 0x100000;
++  const rex::u32 length = 3 * page_size;
++  rex::u8* const memory = At(title, start, length);
++  rex::u8* const gpu = shared.gpu.data() + start;
++  std::memset(memory, 1, length);
++  const auto write = [&](rex::u32 at, rex::u8 value) {
++    static_cast<rex::IPhysicalWriteListener&>(shared).OnPhysicalWrite({start + at, 1}, true);
++    memory[at] = value;
++  };
++  const auto draw = [&](rex::u32 at, rex::u8 value) {
++    shared.RememberTitleData(start, length);
++    REQUIRE(shared.RequestRange(start, length));
++    std::memset(gpu + at, value, 4);
++    shared.RangeWrittenByGPU(start, length);
++  };
++  const auto give_back = [&] {
++    const auto known = shared.TakeTitleData(start, length);
++    REQUIRE(known);
++    shared.GiveBackChanges(memory, start, {gpu, length}, known.get());
++  };
++
++  // The title changes its own data after the draw, next to the result and in another page.
++  draw(16, 7);
++  write(8, 2);
++  write(page_size, 3);
++  give_back();
++  CHECK(memory[8] == 2);
++  CHECK(memory[page_size] == 3);
++  CHECK(memory[15] == 1);
++  CHECK(memory[16] == 7);
++  CHECK(memory[19] == 7);
++  CHECK(memory[20] == 1);
++
++  // Its changes come to the GPU with the next draw, and it changes the same data again.
++  draw(32, 8);
++  CHECK(gpu[8] == 2);
++  write(8, 4);
++  write(16, 5);
++  give_back();
++  CHECK(memory[8] == 4);
++  CHECK(memory[16] == 5);
++  CHECK(memory[32] == 8);
++
++  // A copy that was taken before a new upload keeps what the title's memory held then.
++  draw(48, 9);
++  const auto known = shared.TakeTitleData(start, length);
++  const std::vector<rex::u8> copy(gpu, gpu + length);
++  write(8, 6);
++  REQUIRE(shared.RequestRange(start, length));
++  write(8, 10);
++  shared.GiveBackChanges(memory, start, copy, known.get());
++  CHECK(memory[8] == 10);
++  CHECK(memory[48] == 9);
++}
++
++TEST_CASE("A result of which nothing is remembered is given back whole", "[gpu]") {
++  rex::test::ReleaseTestMemory();
++  FakeTitleContext title(rex::test::GetTestMemory());
++  Copied shared(title);
++  const rex::u32 start = 0x100000, length = 0x2000;
++  rex::u8* const memory = At(title, start, length);
++  std::memset(memory, 1, length);
++  CHECK_FALSE(shared.TakeTitleData(start, length));
++  shared.GiveBackChanges(memory, start, std::vector<rex::u8>(length, 7), nullptr);
++  CHECK(memory[0] == 7);
++  CHECK(memory[length - 1] == 7);
++}
++
+ }  // namespace
