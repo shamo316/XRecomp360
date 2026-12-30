@@ -195,10 +195,54 @@ static void CheckFile(const fs::path& folder) {
   fs::remove_all(folder);
 }
 
+/// Without a line in settings.txt, and the message at the first start.
+static void CheckWithoutLine(const fs::path& folder) {
+  fs::remove_all(folder);
+  const fs::path path = folder / "triggers" / "4D530910.txt", hint = folder / "triggers" / "4D530910.hint";
+  std::vector<std::string> said;
+  const auto keeper = [&](std::string line) { return SavedTriggers(path, line, [&](const std::string& text) { said.push_back(text); }); };
+  using Result = SavedTriggers::Result;
+  TriggerSetting on;
+  on.kind = TriggerKind::kPedals;
+  Check(on.Now().strengths == TriggerStrengths{2, 2, 5}, "the first strengths");
+  auto none = keeper("");
+  Check(none.IsNew() && none.Load({}).kind == TriggerKind::kOff && said.empty() && !fs::exists(folder), "no line and no file: off, and new");
+  Check(none.Remember() && fs::exists(hint) && !keeper("").IsNew() && none.Remember() && said.empty(), "the message comes once");
+  Check(none.Save(on) == Result::kSaved && keeper("").Load({}) == on, "what was chosen counts at the next start");
+  fs::remove(hint);
+  Check(!keeper("").IsNew(), "who has used the overlay needs no message");
+  // An older app wrote the line. A new one leaves it, but a project made anew has none.
+  const TriggerSetting line(*ReadTriggers("pedals.2.1.3"));
+  Check(keeper("pedals.2.1.3").Load(line) == line && !fs::exists(path), "a line that is new counts");
+  TriggerSetting gun = line;
+  gun.kind = TriggerKind::kGun;
+  auto old = keeper("pedals.2.1.3");
+  Check(old.Load(line) == line && old.Save(gun) == Result::kSaved && keeper("pedals.2.1.3").Load(line) == gun, "the last change counts");
+  auto without = keeper("");
+  Check(without.Load({}) == gun, "it still does when the line is gone");
+  Check(without.Save(on) == Result::kSaved && keeper("").Load({}) == on && keeper("pedals.2.1.3").Load(line) == on, "and when it comes back");
+  Check(keeper("off").Load({}).kind == TriggerKind::kOff, "written by hand it is a change");
+  fs::remove_all(folder);
+  std::ofstream(folder) << "a file where the folder should be";
+  said.clear();
+  Check(none.IsNew() && !none.Remember() && said.size() == 1 && none.IsNew(), "it cannot be written, and says so");
+  fs::remove(folder);
+
+  HintTime time;
+  for (int i = 0; i < 500; ++i) Check(!time.Look(false, 60000), "no picture yet");
+  int first = 0, shown = 0;
+  for (int i = 1; i < 2000; ++i) {
+    // The count of pictures goes back to 0 now and then, and another message comes after nine seconds.
+    if (time.Look(i % 7 != 0, i < 90 ? 60000 : (i - 90) * 100)) ++shown, first = first ? first : i;
+  }
+  Check(shown == 1 && first == 170, "ten seconds after the first picture, eight after another message, and once");
+}
+
 int main(int, char** arguments) {
   CheckCombo();
   CheckHidden();
   CheckMoves();
   CheckFile(arguments[1]);
+  CheckWithoutLine(arguments[1]);
   std::puts("trigger menu: all good");
 }

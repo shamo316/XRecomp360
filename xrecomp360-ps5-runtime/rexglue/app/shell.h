@@ -115,7 +115,10 @@ void Say(const char* format, ...) {
 }
 
 /// Shows a message in the corner of the console's screen.
+std::atomic<int64_t> last_message_ms = 0;
+int64_t NowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void Notify([[maybe_unused]] const char* text) {
+  last_message_ms = NowMs();
 #ifdef __PROSPERO__
   static struct {
     uint8_t unknown[45];
