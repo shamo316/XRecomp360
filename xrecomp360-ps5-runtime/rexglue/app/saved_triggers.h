@@ -3,6 +3,9 @@
 // game is deleted and installed again.
 //
 // The file also has the line of settings.txt that counted when it was written. If the .pkg or an update brings another line, that one is newer and the file goes.
+// The app writes no such line since v0.6.1, so a missing one says nothing: what was chosen in the game goes on counting.
+//
+// A second small file says that the message about the overlay was shown for this game.
 #pragma once
 #include <unistd.h>
 
@@ -53,8 +56,9 @@ class SavedTriggers {
  public:
   using Report = std::function<void(const std::string&)>;
 
-  /// line is what stands behind "triggers=" in settings.txt, whether it is understood or not.
-  SavedTriggers(std::filesystem::path file, std::string line, Report report) : file_(std::move(file)), line_(std::move(line)), report_(std::move(report)) {}
+  /// line is what stands behind "triggers=" in settings.txt, whether it is understood or not. Empty if there is no such line.
+  SavedTriggers(std::filesystem::path file, std::string line, Report report)
+      : file_(std::move(file)), has_line_(!line.empty()), line_(has_line_ ? std::move(line) : "off"), report_(std::move(report)) {}
 
   /// What counts at this start: the file, or first if there is none for this line.
   TriggerSetting Load(const TriggerSetting& first) {
@@ -70,6 +74,7 @@ class SavedTriggers {
       report_("Triggers: what was changed in the game before is damaged, so settings.txt counts");
       return first;
     }
+    if (!has_line_) line_ = file->line;  // so that it is no news if it comes back
     if (file->line != line_) {
       report_("Triggers: settings.txt was changed since they were last changed in the game, so it counts");
       // Otherwise the old choice would come back with the old line.
@@ -83,10 +88,7 @@ class SavedTriggers {
   enum class Result { kSame, kSaved, kFailed };
   Result Save(const TriggerSetting& setting) {
     if (setting == saved_) return Result::kSame;
-    std::error_code error;
-    const auto folder = file_.parent_path();
-    std::filesystem::create_directories(folder, error);
-    if (!error) std::filesystem::permissions(folder, std::filesystem::perms(0777), error);  // so that a program for files can delete it
+    MakeFolder();
     const std::string text = WriteTriggerFile(setting, line_);
     const std::filesystem::path next = file_.string() + ".new";
     std::string step = "written";
@@ -104,15 +106,44 @@ class SavedTriggers {
       report_("Triggers: " + file_.string() + " is not " + step + ", " + std::strerror(why));
       return Result::kFailed;
     }
+    std::error_code error;
     std::filesystem::permissions(file_, std::filesystem::perms(0666), error);
     saved_ = setting;
     return Result::kSaved;
+  }
+
+  /// Whether nobody has seen the message about the overlay yet, nor used it, in this game. Ask before Load, which can remove what was chosen.
+  bool IsNew() const {
+    std::error_code error;
+    for (const std::string& path : {Hint(), file_.string(), file_.string() + ".new"}) {
+      if (std::filesystem::exists(path, error)) return false;
+    }
+    return true;
+  }
+  /// From now on it is not new.
+  bool Remember() {
+    std::error_code error;
+    if (std::filesystem::exists(Hint(), error)) return true;
+    MakeFolder();
+    if (!Put(Hint(), "The message about the triggers was shown, or is not needed\n")) {
+      report_("Triggers: " + Hint() + " is not written, " + std::strerror(errno) + ". The message about them comes again at the next start");
+      return false;
+    }
+    std::filesystem::permissions(Hint(), std::filesystem::perms(0666), error);
+    return true;
   }
 
   /// For the test: takes the place of rename.
   static inline int (*rename_file)(const char*, const char*) = nullptr;
 
  private:
+  std::string Hint() const { return std::filesystem::path(file_).replace_extension(".hint").string(); }
+  void MakeFolder() const {
+    std::error_code error;
+    const auto folder = file_.parent_path();
+    std::filesystem::create_directories(folder, error);
+    if (!error) std::filesystem::permissions(folder, std::filesystem::perms(0777), error);  // so that a program for files can delete it
+  }
   static bool Rename(const std::filesystem::path& from, const std::filesystem::path& to) { return (rename_file ? rename_file : ::rename)(from.c_str(), to.c_str()) == 0; }
 
   static bool Get(const std::filesystem::path& path, std::string& text) {
@@ -138,7 +169,22 @@ class SavedTriggers {
   }
 
   std::filesystem::path file_;
+  bool has_line_;
   std::string line_;
   Report report_;
   TriggerSetting saved_;
+};
+
+/// When the message about the overlay may come: ten seconds after the game's pictures have begun, and not close to another message. Ask ten times a second.
+class HintTime {
+ public:
+  /// has_pictures is whether the game has shown one by now, and quiet_ms how long ago the last other message was.
+  bool Look(bool has_pictures, int64_t quiet_ms) {
+    if (done_ || (tenths_ += tenths_ || has_pictures) <= 100 || quiet_ms < 8000) return false;
+    return done_ = true;
+  }
+
+ private:
+  int tenths_ = 0;
+  bool done_ = false;
 };

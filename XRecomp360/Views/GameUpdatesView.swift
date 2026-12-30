@@ -105,11 +105,7 @@ struct SwitchToggles: View {
         toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", \.holdsAt30, "queue.hold30")
         toggle("Sharper picture (experimental), more work for the PS5's graphics", \.sharpensPicture, "queue.sharp")
         toggle("Smoother edges (experimental)", \.smoothsEdges, "queue.edges")
-        TriggerChoice(pedals: switches.pedals) { pedals in
-            var new = switches
-            new.pedals = pedals
-            change(new)
-        }
+        Text("DualSense triggers: in the game, hold L1 + R1 + touchpad.").foregroundStyle(.secondary).accessibilityIdentifier("queue.triggers")
     }
 
     private func toggle(_ title: String, _ key: WritableKeyPath<PackageQueue.Switches, Bool>, _ name: String) -> some View {
@@ -119,57 +115,5 @@ struct SwitchToggles: View {
             change(new)
         }))
         .accessibilityIdentifier(name)
-    }
-}
-
-/// Whether the triggers of a DualSense push back, and how strongly.
-private struct TriggerChoice: View {
-    let pedals: RacingPedals?
-    let change: (RacingPedals?) -> Void
-    /// What was set before the pedals were turned off, as long as the page is open.
-    @State private var last = RacingPedals()
-
-    private static let help = "For racing games. L2 and R2 push back like pedals, and a hit is felt as a short buzz. Needs a DualSense."
-
-    var body: some View {
-        HStack {
-            Text("DualSense triggers").accessibilityHidden(true)
-            Picker("DualSense triggers", selection: Binding(get: { pedals != nil }, set: { on in
-                if let pedals { last = pedals }
-                if on != (pedals != nil) { change(on ? last : nil) }
-            })) {
-                Text("Off").tag(false)
-                Text("Racing pedals").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("queue.triggers")
-        }
-        .help(Self.help)
-        Text("In the game, hold L1 + R1 + touchpad to change them.").font(.callout).foregroundStyle(.secondary).padding(.leading, 20)
-        if let pedals {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(Self.help).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
-                    slider("Brake (L2)", \.brake, "queue.triggers.brake", pedals)
-                    slider("Throttle (R2)", \.throttle, "queue.triggers.throttle", pedals)
-                    slider("Buzz", \.buzz, "queue.triggers.buzz", pedals)
-                }
-            }
-            .padding(.leading, 20)
-        }
-    }
-
-    private func slider(_ title: String, _ key: WritableKeyPath<RacingPedals, Int>, _ name: String, _ pedals: RacingPedals) -> some View {
-        let strength = pedals[keyPath: key], range = RacingPedals.strengths, text = strength == 0 ? "0 (off)" : "\(strength)"
-        return GridRow {
-            Text(title).accessibilityHidden(true)
-            Slider(value: Binding(get: { Double(strength) }, set: { value in
-                var new = pedals
-                new[keyPath: key] = Int(value.rounded())
-                if new != pedals { change(new) }
-            }), in: Double(range.lowerBound)...Double(range.upperBound), step: 1) { Text(title) }
-                .labelsHidden().frame(width: 220)
-                .accessibilityLabel("Strength of \(title)").accessibilityValue(strength == 0 ? "off" : "\(strength) of \(range.upperBound)").accessibilityIdentifier(name)
-            Text(text).monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .leading).accessibilityHidden(true)
-        }
     }
 }

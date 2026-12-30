@@ -433,7 +433,7 @@ void RunAll(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  trigger_menu.Set(TriggerSetting({TriggerKind::kPedals, {2, 1, 3}}));
+  trigger_menu.Set(TriggerSetting({TriggerKind::kPedals, kTriggerFeels[0].first}));
   OpenLog("test.log");
   Say("PS5 RecompForge ReXGlue test, build " BUILD_ID ", ReXGlue 0.16.1");
   WatchForCrashes();

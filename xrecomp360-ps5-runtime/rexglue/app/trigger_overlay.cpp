@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <utility>
 
 #include <imgui.h>
 
@@ -17,7 +18,7 @@ std::atomic<bool> shown = false;
 
 class TriggerOverlay final : public rex::ui::DialogBase {
  public:
-  explicit TriggerOverlay(const TriggerMenu& menu) : menu_(menu) { shown = true; }
+  TriggerOverlay(const TriggerMenu& menu, std::string title) : menu_(menu), title_(std::move(title)) { shown = true; }
   ~TriggerOverlay() override { shown = false; }
 
   bool Draw(ImGuiIO& io) override {
@@ -44,22 +45,23 @@ class TriggerOverlay final : public rex::ui::DialogBase {
   }
 
  private:
-  static constexpr ImU32 kBack = IM_COL32(12, 13, 16, 217), kBand = IM_COL32(255, 255, 255, 30), kText = IM_COL32(242, 243, 245, 255), kSoft = IM_COL32(158, 163, 171, 255),
-                         kDim = IM_COL32(104, 108, 115, 255), kFull = IM_COL32(205, 208, 213, 255), kChosen = IM_COL32(0x4C, 0xC2, 0x6B, 255), kEmpty = IM_COL32(255, 255, 255, 42);
+  // Only the panel lets a little of the game through, so white letters and bright pictures behind it stay dark. All that stands on it is solid.
+  static constexpr ImU32 kBack = IM_COL32(12, 13, 16, 230), kBand = IM_COL32(41, 41, 44, 255), kText = IM_COL32(242, 243, 245, 255), kSoft = IM_COL32(158, 163, 171, 255),
+                         kDim = IM_COL32(104, 108, 115, 255), kFull = IM_COL32(205, 208, 213, 255), kChosen = IM_COL32(0x4C, 0xC2, 0x6B, 255), kEmpty = IM_COL32(52, 53, 55, 255), kChosenEmpty = IM_COL32(76, 76, 79, 255);
 
   static void Text(ImDrawList& list, float x, float middle, ImU32 color, const char* text, float size = 0) {
     if (!size) size = ImGui::GetFontSize();
     list.AddText(ImGui::GetFont(), size, ImVec2(x, middle - size / 2), color, text);
   }
 
-  static void Panel(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) {
+  void Panel(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
     const bool off = view.setting.kind == TriggerKind::kOff;
     const TriggerFeelName& feel = kTriggerFeels[off ? 0 : int(view.setting.kind) - 1];
     const TriggerStrengths& strengths = view.setting.strengths[off ? 0 : int(view.setting.kind) - 1];
     const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit, high = 56 * unit;
     list.AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), kBack, 16 * unit);
     // The font has no bold letters, so these are drawn twice.
-    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, "XRecomp360", 36 * unit);
+    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, title_.c_str(), 36 * unit);
     Text(list, left, at.y + 80 * unit, kSoft, "DualSense triggers", 24 * unit);
     const char* const names[] = {"Mode", feel.l2, feel.r2, "Buzz"};
     const uint8_t values[] = {0, strengths.l2, strengths.r2, strengths.buzz};
@@ -79,7 +81,7 @@ class TriggerOverlay final : public rex::ui::DialogBase {
       }
       for (int step = 0; step < 8; ++step) {
         const float x = right - 292 * unit + step * 31 * unit;
-        list.AddRectFilled(ImVec2(x, middle - 11 * unit), ImVec2(x + 25 * unit, middle + 11 * unit), step >= values[row] ? kEmpty : dim ? kDim : chosen ? kChosen : kFull, 4 * unit);
+        list.AddRectFilled(ImVec2(x, middle - 11 * unit), ImVec2(x + 25 * unit, middle + 11 * unit), step >= values[row] ? (chosen ? kChosenEmpty : kEmpty) : dim ? kDim : chosen ? kChosen : kFull, 4 * unit);
       }
       const char number[] = {char('0' + values[row]), 0};
       Text(list, right - ImGui::CalcTextSize(number).x, middle, color, number);
@@ -94,9 +96,10 @@ class TriggerOverlay final : public rex::ui::DialogBase {
   }
 
   const TriggerMenu& menu_;
+  const std::string title_;
 };
 
 }  // namespace
 
-std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu) { return std::make_unique<TriggerOverlay>(menu); }
+std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu, std::string title) { return std::make_unique<TriggerOverlay>(menu, std::move(title)); }
 bool IsTriggerOverlayShown() { return shown; }

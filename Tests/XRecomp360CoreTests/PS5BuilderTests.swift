@@ -124,23 +124,14 @@ import Testing
         try output.setSharpensPicture(false)
         try output.setSmoothsEdges(false)
         #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind")
-        #expect(output.pedals == nil, "The triggers are free unless somebody chooses pedals")
-        try output.setPedals(.init())
-        try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
-        #expect(try String(contentsOf: settings, encoding: .utf8).split(separator: "\n").contains("triggers=pedals.2.1.3"))
-        #expect(output.pedals == .init(brake: 2, throttle: 1, buzz: 3))
-        try output.setPedals(nil)
-        #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind here too")
-    }
-
-    @Test func readsTheStrengthsAsThePS5ProgramDoes() {
-        for (text, pedals) in [("pedals.2.1.3", RacingPedals()), ("pedals.8.0.8", .init(brake: 8, throttle: 0, buzz: 8)), ("pedals.0.0.0", .init(brake: 0, throttle: 0, buzz: 0))] {
-            #expect(RacingPedals(setting: text) == pedals && pedals.setting == text)
+        // A test version wrote the triggers of the DualSense here. The app never writes them, and leaves what it finds.
+        #expect(!linesBefore.contains("triggers"), "They are only set in the game")
+        for line in ["triggers=pedals.2.1.3", "triggers=gun.2.4.3", "triggers=off"] {
+            try Data((linesBefore + line + "\n").utf8).write(to: output.settings)
+            try output.apply(.init(holdsAt30: !output.holdsAt30, sharpensPicture: true))
+            try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
+            #expect(try String(contentsOf: settings, encoding: .utf8).split(separator: "\n").filter { $0.hasPrefix("triggers") }.map(String.init) == [line])
         }
-        for text in [nil, "", "off", "pedals", "pedals.2.1", "pedals.2.1.3.4", "pedals.9.1.3", "pedals.10.1.3", "pedals.2..3", "pedals.-1.1.3", "Pedals.2.1.3", "pedals.2.1.3 "] {
-            #expect(RacingPedals(setting: text) == nil, "\(text ?? "no line")")
-        }
-        #expect(RacingPedals(brake: 9, throttle: -1, buzz: 3).setting == "pedals.8.0.3", "A number that the program does not take is never written")
     }
 
     /// The number of the last package, as it stands in the app folder that was packed.

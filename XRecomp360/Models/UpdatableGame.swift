@@ -37,7 +37,7 @@ extension PS5Output {
     }
     private static func switches(_ values: [String: String]) -> PackageQueue.Switches {
         .init(holdsAt30: values["hold_at_30"] == "1", showsPS5Buttons: values[buttonsKey] != "false", sharpensPicture: values[sharpKey] == "true",
-              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]), pedals: RacingPedals(setting: values[pedalsKey]))
+              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]))
     }
 
     /// Writes only what changed.
@@ -46,6 +46,5 @@ extension PS5Output {
         if showsPS5Buttons != new.showsPS5Buttons { try setShowsPS5Buttons(new.showsPS5Buttons) }
         if sharpensPicture != new.sharpensPicture { try setSharpensPicture(new.sharpensPicture) }
         if smoothsEdges != new.smoothsEdges { try setSmoothsEdges(new.smoothsEdges) }
-        if pedals != new.pedals { try setPedals(new.pedals) }
     }
 }

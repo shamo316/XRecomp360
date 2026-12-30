@@ -68,7 +68,8 @@ struct PS5UpdateTests {
         try await makePackage(project, kit)
         #expect(output.updateRefusal(project.gameSource) == nil && output.lastUpdate == nil && output.update == nil)
         #expect(!output.hasGame, "The unpacked game is gone, and an update does not need it")
-        try output.apply(.init(showsPS5Buttons: false, sharpensPicture: true, pedals: .init(brake: 5, throttle: 0)))
+        try output.apply(.init(showsPS5Buttons: false, sharpensPicture: true))
+        try output.set("triggers", "pedals.5.0.3")  // from a test version, the app only carries it along
         let before = try await sandbox.snapshot(output.app), package = try Data(contentsOf: #require(output.package))
         let run = try await makeUpdate(project, kit)
         #expect(run.isCleanSuccess && run.summary?.hasPrefix("Update 2,") == true, "\(run)")
@@ -87,12 +88,11 @@ struct PS5UpdateTests {
         #expect(String(decoding: program, as: UTF8.self) == "program 2\nfinished\n")
         let settings = try String(contentsOf: own.appending(path: "settings.txt"), encoding: .utf8)
         #expect(settings == "# Settings of update 2\ngpu.anisotropic_override=5\ngpu.xenos.present_sharp=true\ngpu.xenos.ps5_button_icons=false\ntriggers=pedals.5.0.3\n")
-        #expect(UpdatableGame(project)?.switches.pedals == .init(brake: 5, throttle: 0, buzz: 3))
         // The page says when the finished update has other switches than it shows, and no longer when they are switched back.
         var shown = try #require(UpdatableGame(project))
         #expect(!shown.updateIsBehind)
         let sent = shown.switches
-        shown.switches.pedals?.brake = 4
+        shown.switches.smoothsEdges = true
         #expect(shown.updateIsBehind, "At once, before anything is written")
         try output.apply(shown.switches)
         #expect(UpdatableGame(project)?.updateIsBehind == true)
@@ -124,7 +124,7 @@ struct PS5UpdateTests {
         try output.apply(.init())
         #expect(try await makeUpdate(project, kit).isCleanSuccess)
         let last = try String(contentsOf: folder.appending(path: "update-6/settings.txt"), encoding: .utf8)
-        #expect(last == "# Settings of update 6\ngpu.xenos.ps5_button_icons=true\n", "\(last)")
+        #expect(last == "# Settings of update 6\ngpu.xenos.ps5_button_icons=true\ntriggers=pedals.5.0.3\n", "Only the switches are off again: \(last)")
     }
 
     @Test func numbersRiseAlsoInANewProject() async throws {
