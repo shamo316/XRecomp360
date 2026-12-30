@@ -210,6 +210,25 @@ def test_updates():
     second, _, _ = run(p, is_update=True)
     check(second == folder and os.listdir(os.path.join(folder, p.app_id)).count("update-2") == 0 and gameupdates.ready(p.app_id)["number"] == 3, "a second one after Clean Up takes the place of the first")
 
+    # The triggers of the DualSense
+    def lines(folder, number):
+        with open(os.path.join(folder, p.app_id, f"update-{number}", "settings.txt"), encoding="utf-8") as f:
+            return f.read().splitlines()[1:]
+    p.set("triggers", library.triggers_line([2, 1, 3]))
+    package, _, _ = run(p)
+    with open(f"{p.app}/settings.txt", encoding="utf-8") as f:
+        check("triggers=pedals.2.1.3" in f.read().splitlines() and not gameupdates.switches_changed(p), "the triggers are in the .pkg")
+    p.set("triggers", library.triggers_line([5, 0, 3]))
+    check(gameupdates.switches_changed(p), "another strength counts as another switch")
+    third, _, _ = run(p, is_update=True)
+    check(lines(third, 5) == ["hold_at_30=0", "triggers=pedals.5.0.3"] and not gameupdates.switches_changed(p), f"an update brings it: {lines(third, 5)}")
+    p.set("triggers", library.triggers_line(None))
+    fourth, _, _ = run(p, is_update=True)
+    check(lines(fourth, 6) == ["hold_at_30=0"], "and turns it off")
+    for wrong in ([9, 1, 3], [-1, 1, 3], [2.5, 1, 3], [True, 1, 3], ["2", 1, 3], [2, 1], [2, 1, 3, 4], "2.1.3", 2, False):
+        check(refused(lambda: library.triggers_line(wrong)) == "The strengths of the triggers must be numbers from 0 to 8", f"no strengths: {wrong}")
+    check(library.pedals("pedals.0.0.0") == [0, 0, 0] and all(library.pedals(line) is None for line in (None, "", "off", "pedals.2.1", "pedals.2.1.9", "pedals.2.1.10", "pedals.02.1.3", "pedals.2.1.3.4", "pedals.2.1.3 ", "Pedals.2.1.3", "pedals.2.1.3\n", "pedals.2.1.\u0663")), "a line that is not right shows as off")
+
     # Refusals
     def why(change, back):
         change()
@@ -230,7 +249,7 @@ def test_updates():
     finally:
         os.rename(gameupdates.CONVERTER + "x", gameupdates.CONVERTER)
     known = gameupdates.record(p.app_id)
-    check(known["packed"]["number"] == 4 and gameupdates.ready(p.app_id) is None, "but a .pkg can be made. It counts on, and the old update is not offered for it")
+    check(known["packed"]["number"] == 7 and gameupdates.ready(p.app_id) is None, "but a .pkg can be made. It counts on, and the old update is not offered for it")
 
     # The folder never takes the place of what belongs to the person, and the numbers go on when a project is made again.
     os.remove(os.path.join(folder, gameupdates.HOW_TO))
@@ -241,7 +260,7 @@ def test_updates():
     p = project(image)
     check(p.app_id == app_id, "a project that is made again has the same app id")
     third, _, _ = run(p, is_update=True)
-    check(third == f"{folder} {app_id}" and os.path.isfile(os.path.join(folder, "mine.txt")) and gameupdates.ready(app_id)["number"] == 5 and gameupdates.record(app_id)["maker"] == known["maker"], f"a file of the person stays, and the number is the next one: {third}")
+    check(third == f"{folder} {app_id}" and os.path.isfile(os.path.join(folder, "mine.txt")) and gameupdates.ready(app_id)["number"] == 8 and gameupdates.record(app_id)["maker"] == known["maker"], f"a file of the person stays, and the number is the next one: {third}")
 
 
 def main():

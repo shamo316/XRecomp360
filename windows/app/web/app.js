@@ -1,6 +1,8 @@
 "use strict";
 const key = location.hash.slice(1), $ = id => document.getElementById(id);
 let state = null, page = "make", shown = {}, details = new Set();
+let dragged = null;  // the slider that is held
+const pedals = {}, sent = {};  // by game: the last strengths of its triggers, and those that the app does not show yet
 
 /** An element with its texts and children. Nothing here writes HTML, because names of games and files come from outside. */
 function el(tag, options = {}, ...children) {
@@ -81,10 +83,10 @@ function open(name) {
   if (name === "logs") loadLogs();
 }
 
-/** Draws a part again only when its content changed and nobody types in it. */
+/** Draws a part again only when its content changed and nobody types in it or holds a slider. */
 function draw(id, content, make) {
   const box = $(id), text = JSON.stringify(content);
-  if (shown[id] === text || (box.contains(document.activeElement) && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) && document.activeElement.type !== "checkbox")) return;
+  if (shown[id] === text || box.contains(dragged) || (box.contains(document.activeElement) && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) && !["checkbox", "range"].includes(document.activeElement.type))) return;
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.id : null;
   shown[id] = text;
   box.replaceChildren(...make().filter(Boolean));
@@ -125,8 +127,39 @@ function newGame(game) {
 function switches(game, off = false) {
   const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
   return [check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
-    check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)")];
+    check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)"), ...triggers(game, off)];
 }
+
+/** Whether the triggers of a DualSense push back, and how strongly: brake, throttle and buzz, each from 0 to 8. */
+function triggers(game, off) {
+  const now = game.id in sent ? sent[game.id].value : game.triggers, help = "For racing games. L2 and R2 push back like pedals, and a hit is felt as a short buzz. Needs a DualSense.";
+  if (now) pedals[game.id] = now;
+  const choice = (text, value) => el("button", { className: "small", textContent: text, disabled: off, ariaPressed: String(Boolean(now) === Boolean(value)), "data-id": (value ? "pedals" : "no-pedals") + game.id, onclick: () => Boolean(now) !== Boolean(value) && setTriggers(game, value) });
+  const sliders = ["Brake (L2)", "Throttle (R2)", "Buzz"].map((name, i) => {
+    const number = el("span", { className: "quiet", ariaHidden: "true" }), slider = el("input", { type: "range", min: 0, max: 8, step: 1, disabled: off, ariaLabel: "Strength of " + name, "data-id": "trigger" + i + game.id,
+      onpointerdown: () => dragged = slider, oninput: () => tellNumber(), onchange: () => setTriggers(game, sliders.map(one => Number(one.slider.value))) });
+    const tellNumber = () => { number.textContent = slider.value === "0" ? "0 (off)" : slider.value; slider.setAttribute("aria-valuetext", slider.value === "0" ? "off" : `${slider.value} of 8`); };
+    slider.value = now ? now[i] : 0;
+    tellNumber();
+    return { slider, row: el("div", {}, el("span", { textContent: name, ariaHidden: "true" }), slider, number) };
+  });
+  return [el("div", { className: "row triggers", title: help }, el("span", { textContent: "DualSense triggers" }), el("div", { className: "choice", role: "group", ariaLabel: "DualSense triggers" }, choice("Off", null), choice("Racing pedals", pedals[game.id] ?? [2, 1, 3]))),
+    now ? el("div", { className: "strengths" }, el("p", { className: "quiet", textContent: help }), ...sliders.map(one => one.row)) : null];
+}
+
+/** Shows the choice at once. Until the app has the last one, its older answers do not move the sliders back. */
+async function setTriggers(game, value) {
+  const mine = sent[game.id] = { value };
+  show();
+  const done = await act("edit", { id: game.id, triggers: value });
+  if (sent[game.id] !== mine) return;
+  delete sent[game.id];
+  const row = state.queue.find(one => one.id === game.id);
+  if (done && row) row.triggers = value;
+  if (!done) shown.new = shown["game-rows"] = null;
+  show();
+}
+for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, () => setTimeout(() => dragged = null));  // after the slider's own change
 
 /** The add-ons (DLC) that go into the .pkg. Windows has no window that takes files and folders together, so there are two buttons. */
 function addOns(game) {
@@ -248,13 +281,13 @@ function show() {
   $("updates").hidden = !state.updates;
   if (state.updates) $("automatic").checked = state.updates.automatic;
   draw("update", state.updates && { ...state.updates, automatic: null }, () => updateBox(state.updates));
-  draw("new", fresh, () => fresh.map(newGame));
+  draw("new", [fresh, sent], () => fresh.map(newGame));
   $("start-row").hidden = !fresh.length;
   $("start").textContent = fresh.length > 1 ? `Start ${fresh.length} Games` : "Start";
   $("start-text").textContent = active ? "They are made after the ones in the queue." : setup.native ? "" : "The first game takes the longest, because ReXGlue is compiled once.";
   draw("rows", [rest, state.now && !installing ? [state.now, state.lines] : null], () => rest.length ? rest.map(queued) : [el("p", { className: "quiet", textContent: "No game was started yet." })]);
   const games = state.queue.filter(game => game.listed).sort((a, b) => a.name.localeCompare(b.name));
-  draw("game-rows", games, () => games.length ? games.map(updatable) : [el("p", { className: "quiet", textContent: "No .pkg was made yet. Finished games are listed here." })]);
+  draw("game-rows", [games, sent], () => games.length ? games.map(updatable) : [el("p", { className: "quiet", textContent: "No .pkg was made yet. Finished games are listed here." })]);
   if (shown.ps5 !== state.ps5) $("ps5").value = shown.ps5 = state.ps5;
   draw("setup-box", [setup, installing ? [state.now, state.lines] : null, active], () => {
     if (installing) return [el("p", { textContent: state.setup.native ? "You can use your PC meanwhile." : "You can use your PC meanwhile. Keep the black window open." }), ...progress(setup.steps, state.now), el("button", { textContent: "Cancel", "data-id": "setup-cancel", onclick: event => act("cancel", { id: null }, event.target) })];

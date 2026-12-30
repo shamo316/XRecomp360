@@ -17,6 +17,8 @@ START
 4. Open Make .pkg, choose a game and press Start.
 Add-ons (DLC) that you own can go into the .pkg of their game. Choose the files, or the folder with them, on the row of the game before you press Start.
 
+For racing games, "DualSense triggers" can let L2 and R2 push back like pedals. Choose Racing pedals and set the three strengths, there or later on the page Game Updates.
+
 Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Settings shows the folder.
 
 Finished games also leave files that only help to make the .pkg again faster. Clean Up on the Settings page removes them. The .pkg files stay.
