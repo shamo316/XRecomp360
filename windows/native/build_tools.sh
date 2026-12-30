@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Makes the Windows programs that come with the app: ReXGlue's tool with this project's repairs, xexinfo, and the PS5 file converter of PS5_Vulkan.
 # Runs on a Mac or Linux with CMake, Ninja and llvm-mingw 20261215.
-# usage: build_tools.sh <folder of llvm-mingw> <source of ReXGlue> <tooling/native of PS5_Vulkan> <work folder> <output folder>
+# usage: build_tools.sh <folder of llvm-mingw> <source of ReXGlue> <tooling/native of PS5_Vulkan> <that of ps5-native-app-boilerplate> <work folder> <output folder>
 set -e
-HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); MINGW=$(cd "$1" && pwd); SOURCE=$(cd "$2" && pwd); NATIVE=$(cd "$3" && pwd); mkdir -p "$4" "$5"; WORK=$(cd "$4" && pwd); OUT=$(cd "$5" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); MINGW=$(cd "$1" && pwd); SOURCE=$(cd "$2" && pwd); NATIVE=$(cd "$3" && pwd); MODULE=$(cd "$4" && pwd); mkdir -p "$5" "$6"; WORK=$(cd "$5" && pwd); OUT=$(cd "$6" && pwd)
 PATH=$MINGW/bin:$PATH; DATA=$REPO/XRecomp360/SDKData; VERSION=0.16.1; NAME=x86_64-w64-mingw32
 rm -rf "$WORK/new"; cp -R "$SOURCE" "$WORK/new"; rm -rf "$WORK/new/out"
 patch -s -p1 -d "$WORK/new" < "$DATA/sdk-patches/$VERSION-mac.patch"
@@ -20,5 +20,7 @@ rm -f "$OUT"/*.exe "$OUT"/*.dll
 cp "$WORK/build/xexinfo.exe" "$WORK"/src/out/win-amd64/rexglue.exe "$WORK"/src/out/win-amd64/rex*.dll "$MINGW/$NAME/bin/libc++.dll" "$MINGW/$NAME/bin/libunwind.dll" "$OUT/"
 (cd "$HERE" && $NAME-windres utf8.rc -o "$WORK/utf8.o")
 $NAME-clang++ -std=c++20 -O2 -static -I"$HERE/shim" -ffile-prefix-map="$NATIVE=." "$NATIVE/native_app_builder.cpp" "$NATIVE/self_container.cpp" "$NATIVE/elf_object.cpp" "$NATIVE/sce_module_writer.cpp" "$WORK/utf8.o" -o "$OUT/ps5-native-tool.exe"
+# The newer converter, which can also make the module of a small update.
+$NAME-clang++ -std=c++20 -O2 -static -I"$HERE/shim" -ffile-prefix-map="$MODULE=." "$MODULE"/*.cpp "$WORK/utf8.o" -o "$OUT/ps5-module-tool.exe"
 for file in "$OUT"/*.exe "$OUT"/*.dll; do $NAME-strip "$file"; ! strings -a "$file" | grep -qF "$HOME" || { echo "$file names a folder of this computer"; exit 1; }; done
 echo "Ready: $OUT"; ls "$OUT"

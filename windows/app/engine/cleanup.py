@@ -16,8 +16,10 @@ def leftovers(project):
     if any(os.path.normcase(os.path.realpath(path)) != os.path.normcase(os.path.join(home, os.path.relpath(path, p.folder))) for path in (p.rex, p.ps5, p.app, build)):
         return []  # a link could lead to a place that is not the project's
     wanted = [os.path.join(p.rex, "generated"), os.path.join(build, "objects"), *(os.path.join(p.app, name) for name in PROGRAM)]
-    # The names in the newest program explain a crash of the .pkg that was made with it.
-    symbols = sorted(glob.glob(os.path.join(glob.escape(build), "symbols", "*.elf")), key=os.path.getmtime)[:-1]
+    # The names in the newest program explain a crash of the .pkg that was made with it, and so do those of the newest update.
+    every = sorted(glob.glob(os.path.join(glob.escape(build), "symbols", "*.elf")), key=os.path.getmtime)
+    updates = [path for path in every if "-update-" in os.path.basename(path)]
+    symbols = [path for path in every if path not in updates][:-1] + updates[:-1]
     return [path for item in wanted for path in (item, item + DOOMED) if os.path.lexists(path)] + symbols
 
 

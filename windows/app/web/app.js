@@ -119,7 +119,8 @@ function newGame(game) {
     addOns(game),
     check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
     check("sharp", "Sharper picture (experimental), more work for the PS5's graphics"), check("edges", "Smoother edges (experimental)"),
-    el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), removeButton(game)));
+    el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), game.earlier && game.takes_updates ? updateButton(game) : null, removeButton(game)),
+    game.earlier && game.takes_updates ? el("p", { className: "quiet", textContent: "Start makes a whole new .pkg. Make Update brings only the repair to the game that is on your PS5, without the changes to the name, the settings and the add-ons." }) : null);
 }
 
 /** The add-ons (DLC) that go into the .pkg. Windows has no window that takes files and folders together, so there are two buttons. */
@@ -136,19 +137,36 @@ function removeButton(game) {
   return el("button", { textContent: "Remove", "data-id": "remove" + game.id, onclick: async event => { const button = event.target; if (await ask(`Remove “${game.name}”?`, "It leaves the list of XRecomp360. Your disc image and a finished .pkg stay.", "Remove")) act("remove", { id: game.id }, button); } });
 }
 
+function updateButton(game) {
+  return el("button", { textContent: "Make Update", title: "Builds only the program of the game again, for the .pkg that is installed on your PS5. The game’s files are not packed again.", "data-id": "make_update" + game.id, onclick: async event => { if (await act("make_update", { id: game.id }, event.target)) open("queue"); } });
+}
+
+/** What became of the last small update of a finished game. */
+function updated(game) {
+  if (game.state !== "done") return [];
+  const last = game.update, ready = game.ready_update, words = { cancelled: "The update was cancelled.", stopped: "XRecomp360 was closed before the update was ready.", failed: "The update stopped with a problem. The .pkg is not changed." };
+  return [
+    last && words[last.state] ? el("p", { className: last.state === "failed" ? "bad" : "quiet", textContent: words[last.state] }) : null, problem(last?.error), last ? notes(last.notes.filter(note => !game.notes.some(other => other.text === note.text))) : null,
+    ready ? el("div", { className: "box" }, el("strong", { className: "good", textContent: `Update ${ready.number} is ready (${size(ready.size)})` }),
+      el("p", {}, "Close the game on the PS5, then copy the folder ", el("strong", { textContent: game.app_id }), " into ", el("strong", { textContent: ready.place }), " there. The text file next to it says how."),
+      el("div", { className: "row" }, el("button", { className: "main", textContent: "Show the Update", "data-id": "show_update" + game.id, onclick: event => act("show", { update: game.id }, event.target) }))) : null];
+}
+
 function queued(game) {
   const running = state.now?.id === game.id, names = { waiting: "Waiting", done: "Ready", failed: "Stopped with a problem", cancelled: "Cancelled", stopped: "XRecomp360 was closed" };
   const button = (text, name, main) => el("button", { textContent: text, className: main ? "main" : "", "data-id": name + game.id, onclick: event => act(name, { id: game.id }, event.target) });
   return el("div", { className: "game" }, el("h3", { textContent: game.name }),
-    running ? null : el("p", { className: game.state === "done" ? "good" : game.state === "failed" ? "bad" : "quiet", textContent: names[game.state] || "Starting" }),
-    ...(running ? progress(state.steps, state.now) : []), problem(game.error), notes(game.notes),
+    running ? null : el("p", { className: game.state === "done" ? "good" : game.state === "failed" ? "bad" : "quiet", textContent: game.before && game.state === "waiting" ? "The update waits" : names[game.state] || "Starting" }),
+    ...(running ? progress(state.now.steps ?? state.steps, state.now) : []), problem(game.error), notes(game.notes),
     game.state === "done" ? el("p", { className: "path", textContent: `${game.result} (${size(game.size)})` }) : null,
     game.made ? el("p", { className: "quiet", textContent: [game.made.text, game.made.hint].filter(Boolean).join(". ") }) : null,
+    ...updated(game),
     el("div", { className: "row" },
       running || game.state === "waiting" ? button("Cancel", "cancel") : null,
-      game.state === "done" ? el("button", { className: "main", textContent: "Open Folder", "data-id": "show" + game.id, onclick: event => act("show", {}, event.target) }) : null,
+      game.state === "done" ? el("button", { className: game.ready_update ? "" : "main", textContent: "Open Folder", "data-id": "show" + game.id, onclick: event => act("show", {}, event.target) }) : null,
       game.state === "done" ? el("button", { textContent: "Repair from game.log…", "data-id": "learn" + game.id, onclick: async event => { const found = await act("learn", { id: game.id }, event.target); if (found?.notes) open("make"); } }) : null,
       ["cancelled", "stopped"].includes(game.state) ? button("Continue", "again", true) : game.state === "failed" ? button("Try Again", "again", true) : game.state === "done" ? button("Make Again", "again") : null,
+      game.state === "done" && game.takes_updates ? updateButton(game) : null,
       running || game.state === "waiting" ? null : removeButton(game)));
 }
 

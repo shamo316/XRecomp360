@@ -112,7 +112,7 @@ class Setup(setup.Setup):
 
     def finish(self):
         native = f"{PACKAGE_TOOLS}/ultrapack/PS5 UltraPack/_internal/backend/native"
-        for name, file in (("unpack", f"{TOOLS}/host/rexglue.exe"), ("unpack", f"{TOOLS}/host/xexinfo.exe"), ("unpack", f"{TOOLS}/host/ps5-native-tool.exe"), ("unpack", f"{TOOLS}/llvm/bin/clang++.exe"),
+        for name, file in (("unpack", f"{TOOLS}/host/rexglue.exe"), ("unpack", f"{TOOLS}/host/xexinfo.exe"), ("unpack", f"{TOOLS}/host/ps5-native-tool.exe"), ("unpack", f"{TOOLS}/host/ps5-module-tool.exe"), ("unpack", f"{TOOLS}/llvm/bin/clang++.exe"),
                            ("unpack", f"{TOOLS}/llvm/bin/ld.lld.exe"), ("unpack", f"{TOOLS}/parts/options.json"), ("ultrapack", f"{native}/ultrapkg-tool.exe"), ("packwright", f"{PACKAGE_TOOLS}/packwright/Packwright.exe")):
             if not os.path.isfile(file):
                 done = read_json(RECORD, {})

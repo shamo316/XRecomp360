@@ -2,11 +2,12 @@
 that each repair worked. Anything else ends it with the reason. It never forces code that ReXGlue calls wrong."""
 import binascii, hashlib, json, os, re, shutil, sys, time
 
-import disc, gameversion, manifest, tile
+import disc, gameversion, manifest, smallupdate, tile
 from base import APP, DATA, NATIVE, SDK_VERSION, STATE, TOOLS, AppError, Cancelled, Job, capture, hexa, memory, read_json, remove, rename, run, size_text, stamp, tree_size, version, write_json
 from codecheck import Check
 
 STEPS = [("read", "Look at the game"), ("generate", "Generate and repair the code"), ("unpack", "Unpack the game files"), ("build", "Build the PS5 program"), ("package", "Make and check the .pkg")]
+UPDATE_STEPS = [STEPS[0], STEPS[1], STEPS[3], ("update", "Make and check the update")]
 MOST_ROUNDS = 25
 OWN = "Found by XRecomp360"
 POINTER_REASON = f"{OWN}: a pointer leads to it"
@@ -76,6 +77,7 @@ class Packager:
     def __init__(self, project, job, event, output, ask_free=None):
         """`event(kind, value)` gets step, note, activity and line. `output` is the folder for the finished package. `ask_free` tells the free bytes of the disk."""
         self.project, self.job, self.event, self.output = project, job, event, output
+        self.is_update, self.program = False, None  # the program that is being made, see smallupdate.py
         self.free = ask_free or (lambda: shutil.disk_usage(STATE).free)
         os.makedirs(project.logs, exist_ok=True)
         self.log_path = os.path.join(project.logs, f"{stamp()}.log")
@@ -87,7 +89,7 @@ class Packager:
 
     def step(self, name):
         self.job.check()
-        self.log.write(f"=== {time.strftime('%H:%M:%S')} {dict(STEPS)[name]}\n")
+        self.log.write(f"=== {time.strftime('%H:%M:%S')} {dict(STEPS + UPDATE_STEPS)[name]}\n")
         self.event("step", name)
 
     def tool(self, command, line=None, cwd=None, env=None):
@@ -97,14 +99,20 @@ class Packager:
                 line(text)
         return run(command, self.job, seen, cwd, env, self.log)
 
-    def make(self):
-        p = self.project
-        self.log.write(f"XRecomp360 for Windows {version()}, {p.name}, {p.app_id}, title {p.title_id}\n")
+    def make(self, is_update=False):
+        """Gives back the finished .pkg, or with `is_update` what the record of smallupdate.py keeps about a new update for the last one."""
+        p, self.is_update = self.project, is_update
+        self.log.write(f"XRecomp360 for Windows {version()}, {p.name}, {p.app_id}, title {p.title_id}{', small update' if is_update else ''}\n")
         try:
             self.step("read")
             self.read()
             self.step("generate")
             self.generate()
+            if is_update:
+                self.step("build")
+                self.build()
+                self.step("update")
+                return self.finish_update()
             self.step("unpack")
             self.unpack()
             self.step("build")
@@ -125,8 +133,9 @@ class Packager:
     def read(self):
         p = self.project
         remove(self.add_on_folder)  # copies that a stop in the middle left
-        add_ons = self.checked_add_ons()
-        for i, d in enumerate(p.discs):
+        add_ons = [] if self.is_update else self.checked_add_ons()
+        discs = p.discs[:1] if self.is_update else p.discs  # the program comes from the first one
+        for i, d in enumerate(discs):
             kind = disc.detect(d["path"])
             if kind == "image":
                 warning = disc.image_warning(d["path"])
@@ -136,7 +145,7 @@ class Packager:
                 raise AppError("The other discs must be disc images or folders", os.path.basename(d["path"]), "Choose the .iso of each disc.")
         self.need_space()
         source, infos = p.discs[0]["path"], []
-        for i, d in enumerate(p.discs):
+        for i, d in enumerate(discs):
             info = read_info(self.job, d["path"])
             now = disc.disc_of(d["path"], info)
             if i == 0:
@@ -151,12 +160,20 @@ class Packager:
             programs = disc.add_on_programs(one["path"])
             if programs:
                 self.note("warning", f"The add-on “{one['name']}” holds program code ({listed(programs)}), which the app does not translate. It will probably not work, and the game may stop when it starts it.")
-        self.disc_warnings(infos[0])
+        self.program = smallupdate.next_program(p.app_id, infos[0])
+        if self.is_update:
+            smallupdate.require_fit(p.app_id, self.program)  # before the long part
+        else:
+            self.disc_warnings(infos[0])
         self.find_modules(infos[0])
         self.known_fixes(infos[0])
 
     def need_space(self):
         """The unpacked game, the packer's copy of it and the package are there at the same time, and 6 GB are for the build."""
+        if self.is_update:
+            if (free := self.free()) is not None and free < 6 * GB:
+                raise AppError("There is not enough free space", f"Making an update needs up to {size_text(6 * GB)} for a while, and {size_text(free)} are free.", "Free some space on this drive, then try again.")
+            return
         size, unpacked = sum(tree_size(d["path"]) for d in self.project.discs), self.is_unpacked()
         needed, free = (2 if unpacked else 3) * size + 3 * sum(one["size"] for one in self.project.add_ons) + 6 * GB, self.free()
         if free is not None and free < needed:
@@ -539,11 +556,15 @@ class Packager:
         env = {"PS5_CHECK": f"{TOOLS}/ps5-check", "APP_VERSION": version(), "APP_PLATFORM": "Windows", "NINJA_EXTRA": jobs()}
         if NATIVE:
             command = [sys.executable, "-X", "utf8", f"{APP}/native/build_ps5.py", f"{TOOLS}/parts", f"{TOOLS}/llvm/bin", f"{TOOLS}/host/ps5-native-tool.exe", p.rex, p.rex_name, p.app_id, p.name, os.path.join(p.ps5, "build"), p.ps5]
-            env["JOBS"] = jobs()[2:]
+            env.update(JOBS=jobs()[2:], BUILD_NUMBER=str(self.program["number"]), TITLE_ID=f"0x{self.program['title']}", GAME_CHECK=f"0x{self.program['game']}")
+            if self.is_update:
+                remove(self.update_parts)
+                env["UPDATE_OUT"] = self.update_parts
         for attempt in (1, 2):
             self.event("activity", {"text": "Preparing"})
             code, tail = self.tool(command, line, env=env)
-            if code == 0 and os.path.isfile(os.path.join(p.app, "eboot.bin")):
+            if code == 0 and os.path.isfile(os.path.join(self.update_parts, "update.prx") if self.is_update else os.path.join(p.app, "eboot.bin")):
+                smallupdate.keep(p.app_id, last=self.program["number"])
                 return
             errors = [text for text in tail if re.search(r"(fatal )?error: ", text)]
             if attempt == 2 or any(re.match(r".+?:\d+:(\d+:)? (fatal )?error: ", text) for text in errors):
@@ -551,6 +572,31 @@ class Packager:
             # Too little memory is the likely reason here, so the second try compiles fewer files at once.
             self.note("warning", "The build stopped without an error in the code, so it was started once more with fewer files at the same time.")
             env.update(NINJA_EXTRA="-j2", JOBS="2")
+
+    @property
+    def update_parts(self):
+        return os.path.join(self.project.ps5, "update")
+
+    def finish_update(self):
+        p, parts = self.project, self.update_parts
+        packed = smallupdate.require_fit(p.app_id, self.program)
+
+        def line(text):
+            if text.startswith("=== "):
+                self.event("activity", {"text": text[4:]})
+        try:
+            self.event("activity", {"text": "Packing"})
+            finished = os.path.join(parts, "finished.prx")
+            code, tail = self.tool([sys.executable, "-X", "utf8", f"{APP}/engine/pack_update.py", os.path.join(parts, "update.prx"), f"{TOOLS}/parts/console", finished], line, env={"PKG_TOOLS": f"{TOOLS}/pkg-tools"})
+            if code or not os.path.isfile(finished):
+                raise self.failed("“Make and check the update” failed", tail[-6:])
+            os.makedirs(self.output, exist_ok=True)
+            update = smallupdate.place(p.name, p.app_id, self.program, packed["number"], {"update.prx": finished, "names.bin": os.path.join(parts, "names.bin")}, self.output)
+        finally:
+            remove(parts)
+        smallupdate.keep(p.app_id, update=update)
+        self.log.write(f"Update {update['number']} for the .pkg with program {packed['number']}: {update['folder']}\n")
+        return update
 
     def package(self):
         p = self.project
@@ -581,6 +627,8 @@ class Packager:
         remove(os.path.join(p.ps5, "unpacked.json"))
         self.event("activity", {"text": COPYING})
         target = self.hand_over(os.path.join(packages, found[0]))
+        if NATIVE:
+            smallupdate.keep(p.app_id, packed=self.program)
         gameversion.keep(p.app_id, made)  # only now, so that a package that was not finished does not count
         self.log.write(gameversion.text(made) + "\n")
         remove(packages)
