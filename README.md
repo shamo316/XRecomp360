@@ -26,9 +26,9 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Picture:** two switches for each game make its picture sharper or its edges smoother. Both are off at first.
   - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution.
   - **Smoother edges:** softens the jagged edges on objects (FXAA anti-aliasing), while trying to keep the text crisp.
-- **DualSense triggers (experimental):** "Racing pedals" is a setting for each racing game. L2 and R2 push back like the brake and throttle of a car, and a hit is felt as a short buzz. Three sliders set how strong each one is. In the game, L1 + R1 + touchpad together open a small box where the D-pad changes them, or turns on "Gun trigger" for shooters. Your choice is kept on the PS5 for each game. It is off at first, and needs a DualSense and a game made with v0.6.1 or later.
+- **DualSense triggers (experimental):** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. It is off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
-- **Small game updates (experimental):** the page **Game Updates** renews a game that is already on your PS5, with the fixes of a newer app or other switches. You copy one small folder in place of installing the whole `.pkg` again. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
+- **Small game updates (experimental):** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn **Sharper picture**, **Smoother edges** or the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
 - **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
@@ -101,16 +101,42 @@ More about this:
 
 ## Small game updates (experimental)
 
+A whole `.pkg` takes long to make, copy and install, because it holds all files of the game. Most changes only need a new program or new settings, and a small update holds just these. With it you can:
+
+- turn **Sharper picture**, **Smoother edges**, the PS5 buttons or the hold at 30 pictures a second on or off, and try what looks best to you,
+- get the fixes that a newer version of XRecomp360 has for your game,
+- get new features of later versions, when they are part of the program.
+
+The DualSense triggers need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
+
 The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
 
 1. Close the game on the PS5.
-2. Start NASPkg or another FTP program on the PS5, choose **Send to PS5** and enter the address it shows. Or copy the folder by hand to `/data/xrecomp360/updates/`. The file `How to use this update.txt` says how.
+2. Start NASPkg or another FTP program on the PS5, choose **Send to PS5** and enter the address it shows. Without a network, use a [USB drive](#with-a-usb-drive).
 3. Start the game. A message says which update started.
 
 - The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
 - A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
 - An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
-- After an update from v0.6.0, a Mac asks for **Continue Setup** on this page once. Making a `.pkg` works without it.
+- After the update to v0.6.1, choose **Continue Setup** once, on a Mac and on Windows. Then make each game's `.pkg` once more and install it.
+
+### With a USB drive
+
+**Send to PS5** works only over your network, and a game does not look for updates on a USB drive. The drive can carry the update, and you copy it to the PS5's own storage with a file manager there. This way was not tried on a PS5 yet.
+
+1. Choose **Show in Finder**, or **Open Folder** on Windows, at the finished update. It holds a folder with the app id of the game, such as `PPSA12345`. Copy that whole folder to the USB drive.
+2. Close the game on the PS5 and connect the drive.
+3. With a file manager on the PS5, copy the `PPSA…` folder into `/data/xrecomp360/updates/`. Make that folder first if it is not there. If there is a `PPSA…` folder of this game already, put the new files into it. Afterwards it looks like this:
+
+   ```
+   /data/xrecomp360/updates/PPSA12345/info.bin
+   /data/xrecomp360/updates/PPSA12345/update-<number>/update.prx
+   /data/xrecomp360/updates/PPSA12345/update-<number>/settings.txt
+   /data/xrecomp360/updates/PPSA12345/update-<number>/names.bin
+   ```
+
+4. Set the permissions of the `PPSA…` folder and of everything in it to **777**. Without that, the PS5 refuses `update.prx` with the error `0x8002000d`, and the game starts without the update.
+5. Start the game. A message says which update started.
 
 ## Games Compatibility
 
