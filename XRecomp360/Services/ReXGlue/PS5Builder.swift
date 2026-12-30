@@ -192,7 +192,9 @@ public struct PS5Output: Sendable, Equatable {
     static let sharpKey = "gpu.xenos.present_sharp", filterKey = "gpu.anisotropic_override"
     public var smoothsEdges: Bool { ["fxaa", "fxaa_extreme"].contains(settingValues[Self.edgesKey]) }
     static let edgesKey = "gpu.xenos.swap_post_effect"
-    /// The lines of `settings.txt`: the limit, and settings of ReXGlue.
+    public var pedals: RacingPedals? { RacingPedals(setting: settingValues[Self.pedalsKey]) }
+    static let pedalsKey = "triggers"
+    /// The lines of `settings.txt`: the limit, the triggers, and settings of ReXGlue.
     var settingValues: [String: String] {
         let lines = ((try? String(contentsOf: settings, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
         return Dictionary(lines.filter { $0.count == 2 }.map { ($0[0], $0[1]) }) { $1 }
@@ -705,6 +707,7 @@ extension PS5Output {
         try set(Self.filterKey, on ? "5" : nil)
     }
     public func setSmoothsEdges(_ on: Bool) throws { try set(Self.edgesKey, on ? "fxaa" : nil) }
+    public func setPedals(_ pedals: RacingPedals?) throws { try set(Self.pedalsKey, pedals?.setting) }
 
     /// Without a value the line goes.
     func set(_ key: String, _ value: String?) throws {

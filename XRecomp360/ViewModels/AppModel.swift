@@ -539,8 +539,9 @@ final class AppModel {
     }
 
     func setSwitches(_ switches: PackageQueue.Switches, for id: UUID) {
+        gameUpdates.show(switches, for: id)
         run("The switch could not be changed") {
-            try await self.gameUpdates.set(switches, for: id)
+            try await self.gameUpdates.keepSwitches(of: id)
             await self.recompiler.refresh()
         }
     }

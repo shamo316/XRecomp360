@@ -5,7 +5,7 @@ public struct UpdatableGame: Sendable, Identifiable, Equatable {
     public let id: UUID
     public let name: String
     public let made: GameVersion
-    public let switches: PackageQueue.Switches
+    public var switches: PackageQueue.Switches
     /// Why no update can be made now.
     public let refusal: UpdateRefusal?
     /// The number and the folder of the last update for the last package.
@@ -25,7 +25,7 @@ public struct UpdatableGame: Sendable, Identifiable, Equatable {
 
 extension PS5Output {
     public var switches: PackageQueue.Switches {
-        .init(holdsAt30: holdsAt30, showsPS5Buttons: showsPS5Buttons, sharpensPicture: sharpensPicture, smoothsEdges: smoothsEdges)
+        .init(holdsAt30: holdsAt30, showsPS5Buttons: showsPS5Buttons, sharpensPicture: sharpensPicture, smoothsEdges: smoothsEdges, pedals: pedals)
     }
 
     /// Writes only what changed.
@@ -34,5 +34,6 @@ extension PS5Output {
         if showsPS5Buttons != new.showsPS5Buttons { try setShowsPS5Buttons(new.showsPS5Buttons) }
         if sharpensPicture != new.sharpensPicture { try setSharpensPicture(new.sharpensPicture) }
         if smoothsEdges != new.smoothsEdges { try setSmoothsEdges(new.smoothsEdges) }
+        if pedals != new.pedals { try setPedals(new.pedals) }
     }
 }

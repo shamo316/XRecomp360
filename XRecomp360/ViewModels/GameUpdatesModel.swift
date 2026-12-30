@@ -28,9 +28,15 @@ final class GameUpdatesModel {
         isLoaded = true
     }
 
-    func set(_ switches: PackageQueue.Switches, for id: UUID) async throws {
+    /// The page shows it at once, because a slider that is moved gives many values one after another.
+    func show(_ switches: PackageQueue.Switches, for id: UUID) {
+        if let index = games.firstIndex(where: { $0.id == id }) { games[index].switches = switches }
+    }
+
+    /// Writes what the page shows by now, so that the last value counts, in whichever order the writes come.
+    func keepSwitches(of id: UUID) async throws {
         let project = try await store.load(id)
-        try PS5Output(project).apply(switches)
-        if let game = UpdatableGame(project), let index = games.firstIndex(where: { $0.id == id }) { games[index] = game }
+        defer { if let game = UpdatableGame(project), let index = games.firstIndex(where: { $0.id == id }) { games[index] = game } }
+        if let shown = games.first(where: { $0.id == id })?.switches { try PS5Output(project).apply(shown) }
     }
 }
