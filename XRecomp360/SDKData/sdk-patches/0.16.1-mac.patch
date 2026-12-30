@@ -612,7 +612,7 @@
    accumulator += '\n';
 +  // The version stays the same when only this package changes the translation. A higher number
 +  // makes every title's code again.
-+  accumulator += "translation=5\n";
++  accumulator += "translation=6\n";
  
    for (const auto& flag : flag_values) {
      accumulator += "flag=";
@@ -2874,4 +2874,414 @@
 +  CHECK(Emits(0x7C43264E, "kVectorMaskR"));                                      // lvrxl
 +  CHECK(Emits(0x7C43270E, "StoreVectorLeft"));                                   // stvlxl
 +  CHECK(Emits(0x7C43274E, "StoreVectorRight"));                                  // stvrxl
++}
+--- a/src/codegen/function_scanner.cpp
++++ b/src/codegen/function_scanner.cpp
+@@ -606,11 +606,9 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
+               has_pending_table_lo = true;
+               REXCG_TRACE("detectJumpTable: bctr=0x{:08X} pending tableLo=0x{:04X}", bctr_addr, lo);
+             }
+-          } else if ((table_addr & 0xFFFF) == 0) {
+-            table_addr = combine_hi_lo(table_addr, lo, is_addi);
+-            REXCG_TRACE("detectJumpTable: bctr=0x{:08X} combined tableAddr=0x{:08X}", bctr_addr,
+-                        table_addr);
+           }
++          // An address that is set is complete: its low half follows the lis, and this scan goes
++          // backwards. A write before the lis belongs to something else, even when the low half is 0.
+         } else {
+           if (base_addr == 0) {
+             if (has_pending_base_hi) {
+@@ -624,10 +622,6 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
+               has_pending_base_lo = true;
+               REXCG_TRACE("detectJumpTable: bctr=0x{:08X} pending baseLo=0x{:04X}", bctr_addr, lo);
+             }
+-          } else if ((base_addr & 0xFFFF) == 0) {
+-            base_addr = combine_hi_lo(base_addr, lo, is_addi);
+-            REXCG_TRACE("detectJumpTable: bctr=0x{:08X} combined baseAddr=0x{:08X}", bctr_addr,
+-                        base_addr);
+           }
+         }
+       }
+--- a/tests/unit/codegen/function_scanner_test.cpp
++++ b/tests/unit/codegen/function_scanner_test.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "rex_test.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <optional>
+ #include <set>
+@@ -474,3 +475,31 @@ REX_TEST_CASE("A shifted halfword jump table is read two bytes per entry", "[cod
+   REQUIRE(result.jump_tables.size() == 1);
+   CHECK(result.jump_tables[0].targets == std::vector<u32>{At(11), At(13)});
+ }
++
++REX_TEST_CASE("A jump table at an address with a zero low half is not moved by an earlier write",
++              "[codegen]") {
++  // The table is at 0x82010000 and the case bodies start at 0x82020000. The addi of the index
++  // comes before both and belongs to neither.
++  constexpr u32 kAddiR3R4MinusOne = 0x3864FFFF;
++  constexpr u32 kTable = kBase + 0x10000;
++  constexpr u32 kBodies = kBase + 0x20000;
++  std::vector<u32> words((kBodies - kBase) / 4 + 4, kNop);
++  const std::vector<u32> code{kAddiR3R4MinusOne, kCmplwiCR6R3 | 1,  kBgtCR6 | 40,
++                              LisR11(kTable),    AddiR11(kTable),   kLbzxR10R11R3,
++                              LisR12(kBodies),   AddiR12(kBodies),  kAddR9R10R12,
++                              kMtctrR9,          kBctr,             kNop,
++                              kBlr};
++  std::ranges::copy(code, words.begin());
++  // The byte before the table is 0, as padding is.
++  words[(kTable - kBase) / 4 - 1] = 0;
++  words[(kTable - kBase) / 4] = 0x08000000;
++  words[(kBodies - kBase) / 4] = kLiR3One;
++  words[(kBodies - kBase) / 4 + 1] = kBlr;
++  words[(kBodies - kBase) / 4 + 2] = kLiR3Two;
++  words[(kBodies - kBase) / 4 + 3] = kBlr;
++  ScannerFixture fixture(words);
++  const BlockDiscoveryResult result = fixture.Discover({kBase});
++  REQUIRE(result.jump_tables.size() == 1);
++  CHECK(result.jump_tables[0].table_address == kTable);
++  CHECK(result.jump_tables[0].targets == std::vector<u32>{kBodies + 8, kBodies});
++}
+--- a/resources/templates/codegen/pch_h.inja
++++ b/resources/templates/codegen/pch_h.inja
+@@ -39,11 +39,13 @@
+ #include <rex/ppc/mmio.h>
+ 
+ #include <atomic>
++#include <chrono>
+ #include <cassert>
+ #include <csetjmp>
+ #include <cstdlib>
+ #include <stdexcept>
+ #include <string_view>
++#include <thread>
+ #include <unordered_map>
+ 
+ 
+@@ -255,3 +257,40 @@
+ // mtmsrd from any other register sets the bit through the ctx.msr update before this macro, so
+ // nothing is left to do here.
+ #define REX_LEAVE_GLOBAL_LOCK() ((void)0)
++
++// lwarx and stwcx. are a compare and swap here, which does not notice a value that was changed and
++// changed back. A title that takes the first item off a list reads the next one from it in between.
++// Another thread can take that item, take or add others and give it back meanwhile, and the list
++// would then get an item that is in use. So each taking from a list also counts, and a store after
++// another one fails, as it does on the console.
++inline std::atomic<u32> rex_list_versions[256];
++
++inline std::atomic<u32>& RexListVersion(u32 address) {
++  return rex_list_versions[((address >> 2) * 2654435761u) >> 24];
++}
++
++/** Returns the version for the high half of the reservation. It is odd while an item is taken. */
++inline u64 RexReserveList(u32 address) {
++  for (u32 tries = 1;; ++tries) {
++    const u32 version = RexListVersion(address).load(std::memory_order_acquire);
++    if (!(version & 1)) {
++      return static_cast<u64>(version) << 32;
++    }
++    if (tries % 256 == 0) {
++      std::this_thread::sleep_for(std::chrono::microseconds(10));
++    }
++  }
++}
++
++inline bool RexTakeFromList(void* memory, u32 address, u64 reserved, u32 value) {
++  std::atomic<u32>& list = RexListVersion(address);
++  u32 version = static_cast<u32>(reserved >> 32), expected = static_cast<u32>(reserved);
++  if (!list.compare_exchange_strong(version, version + 1, std::memory_order_acq_rel,
++                                    std::memory_order_relaxed)) {
++    return false;
++  }
++  const bool stored = static_cast<std::atomic<u32>*>(memory)->compare_exchange_strong(
++      expected, value, std::memory_order_acq_rel, std::memory_order_acquire);
++  list.store(version + 2, std::memory_order_release);
++  return stored;
++}
+--- a/resources/templates/test/ppc_config_h.inja
++++ b/resources/templates/test/ppc_config_h.inja
+@@ -20,11 +20,13 @@
+ #include <rex/ppc/mmio.h>
+ 
+ #include <atomic>
++#include <chrono>
+ #include <cassert>
+ #include <csetjmp>
+ #include <cstdlib>
+ #include <stdexcept>
+ #include <string_view>
++#include <thread>
+ #include <unordered_map>
+ 
+ 
+@@ -237,3 +239,40 @@
+ // nothing is left to do here.
+ #define REX_LEAVE_GLOBAL_LOCK() ((void)0)
+ 
++// lwarx and stwcx. are a compare and swap here, which does not notice a value that was changed and
++// changed back. A title that takes the first item off a list reads the next one from it in between.
++// Another thread can take that item, take or add others and give it back meanwhile, and the list
++// would then get an item that is in use. So each taking from a list also counts, and a store after
++// another one fails, as it does on the console.
++inline std::atomic<u32> rex_list_versions[256];
++
++inline std::atomic<u32>& RexListVersion(u32 address) {
++  return rex_list_versions[((address >> 2) * 2654435761u) >> 24];
++}
++
++/** Returns the version for the high half of the reservation. It is odd while an item is taken. */
++inline u64 RexReserveList(u32 address) {
++  for (u32 tries = 1;; ++tries) {
++    const u32 version = RexListVersion(address).load(std::memory_order_acquire);
++    if (!(version & 1)) {
++      return static_cast<u64>(version) << 32;
++    }
++    if (tries % 256 == 0) {
++      std::this_thread::sleep_for(std::chrono::microseconds(10));
++    }
++  }
++}
++
++inline bool RexTakeFromList(void* memory, u32 address, u64 reserved, u32 value) {
++  std::atomic<u32>& list = RexListVersion(address);
++  u32 version = static_cast<u32>(reserved >> 32), expected = static_cast<u32>(reserved);
++  if (!list.compare_exchange_strong(version, version + 1, std::memory_order_acq_rel,
++                                    std::memory_order_relaxed)) {
++    return false;
++  }
++  const bool stored = static_cast<std::atomic<u32>*>(memory)->compare_exchange_strong(
++      expected, value, std::memory_order_acq_rel, std::memory_order_acquire);
++  list.store(version + 2, std::memory_order_release);
++  return stored;
++}
++
+--- a/src/codegen/builder/memory.cpp
++++ b/src/codegen/builder/memory.cpp
+@@ -14,6 +14,8 @@
+ 
+ #include <format>
+ 
++#include <rex/memory/endian.h>
++
+ #include <dis-asm.h>
+ #include <ppc-inst.h>
+ 
+@@ -55,8 +57,62 @@
+   ctx.Println("\t{}({}, {}.{});", ctx.MMIOMacro(store_macro), ctx.EA(), ctx.R(ctx.insn.operands[0]),
+               field);
+   ctx.Println("\t{}.u32 = {};", ctx.R(ctx.insn.operands[1]), ctx.EA());
++}
++
++constexpr u32 kMostWordsInTake = 24;
++
++/**
++ * Returns the address of the stwcx. that takes an item off a list, for the lwarx at address, or 0.
++ * Between them the title loads the next item from the one that lwarx loaded.
++ */
++u32 FindTakeFromList(const u32* data, u32 address, u32 end) {
++  const auto word_at = [&](u32 i) { return memory::load<be_u32>(data + i); };
++  const auto is_x_form = [](u32 word, u32 extended) {
++    return word >> 26 == 31 && (word >> 1 & 0x3FF) == extended;
++  };
++  constexpr u32 kLwarx = 20, kLdarx = 84, kStwcx = 150, kStdcx = 214;
++  constexpr u32 kLwzx = 23, kLdx = 21, kAdd = 266, kOr = 444;
++  constexpr u32 kAddi = 14, kLwz = 32, kLd = 58;
++  const u32 load = word_at(0);
++  u32 from_item = u32{1} << (load >> 21 & 31);  // registers with the item or an address in it
++  bool is_next_loaded = false;
++  for (u32 i = 1; i < kMostWordsInTake && address + 4 * i < end; ++i) {
++    const u32 word = word_at(i), opcode = word >> 26;
++    const u32 d = word >> 21 & 31, a = word >> 16 & 31, b = word >> 11 & 31;
++    const auto has = [&](u32 r) { return (from_item >> r & 1) != 0; };
++    if (is_x_form(word, kStwcx)) {
++      // The same address as that of the load.
++      return is_next_loaded && (word >> 11 & 0x3FF) == (load >> 11 & 0x3FF) ? address + 4 * i : 0;
++    }
++    if (is_x_form(word, kLwarx) || is_x_form(word, kLdarx) || is_x_form(word, kStdcx)) {
++      return 0;
++    }
++    if (opcode == kLwz || opcode == kLd) {
++      is_next_loaded = is_next_loaded || (a != 0 && has(a));
++    } else if (is_x_form(word, kLwzx) || is_x_form(word, kLdx)) {
++      is_next_loaded = is_next_loaded || (a != 0 && has(a)) || has(b);
++    } else if (opcode == kAddi && a != 0 && has(a)) {
++      from_item |= u32{1} << d;
++    } else if (is_x_form(word, kAdd) && (has(a) || has(b))) {
++      from_item |= u32{1} << d;
++    } else if (is_x_form(word, kOr) && d == b && has(d)) {
++      from_item |= u32{1} << a;
++    }
++  }
++  return 0;
+ }
+ 
++/** Whether the stwcx. is the end of what FindTakeFromList finds. */
++bool IsTakeFromList(const u32* data, u32 address, u32 start) {
++  for (u32 i = 1; i < kMostWordsInTake && address >= start + 4 * i; ++i) {
++    const u32 word = memory::load<be_u32>(data - i);
++    if (word >> 26 == 31 && (word >> 1 & 0x3FF) == 20) {
++      return FindTakeFromList(data - i, address - 4 * i, address + 4) == address;
++    }
++  }
++  return false;
++}
++
+ /** Emits lwarx or ldarx, which load the reservation and byte swap it into rD. */
+ void EmitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, const char* bswap_func,
+                            const char* reserved_field) {
+@@ -321,6 +377,17 @@
+ 
+ template <>
+ bool Build<PPC_INST_LWARX>(BuilderContext& ctx) {
++  if (FindTakeFromList(ctx.data, ctx.base, ctx.fn.GetEnd())) {
++    ctx.Print("\t{} = ", ctx.EA());
++    if (ctx.insn.operands[1] != 0)
++      ctx.Print("{}.u32 + ", ctx.R(ctx.insn.operands[1]));
++    ctx.Println("{}.u32;", ctx.R(ctx.insn.operands[2]));
++    ctx.Println("\t{}.u64 = RexReserveList({});", ctx.Reserved(), ctx.EA());
++    ctx.Println("\t{}.u64 |= *(volatile u32*)REX_RAW_ADDR({});", ctx.Reserved(), ctx.EA());
++    ctx.Println("\t{}.u64 = __builtin_bswap32({}.u32);", ctx.R(ctx.insn.operands[0]),
++                ctx.Reserved());
++    return true;
++  }
+   EmitAtomicLoadReserve(ctx, "u32", "__builtin_bswap32", "u32");
+   return true;
+ }
+@@ -530,6 +597,17 @@
+ 
+ template <>
+ bool Build<PPC_INST_STWCX>(BuilderContext& ctx) {
++  if (IsTakeFromList(ctx.data, ctx.base, ctx.fn.GetBase())) {
++    ctx.Print("\t{} = ", ctx.EA());
++    if (ctx.insn.operands[1] != 0)
++      ctx.Print("{}.u32 + ", ctx.R(ctx.insn.operands[1]));
++    ctx.Println("{}.u32;", ctx.R(ctx.insn.operands[2]));
++    ctx.Println("\t{}.lt = 0;", ctx.CR(0));
++    ctx.Println("\t{}.gt = 0;", ctx.CR(0));
++    ctx.Println("\t{}.eq = RexTakeFromList(REX_RAW_ADDR({}), {}, {}.u64, __builtin_bswap32({}.u32));",
++                ctx.CR(0), ctx.EA(), ctx.EA(), ctx.Reserved(), ctx.R(ctx.insn.operands[0]));
++    return true;
++  }
+   EmitAtomicStoreConditional(ctx, "u32", "__builtin_bswap32", "u32");
+   return true;
+ }
+--- /dev/null
++++ b/tests/unit/codegen/list_take_test.cpp
+@@ -0,0 +1,114 @@
++/**
++ * @file        tests/unit/codegen/list_take_test.cpp
++ * @brief       Taking an item off a list that has no lock.
++ *
++ * Added for XRecomp360.
++ */
++
++#include "rex_test.h"
++#include "temp_folder.h"
++#include "ppc_words.h"
++
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "codegen/codegen_context.h"
++#include "codegen/codegen_writer.h"
++#include "codegen/module_stub.h"
++
++namespace fs = std::filesystem;
++using namespace rex::codegen;
++
++namespace {
++
++using rex::test::Encode;
++
++constexpr u32 kBase = 0x82000000;
++constexpr u32 kBlr = 0x4E800020;
++constexpr u32 kCompareR8 = 0x2C080000;  // cmpwi r8,0
++
++constexpr u32 XForm(u32 d, u32 a, u32 b, u32 extended, u32 record = 0) {
++  return 31u << 26 | d << 21 | a << 16 | b << 11 | extended << 1 | record;
++}
++constexpr u32 Lwarx(u32 d, u32 b) { return XForm(d, 0, b, 20); }
++constexpr u32 Stwcx(u32 s, u32 b) { return XForm(s, 0, b, 150, 1); }
++
++std::string EmitFunction(std::string_view name, const std::vector<u32>& words) {
++  const rex::test::TempFolder folder(std::string("rexglue_list_") + std::string(name) + "_");
++  const fs::path& root = folder.path;
++  std::vector<u8> data;
++  for (const u32 word : words) {
++    const std::vector<u8> bytes = Encode({word});
++    data.insert(data.end(), bytes.begin(), bytes.end());
++  }
++  StubModule module;
++  module.Load(kBase, data.data(), data.size());
++
++  RecompilerConfig config;
++  config.project_name = "testproj";
++  config.out_directory_path = "generated";
++  CodegenContext ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
++  ctx.SetConfigDir(root);
++  ctx.GetAnalysisState().format = "xex";
++  ctx.GetAnalysisState().load_address = kBase;
++  ctx.GetAnalysisState().entry_point = kBase;
++  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
++  auto* node = ctx.graph.AddFunction(kBase, static_cast<u32>(data.size()), FunctionAuthority::kDiscovered, true);
++  REQUIRE(node != nullptr);
++  node->Discover({{kBase, static_cast<u32>(data.size())}}, {}, {});
++  node->Seal();
++
++  CodegenWriter writer(ctx);
++  REQUIRE(writer.Write(false));
++  std::ifstream in(root / "generated" / "testproj_recomp.0.cpp", std::ios::binary);
++  std::string code{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
++  rex::test::RemoveTree(root);
++  return code;
++}
++
++bool Contains(const std::string& text, std::string_view needle) {
++  return text.find(needle) != std::string::npos;
++}
++
++}  // namespace
++
++REX_TEST_CASE("Taking the first item off a list notices an item that was taken and given back",
++              "[codegen][list]") {
++  // The next item is loaded with an index, from an offset, or after a move and an addition.
++  const std::vector<std::vector<u32>> loads = {
++      {XForm(6, 4, 8, 23)},                                            // lwzx r6,r4,r8
++      {0x80C80004},                                                    // lwz r6,4(r8)
++      {XForm(8, 9, 8, 444), 0x39490010, 0x80CA0000},                   // mr, addi, lwz r6,0(r10)
++      {XForm(9, 8, 4, 266), 0x80C90000},                               // add r9,r8,r4, lwz r6,0(r9)
++  };
++  for (size_t i = 0; i < loads.size(); ++i) {
++    INFO(i);
++    std::vector<u32> words = {Lwarx(8, 3), kCompareR8};
++    words.insert(words.end(), loads[i].begin(), loads[i].end());
++    words.insert(words.end(), {Stwcx(6, 3), kBlr});
++    const std::string code = EmitFunction("take" + std::to_string(i), words);
++    CHECK(Contains(code, "RexReserveList(ea)"));
++    CHECK(Contains(code, "RexTakeFromList(REX_RAW_ADDR(ea), ea,"));
++    CHECK_FALSE(Contains(code, "reinterpret_cast<std::atomic<u32>*>"));
++  }
++}
++
++REX_TEST_CASE("Other loads with a reservation stay a compare and swap", "[codegen][list]") {
++  const std::vector<std::vector<u32>> others = {
++      {Lwarx(8, 3), 0x39080001, Stwcx(8, 3), kBlr},                    // addi r8,r8,1
++      {Lwarx(8, 3), XForm(8, 5, 4, 151), Stwcx(4, 3), kBlr},           // stwx r8,r5,r4 adds an item
++      {Lwarx(8, 3), 0x80C50004, Stwcx(6, 3), kBlr},                    // lwz r6,4(r5) is not the item
++      {Lwarx(8, 3), XForm(6, 4, 8, 23), Stwcx(6, 7), kBlr},            // another address
++  };
++  for (size_t i = 0; i < others.size(); ++i) {
++    INFO(i);
++    const std::string code = EmitFunction("other" + std::to_string(i), others[i]);
++    CHECK(Contains(code, "compare_exchange_strong"));
++    CHECK_FALSE(Contains(code, "RexReserveList(ea)"));
++    CHECK_FALSE(Contains(code, "RexTakeFromList(REX_RAW_ADDR"));
++  }
 +}
