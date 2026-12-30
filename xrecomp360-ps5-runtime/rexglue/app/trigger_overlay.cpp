@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <utility>
 
 #include <imgui.h>
 
@@ -17,7 +18,7 @@ std::atomic<bool> shown = false;
 
 class TriggerOverlay final : public rex::ui::DialogBase {
  public:
-  explicit TriggerOverlay(const TriggerMenu& menu) : menu_(menu) { shown = true; }
+  TriggerOverlay(const TriggerMenu& menu, std::string title) : menu_(menu), title_(std::move(title)) { shown = true; }
   ~TriggerOverlay() override { shown = false; }
 
   bool Draw(ImGuiIO& io) override {
@@ -53,14 +54,14 @@ class TriggerOverlay final : public rex::ui::DialogBase {
     list.AddText(ImGui::GetFont(), size, ImVec2(x, middle - size / 2), color, text);
   }
 
-  static void Panel(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) {
+  void Panel(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
     const bool off = view.setting.kind == TriggerKind::kOff;
     const TriggerFeelName& feel = kTriggerFeels[off ? 0 : int(view.setting.kind) - 1];
     const TriggerStrengths& strengths = view.setting.strengths[off ? 0 : int(view.setting.kind) - 1];
     const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit, high = 56 * unit;
     list.AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), kBack, 16 * unit);
     // The font has no bold letters, so these are drawn twice.
-    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, "XRecomp360", 36 * unit);
+    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, title_.c_str(), 36 * unit);
     Text(list, left, at.y + 80 * unit, kSoft, "DualSense triggers", 24 * unit);
     const char* const names[] = {"Mode", feel.l2, feel.r2, "Buzz"};
     const uint8_t values[] = {0, strengths.l2, strengths.r2, strengths.buzz};
@@ -95,9 +96,10 @@ class TriggerOverlay final : public rex::ui::DialogBase {
   }
 
   const TriggerMenu& menu_;
+  const std::string title_;
 };
 
 }  // namespace
 
-std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu) { return std::make_unique<TriggerOverlay>(menu); }
+std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu, std::string title) { return std::make_unique<TriggerOverlay>(menu, std::move(title)); }
 bool IsTriggerOverlayShown() { return shown; }

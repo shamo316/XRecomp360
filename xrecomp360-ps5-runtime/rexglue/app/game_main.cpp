@@ -187,7 +187,7 @@ class TriggerKeeper {
       if (screen) {
         screen->PostTask([] {  // ReXGlue's window thread, the only one that may add it
           std::lock_guard guard(screen_lock);
-          if (screen && trigger_menu.is_open() && !IsTriggerOverlayShown()) screen->AddDialog(MakeTriggerOverlay(trigger_menu));
+          if (screen && trigger_menu.is_open() && !IsTriggerOverlayShown()) screen->AddDialog(MakeTriggerOverlay(trigger_menu, OverlayTitle(APP_VERSION)));
         });
       }
     }

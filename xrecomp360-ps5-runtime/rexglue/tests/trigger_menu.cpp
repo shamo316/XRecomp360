@@ -238,7 +238,13 @@ static void CheckWithoutLine(const fs::path& folder) {
   Check(shown == 1 && first == 170, "ten seconds after the first picture, eight after another message, and once");
 }
 
+static void CheckTitle() {
+  Check(OverlayTitle("0.6.1") == "XRecomp360 v0.6.1" && OverlayTitle("0.10.12") == "XRecomp360 v0.10.12", "the version stands after the name");
+  for (const char* none : {"", "unknown"}) Check(OverlayTitle(none) == "XRecomp360", "without a version only the name");
+}
+
 int main(int, char** arguments) {
+  CheckTitle();
   CheckCombo();
   CheckHidden();
   CheckMoves();

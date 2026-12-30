@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include "trigger_feel.h"
 
@@ -31,6 +33,11 @@ struct TriggerSetting {
   TriggerChoice Now() const { return kind == TriggerKind::kOff ? TriggerChoice{} : TriggerChoice{kind, strengths[int(kind) - 1]}; }
   bool operator==(const TriggerSetting&) const = default;
 };
+
+/// The top line of the overlay. made_with is APP_VERSION, which each program has of the app that made it, so in an update it is that of the update.
+inline std::string OverlayTitle(std::string_view made_with) {
+  return made_with.empty() || made_with == "unknown" ? "XRecomp360" : "XRecomp360 v" + std::string(made_with);
+}
 
 class TriggerMenu {
  public:
