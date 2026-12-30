@@ -181,10 +181,10 @@ A game keeps its saves when it is deleted and installed again. They are in the P
 
 A game that stops, stutters or looks wrong can often be repaired with its `game.log`. The game writes this file itself.
 
-1. Play until the problem shows, and **leave the game running**. The PS5 only shows the game's folder while the game runs. If it stopped by itself, start it again: `game.log` is then the new run, and `game.log.1` is the run before.
+1. Play until the problem shows, and **leave the game running**. The PS5 only shows the game's folder while the game runs. If it stopped by itself, start it again: `game.log` is then the new run, and `game1.log` is the run before.
 2. Connect a computer to the PS5 by FTP, for example with [FileZilla](https://filezilla-project.org). The PS5 needs an FTP payload for that. Any of them works.
-3. Copy `/mnt/sandbox/PPSA12345_000/download0/game.log` to the computer, and also `game.log.1` if the game stopped. In place of `PPSA12345`, use the ID in the name of the game's `.pkg`.
-4. Open a [new issue](../../issues/new) and drag the files into it. GitHub does not take a file that ends in `.1`, so rename that one first, for example to `before.log`. Write down:
+3. Copy `/mnt/sandbox/PPSA12345_000/download0/game.log` to the computer, and also `game1.log` if the game stopped. In place of `PPSA12345`, use the ID in the name of the game's `.pkg`.
+4. Open a [new issue](../../issues/new) and drag the files into it. A game made with version 0.6.0 or earlier calls the run before `game.log.1`. GitHub does not take that name, so rename it to `game1.log` first. Write down:
    - the game with its region and languages, as in the name of the disc image
    - the version of XRecomp360 that made the `.pkg`, and whether it was on a Mac or on Windows
    - what went wrong and where in the game, with a photo if you have one

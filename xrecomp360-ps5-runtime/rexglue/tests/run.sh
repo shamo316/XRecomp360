@@ -23,6 +23,8 @@ clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/save_copies.cpp" "$
 "$WORK/sc"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/game_name.cpp" -o "$WORK/gn"
 "$WORK/gn"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/log_files.cpp" -o "$WORK/lf"
+"$WORK/lf" "$WORK"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/shader_copies.cpp" -o "$WORK/shc"
 "$WORK/shc"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/trigger_feel.cpp" -o "$WORK/tf"

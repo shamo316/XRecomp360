@@ -7,7 +7,7 @@
 #include "console_drivers.h"
 #include "console_screen.h"
 #include "graphics_lines.h"
-#define KEEP_LOGS 4  // game.log.1 is the run before
+#define KEEP_LOGS 4  // game1.log is the run before
 #include "saved_triggers.h"
 #include "shader_copies.h"
 #include "shell.h"

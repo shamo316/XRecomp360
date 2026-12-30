@@ -595,7 +595,7 @@ final class AppModel {
 
     func chooseGameLog() {
         guard !blockedByRun() else { return }
-        pick { await FilePicker.file(title: "Game Log", message: "Choose the file game.log that the game wrote on the PS5.") } then: {
+        pick { await FilePicker.file(title: "Game Log", message: "Choose the file game.log that the game wrote on the PS5, or game1.log for the run before.") } then: {
             self.recompiler.makePackage(learningFrom: $0)
             self.section = .queue
         }

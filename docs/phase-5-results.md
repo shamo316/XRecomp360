@@ -179,7 +179,7 @@ What the first run showed, and what build `47890869` changes:
 
 - **Memory.** The app's own 403 MB were down to 8 MB after a minute, and two game threads could not start. ReXGlue asks for 16 MB of stack for each game thread, and the console takes stacks from that memory. `graphics/src/threads_ps5.c` now takes them from the memory shared with graphics, which had 7 GB free. When the console refuses such a stack, the thread gets an ordinary one, and the log counts it.
 - **Start.** The 120 stored shaders took 8 seconds and the 210 pipelines 12. The app's memory allocator had one lock for all threads. It now has 32 parts. A million small blocks in each of 8 threads took 2470 ms before and 47 ms now on Linux. The log of `47890869` has no line about stored shaders, so whether the console now loads them faster is still open.
-- **Logs.** The logs of the last four runs are kept as `game.log.1` to `game.log.4`.
+- **Logs.** The logs of the last four runs are kept as `game.log.1` to `game.log.4`. From version 0.6.1 they are `game1.log` to `game4.log`.
 
 ## Is a .pkg realistic?
 

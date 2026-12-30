@@ -22,7 +22,7 @@ class Filter(ctypes.Structure):
     _fields_ = [("name", ctypes.c_wchar_p), ("pattern", ctypes.c_wchar_p)]
 
 
-FILTERS = {"files": [("Xbox 360 games (*.iso;*.xiso)", "*.iso;*.xiso"), ("All files, for packages (*.*)", "*.*")], "log": [("Game logs (*.log;*.txt)", "*.log;*.txt"), ("All files (*.*)", "*.*")]}
+FILTERS = {"files": [("Xbox 360 games (*.iso;*.xiso)", "*.iso;*.xiso"), ("All files, for packages (*.*)", "*.*")], "log": [("Game logs (*.log;*.log.*;*.txt)", "*.log;*.log.*;*.txt"), ("All files (*.*)", "*.*")]}
 CANCELLED = 0x800704C7
 FOLDERS, FILE_SYSTEM, SEVERAL, MUST_EXIST = 0x20, 0x40, 0x200, 0x1800
 

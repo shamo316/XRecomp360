@@ -213,7 +213,7 @@ function Show-Chooser($Request) {
         } else {
             $dialog = New-Object System.Windows.Forms.OpenFileDialog
             $dialog.Title = $Request.title; $dialog.Multiselect = ($Request.kind -eq 'files')
-            $dialog.Filter = if ($Request.kind -eq 'log') { 'Game logs (*.log;*.txt)|*.log;*.txt|All files (*.*)|*.*' } else { 'Xbox 360 games (*.iso;*.xiso)|*.iso;*.xiso|All files, for packages (*.*)|*.*' }
+            $dialog.Filter = if ($Request.kind -eq 'log') { 'Game logs (*.log;*.log.*;*.txt)|*.log;*.log.*;*.txt|All files (*.*)|*.*' } else { 'Xbox 360 games (*.iso;*.xiso)|*.iso;*.xiso|All files, for packages (*.*)|*.*' }
             if ($dialog.ShowDialog($owner) -eq 'OK') { return , @($dialog.FileNames) }
         }
         return , @()

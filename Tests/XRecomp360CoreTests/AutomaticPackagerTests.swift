@@ -421,7 +421,7 @@ import Testing
         #expect(output.hasProgram && FunctionImporter.stamp(of: project.rexFolder.appending(path: "generated/default")) != nil)
         try await cleanUp()
 
-        let log = try sandbox.file("game.log", "XRecomp360, example, build 1234, ReXGlue 0.16.1\n  2.00 4 cpu: Call to invalid or unregistered function at guest address \(address)\n")
+        let log = try sandbox.file("game.log.1", "XRecomp360, example, build 1234, ReXGlue 0.16.1\n  2.00 4 cpu: Call to invalid or unregistered function at guest address \(address)\n")
         #expect(try await packager.learn(from: log, project: project).map(\.kind) == [.fixed])
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in }
         #expect(try String(contentsOf: project.rexFolder.appending(path: "config/default.toml"), encoding: .utf8).contains(address))

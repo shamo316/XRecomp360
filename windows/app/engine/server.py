@@ -631,7 +631,7 @@ class App:
         elif name == "logs":
             return {"logs": self.logs()}
         elif name == "learn":
-            chosen = [body["path"]] if body.get("path") else self.ask_windows("log", title="Choose the game.log of this game")
+            chosen = [body["path"]] if body.get("path") else self.ask_windows("log", title="Choose the game.log of this game, or game1.log for the run before")
             if not chosen:
                 return {}
             entry = self.entry(body["id"])
