@@ -102,6 +102,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Ninja Blade | Playable | v0.6.0+ |
+| Banjo-Kazooie: Nuts & Bolts | Playable | v0.6.0+ |
 | Tomb Raider (2013) | Playable | v0.6.0+ |
 | DiRT 3: Complete Edition | Playable | v0.6.0+ |
 | Elder Scrolls V, The - Skyrim | Playable | v0.5.9+ |
