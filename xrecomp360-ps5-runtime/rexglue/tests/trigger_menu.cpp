@@ -114,7 +114,7 @@ static void CheckMoves() {
   player.Hold(Menu::kUp, 5s), player.Hold(0);
   Check(player.Row() == 0, "back to the first row");
   player.Tap(Menu::kRight);
-  Check(player.menu.Now() == TriggerChoice{TriggerKind::kGun, {2, 4, 3}}, "the other feel has its own");
+  Check(player.menu.Now() == TriggerChoice{TriggerKind::kGun, {1, 1, 5}}, "the other feel has its own");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight), player.Tap(Menu::kUp), player.Tap(Menu::kLeft);
   Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {3, 1, 0}}, "and the first one keeps its own");
   player.Tap(Menu::kLeft), player.Tap(Menu::kLeft);

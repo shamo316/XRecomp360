@@ -30,7 +30,7 @@ struct TriggerFeelName {
 };
 inline constexpr TriggerFeelName kTriggerFeels[] = {
     {"pedals", "Racing pedals", "Brake (L2)", "Throttle (R2)", {2, 2, 5}},
-    {"gun", "Gun trigger", "Aim (L2)", "Trigger (R2)", {2, 4, 3}},
+    {"gun", "Gun trigger", "Aim (L2)", "Trigger (R2)", {1, 1, 5}},
 };
 inline constexpr int kTriggerFeelCount = std::size(kTriggerFeels);
 
