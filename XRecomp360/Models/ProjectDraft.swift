@@ -77,6 +77,14 @@ public enum ProjectNaming {
         return isNumber || !words.contains { $0.count > 2 && !general.contains($0) } ? title : name
     }
 
+    /// The name for files that people send in, such as game.log. A name that came from a folder can say something about its owner,
+    /// so the title in the game takes its place.
+    static func titleForLog(_ project: Project, gameTitle: String?) -> String {
+        let title = PS5Output(project).title, source = project.gameSource.flatMap { $0.kind == .folder ? $0 : nil }
+        let folders = [source.map { name(of: $0) }, source?.url.lastPathComponent, project.rexProjectFolder?.lastPathComponent]
+        return folders.contains(title) ? gameTitle ?? "" : title
+    }
+
     public static func isValidRexName(_ name: String) -> Bool {
         name.wholeMatch(of: /[A-Za-z][A-Za-z0-9_]*/) != nil
     }

@@ -342,7 +342,7 @@ On a Mac, the scene of Call of Duty: Modern Warfare 2 with 7,200 draws needs 4.8
 - "Visible", only for a game that asks: how many visibility tests a picture has and how many of them saw no pixel, how often the game asked where on the screen something is, and how many draws it left out of a part of the picture. A game leaves out objects for these answers, so objects that vanish can come from here.
 - "PS5 buttons", every 30 seconds when something new was seen: how many pictures the search looked at, which one was most like a button and was not taken, and which sizes and formats it did not look at.
 
-The second line of `game.log` is the version of the Mac app that made the program.
+The second line of `game.log` is the name of the game as the app shows it, with its title ID, and a crash report repeats it. The name in the first line is the short one of the ReXGlue project, which two games can share. A name that came from a folder is not written, because it can say something about its owner: the title in the game takes its place, or only the title ID stays. The third line is the version of the app that made the program.
 
 **What holds the graphics thread up.** Two more lines come every 10 seconds (`rexglue/app/graphics_lines.h`):
 

@@ -21,6 +21,8 @@ clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -femulated-tls "$HERE/tests/thre
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/remove_folder.cpp" "$HERE/src/remove_folder_ps5.cpp" -o "$WORK/rf"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/save_copies.cpp" "$HERE/tests/fake_save_data.cpp" "$HERE/app/save_copies.cpp" "$HERE/app/saved_data_place.cpp" -o "$WORK/sc" -lpthread
 "$WORK/sc"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/game_name.cpp" -o "$WORK/gn"
+"$WORK/gn"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/shader_copies.cpp" -o "$WORK/shc"
 "$WORK/shc"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/trigger_feel.cpp" -o "$WORK/tf"

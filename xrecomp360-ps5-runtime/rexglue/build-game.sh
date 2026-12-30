@@ -34,7 +34,7 @@ if [ "$6" = test ]; then
   for disc in "$(dirname "$FILES")"/disc[1-9] "$(dirname "$FILES")/addons"; do [ ! -d "$disc" ] || share "$disc" "$(basename "$disc")"; done
   "$VM/vm.sh" x64 env $SET $TEST_SETTINGS sh $P/rexglue/tests/run.sh "$SDK" $P/project/generated/default "$GAME" "/shared/$N/game" /root/ps5gamelinux
 else
-  "$VM/vm.sh" x64 env $SET $NUMBERS APP_TITLE="$TITLE" APP_VERSION="${APP_VERSION:-unknown}" APP_PLATFORM="${APP_PLATFORM:-Mac}" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh "$SDK" $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan
+  "$VM/vm.sh" x64 env $SET $NUMBERS APP_TITLE="$TITLE" LOG_TITLE="$LOG_TITLE" APP_VERSION="${APP_VERSION:-unknown}" APP_PLATFORM="${APP_PLATFORM:-Mac}" PS5_PAYLOAD_SDK=/root/ps5sdk sh $P/rexglue/build.sh "$SDK" $P/project/generated/default "$GAME" none /root/ps5game /shared/$N/out /root/radv/work /root/radv/vulkan
   if [ "$UPDATE_OUT" ]; then
     mkdir "$UPDATE_OUT"; cp "$T/out/updates/update-$BUILD_NUMBER.prx" "$UPDATE_OUT/update.prx"; cp "$T/out/updates/names-$BUILD_NUMBER.bin" "$UPDATE_OUT/names.bin"; echo "Ready: $UPDATE_OUT"; exit
   fi

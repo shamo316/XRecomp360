@@ -547,6 +547,9 @@ extension Recompiler {
                 try? FileManager.default.removeItem(at: output.updateParts)
                 changing["UPDATE_OUT"] = output.updateParts.path
             }
+            var gameTitle: String?
+            if let reader, let source = project.gameSource, let entrypoint = project.entrypointPath { gameTitle = try? await reader.card(entrypoint, in: source, sdk: sdk).title }
+            changing["LOG_TITLE"] = ProjectNaming.titleForLog(project, gameTitle: gameTitle)
             changing["BUILD_NUMBER"] = String(start.number)
             changing["TITLE_ID"] = "0x\(start.titleID)"
             changing["GAME_CHECK"] = "0x\(start.game)"

@@ -677,7 +677,8 @@ class App:
         target = os.path.join(self.output, f"XRecomp360-report-{stamp()}.zip")
         kernel = platform.platform() + " " + platform.machine() if NATIVE else " ".join(os.uname()[i] for i in (0, 2, 3, 4))
         about = [f"XRecomp360 for Windows {version()}, build {build()}, ReXGlue {SDK_VERSION}", kernel, f"{os.cpu_count()} threads, {size_text(memory())} of memory",
-                 f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
+                 f"{size_text(self.free())} free", f"Setup ready: {tools.is_ready()}", "Games:", *(f"  {p.title_for_log or 'without a name'}, title ID {p.data.get('title_id') or 'unknown'}, {p.rex_name}, {p.app_id}" for p in projects),
+                 json.dumps(self.setup_error or {}, indent=1), json.dumps(self.queue, indent=1, ensure_ascii=False)]
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("about.txt", clean("\n".join(about)))
             for name, path in (("setup.log", f"{STATE}/logs/setup.log"), ("server.log", f"{STATE}/logs/server.log"), ("launcher.log", "" if NATIVE else self.config.get("launcher_log") or "")):

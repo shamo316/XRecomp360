@@ -346,7 +346,7 @@ class Build:
             digest.update(hashlib.sha256(read(path)).digest())
         build_id = os.environ.get("BUILD_ID") or digest.hexdigest()[:8]
         os.makedirs(f"{self.work}/title", exist_ok=True)
-        titles = {"APP_TITLE": self.title, "APP_VERSION": os.environ.get("APP_VERSION") or "unknown", "APP_PLATFORM": "Windows"}
+        titles = {"APP_TITLE": self.title, "LOG_TITLE": os.environ.get("LOG_TITLE") or "", "APP_VERSION": os.environ.get("APP_VERSION") or "unknown", "APP_PLATFORM": "Windows"}
         write(f"{self.work}/title/app_title.h", "".join(f"#define {name} {json.dumps(value, ensure_ascii=False)}\n" for name, value in titles.items()))
 
         paths, header = self.sources(self.main)

@@ -1,5 +1,5 @@
 """Checks that the records of games and the queue outlive a full drive, a file that is in use and a damaged file. It needs no tools: python3 test_records.py"""
-import builtins, contextlib, io, json, os, shutil, sys, tempfile, threading, time
+import builtins, contextlib, io, json, os, shutil, sys, tempfile, threading, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 state = tempfile.mkdtemp(prefix="xr-records-")
@@ -64,6 +64,12 @@ with in_use("known.json", 1):
 second = game("B")
 first = next(p for p in library.projects() if p.name == "A")
 
+# The name in game.log must not be that of somebody's folder.
+assert first.title_for_log == "A"
+for path, title, wanted in (("/x/Bobs_games", "Example", "Example"), ("/x/Bobs_games", None, ""), ("/x/Bobs_games/", "Example", "Example")):
+    one = library.Project({**first.data, "kind": "folder", "name": "Bobs games", "game_title": title, "discs": [{"path": path}]})
+    assert one.title_for_log == wanted, (path, one.title_for_log)
+
 package, is_full = os.path.join(state, "x.pkg"), [False]
 real_write = server.write_json
 
@@ -101,5 +107,8 @@ json.dumps(app.save_error)
 is_full[0] = False
 app.save()
 assert app.save_error is None
+server.tools.is_ready = lambda: True  # the runtime is only in the finished app
+with zipfile.ZipFile(app.report()) as z:
+    assert f"  A, title ID 00000001, a, {first.app_id}\n" in z.read("about.txt").decode(), "the report names the games"
 shutil.rmtree(state)
 print("The records and the queue outlive a full drive, a file that is in use and a damaged file")

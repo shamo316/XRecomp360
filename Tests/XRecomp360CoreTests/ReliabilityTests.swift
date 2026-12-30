@@ -169,6 +169,23 @@ import Testing
         #expect(try await store.list().count == 3)
     }
 
+    /// The name in game.log must tell two games apart, and must not be that of somebody's folder.
+    @Test func theLogNamesTheGameAndNoFolder() {
+        func project(_ name: String, _ kind: GameSourceKind, _ path: String, title: String? = nil) -> Project {
+            var project = Project(id: UUID(), displayName: name, rexName: "x", details: "", origin: .created, folder: sandbox.root, rexProjectFolder: nil,
+                                  gameSource: GameSource(kind: kind, url: URL(filePath: path)), entrypointPath: "default.xex", outputFolder: sandbox.root,
+                                  sdkVersion: nil, sdkCommit: nil, createdAt: .now, updatedAt: .now)
+            project.ps5Title = title
+            return project
+        }
+        let long = "Example Game - Part Two", image = project(long, .discImage, "/x/Example Game - Part Two (USA).iso")
+        #expect(ProjectNaming.titleForLog(image, gameTitle: "Example") == long)
+        let folder = project("Bobs games", .folder, "/x/Bobs_games")
+        #expect(ProjectNaming.titleForLog(folder, gameTitle: "Example") == "Example")
+        #expect(ProjectNaming.titleForLog(folder, gameTitle: nil).isEmpty)
+        #expect(ProjectNaming.titleForLog(project("Bobs games", .folder, "/x/Bobs_games", title: long), gameTitle: "Example") == long)
+    }
+
     private func appID(_ project: Project) -> String { PS5Output(project).appID }
 
     @Test func aGameKeepsItsAppIDWithoutItsProject() async throws {
