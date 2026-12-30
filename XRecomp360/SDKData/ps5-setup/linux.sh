@@ -95,16 +95,19 @@ compiler() { # The same Clang for ARM in the machine's own system. It needs no t
   for name in clang ld.lld llvm-ar llvm-ranlib llvm-nm llvm-objcopy llvm-config; do [ -x "$folder/bin/$name" ] || { echo "$name for ARM was not installed"; exit 1; }; done
 }
 
-converter() { # A newer converter than the one in PS5_Vulkan: it can also make the module that a small update of a game is. Only its own folder of the source is taken.
-  local folder=/root/ps5-converter name
-  rm -rf "$folder" "$folder.new"; git init -q "$folder.new"; cd "$folder.new"
-  again git fetch -q --depth 1 https://github.com/mpereiraesaa/ps5-native-app-boilerplate "$CONVERTER_COMMIT"
-  [ "$(git rev-parse FETCH_HEAD)" = "$CONVERTER_COMMIT" ] || { echo "The converter is not at the expected commit"; exit 1; }
-  mkdir source; git archive FETCH_HEAD tooling/native | tar xf - -C source --strip-components 2; rm -rf .git
-  [ "$(cd source && cat $CONVERTER_FILES | sha256sum | cut -d' ' -f1)" = "$CONVERTER_SHA256" ] || { echo "The converter's source is not the expected one"; exit 1; }
-  for name in source/*; do case " $CONVERTER_FILES " in *" ${name#source/} "*) ;; *) rm -rf "$name" ;; esac; done
-  clang++-20 -std=c++20 -O2 source/*.cpp -lz -o module-tool
-  mv "$folder.new" "$folder"; echo "The converter for small updates is ready"
+converter() { # A newer converter than the one in PS5_Vulkan: it can also make the module that a small update of a game is.
+  # Of its source only these files and the licence are downloaded. The app knows what 65, 69 and 70 mean.
+  local folder=/root/ps5-converter name files=(LICENSE)
+  for name in $CONVERTER_FILES; do files+=("tooling/native/$name"); done
+  rm -rf "$folder.new"; git init -q "$folder.new"; cd "$folder.new"
+  git remote add origin https://github.com/mpereiraesaa/ps5-native-app-boilerplate
+  part() { git fetch -q --depth 1 --filter=blob:none origin "$CONVERTER_COMMIT" && git checkout -q FETCH_HEAD -- "${files[@]}"; }
+  again part || { echo "The tool for small updates could not be downloaded"; exit 69; }
+  [ "$(git rev-parse FETCH_HEAD)" = "$CONVERTER_COMMIT" ] || { echo "The converter is not at the expected commit"; exit 65; }
+  mv tooling/native source; rm -rf tooling .git
+  [ "$(cd source && cat $CONVERTER_FILES | sha256sum | cut -d' ' -f1)" = "$CONVERTER_SHA256" ] || { echo "The converter's source is not the expected one"; exit 65; }
+  clang++-20 -std=c++20 -O2 source/*.cpp -lz -o module-tool || { echo "The tool for small updates could not be built"; exit 70; }
+  rm -rf "$folder"; mv "$folder.new" "$folder"; echo "The converter for small updates is ready"
 }
 
 case "$1" in base|packages|sources|toolkit|cxx|rexglue|compiler|converter) "$1" ;; *) echo "There is no step $1"; exit 64 ;; esac
