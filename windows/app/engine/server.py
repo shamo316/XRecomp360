@@ -294,7 +294,7 @@ class App:
         desktop.busy(True)
         try:
             sender.run()
-            now["state"] = "done"
+            now.update(state="done", warning=sender.warning)
         except Cancelled:
             now["state"] = "cancelled"
         except AppError as error:

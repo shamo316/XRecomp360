@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <sys/stat.h>
@@ -17,6 +18,17 @@ inline std::string UpdateFileName(const UpdateReport& report) {
   constexpr const char* kNames[] = UPDATE_FILES;
   return report.file < 3 ? kNames[report.file] : "a file";
 }
+
+/// The message at the start. It names which of the two programs this is, the one in the .pkg or a newer one from the console's storage, and the version of
+/// XRecomp360 that made it. `made_with` is compiled into each program, so it is never the other one's.
+inline std::string StartText(const UpdateReport& report, uint32_t own_number, const char* build, std::string_view made_with, bool has_log) {
+  std::string text = (report.result == kUpdateRuns ? "update " + std::to_string(own_number) : "installed program") + " started, build " + build;
+  if (!made_with.empty() && made_with != "unknown") text.append(", v").append(made_with);
+  return has_log ? text : text + ", but it cannot write a log";
+}
+
+/// The console does not load a file that its permissions do not let run.
+inline bool NeedsPermission(const UpdateReport& report) { return report.result == kUpdateRefused && report.code == UPDATE_NOT_PERMITTED && !(report.mode & 1); }
 
 /// Why an update that is there does not run, for a person. Empty when there is none or it runs.
 inline std::string WhyNoUpdate(const UpdateReport& report) {
@@ -34,7 +46,7 @@ inline std::string WhyNoUpdate(const UpdateReport& report) {
     case kUpdateOtherMaker: return "it was made on another computer than the .pkg";
     case kUpdateFailedBefore: return "it ended early " + std::to_string(report.code) + " times, copy it again to try once more";
     case kUpdateNoMark: return "the game could not write a note about it";
-    case kUpdateRefused: return "the console refused to load it";
+    case kUpdateRefused: return NeedsPermission(report) ? "update.prx has no permission to run, set its permissions to 777" : "the console refused to load it";
     case kUpdateNoTable:
     case kUpdateNoImports:
     case kUpdateWrongPlace: return "it does not work on this console";

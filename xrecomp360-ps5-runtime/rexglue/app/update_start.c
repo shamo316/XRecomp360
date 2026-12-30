@@ -225,6 +225,22 @@ static uint64_t FreeMemory(void) {
   return sceKernelAvailableFlexibleMemorySize(&size) == 0 ? size : 0;
 }
 
+/// The console only loads a file that may be run. An FTP program can have left that out. The game may change only a file that it owns, so this can fail,
+/// and then the console decides. What the file has afterwards is what counts.
+static void Allow(const char* path) {
+  Log("Permissions of the file, 511 is everything", update_report.mode);
+  if (update_report.mode == 0777) return;
+  int (*volatile change)(const char*, mode_t) = chmod;
+  const int problem = !change ? ENOSYS : change(path, 0777) != 0 ? errno : 0;
+  const int file = open(path, O_RDONLY);
+  struct stat about;
+  if (file >= 0 && fstat(file, &about) == 0) update_report.mode = about.st_mode & 07777;
+  if (file >= 0) close(file);
+  if (problem) Log("The game could not change them, error", (uint64_t)problem);
+  else Log("The game changed them to", update_report.mode);
+  if (!(update_report.mode & 1)) Log("The console may refuse the file, because it has no permission to run. Set its permissions to 777. Now they are", update_report.mode);
+}
+
 static void CheckForUpdate(int argc, char** argv) {
   char path[160];
   static struct UpdateInfo info;
@@ -238,10 +254,7 @@ static void CheckForUpdate(int argc, char** argv) {
   // The program is the last one, because it takes longest and the mark goes by it.
   for (int i = 2; i >= 0; --i) if (!CheckFile(i, &info.files[i], &about)) return;
   if (!SetMark(&info, &about)) return;
-  // The console may only load a file that can be run. This works only on a file that the game owns, and an FTP server's is mostly so already.
-  int (*volatile change)(const char*, mode_t) = chmod;
-  if (change) change(path, 0777);
-  Log("Permissions of the file, 511 is everything", update_report.mode);
+  Allow(path);
   update_report.memory_before = FreeMemory();
   int answer = 0;
   const double start = Now();
@@ -250,7 +263,11 @@ static void CheckForUpdate(int argc, char** argv) {
   Log("Milliseconds for loading", update_report.load_ms);
   Log("Free memory before", update_report.memory_before), Log("Free memory after", update_report.memory_after);
   // From here on, an update that is not used was refused in an orderly way. It is no crash, so the mark goes.
-  if (handle < 0) { Forget(), End(kUpdateRefused, (uint32_t)handle, "Not used, the console does not load it"); return; }
+  if (handle < 0) {
+    const bool allowed = (uint32_t)handle != UPDATE_NOT_PERMITTED || (update_report.mode & 1);
+    Forget(), End(kUpdateRefused, (uint32_t)handle, allowed ? "Not used, the console does not load it" : "Not used, the file has no permission to run. Set the permissions of update.prx to 777");
+    return;
+  }
   module.size = sizeof module;
   const int asked = sceKernelGetModuleInfo(handle, &module);
   for (uint32_t i = 0; asked == 0 && i < module.count && i < 4; ++i) {

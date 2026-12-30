@@ -3,7 +3,8 @@ import Network
 
 /// One connection to an FTP program. Every wait has an end, and a cancelled task closes the connection.
 final class FTPConnection: @unchecked Sendable {
-    enum Failure: Error { case noAnswer, refused, notAllowed, lost }
+    /// `late` is a wait that came to its end, `lost` everything else that ends a connection.
+    enum Failure: Error { case noAnswer, refused, notAllowed, late, lost }
 
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "com.recompstudio.ftp")
@@ -78,7 +79,7 @@ final class FTPConnection: @unchecked Sendable {
     }
 
     private func waiting<Value: Sendable>(_ seconds: Double, _ start: @escaping @Sendable (@escaping @Sendable (Result<Value, any Error>) -> Void) -> Void,
-                                          late: @escaping @Sendable () -> Failure = { .lost }) async throws -> Value {
+                                          late: @escaping @Sendable () -> Failure = { .late }) async throws -> Value {
         try Task.checkCancellation()
         do {
             return try await withTaskCancellationHandler {

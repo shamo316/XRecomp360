@@ -58,6 +58,8 @@ enum UpdateResult {
   kUpdateWrongPlace,    // the console put it where a program needs the memory
   kUpdateOtherMaker,    // another copy of XRecomp360 made it than the installed program
 };
+/// The console's answer to a file that its permissions do not let it run, as `code` with kUpdateRefused.
+#define UPDATE_NOT_PERMITTED 0x8002000du
 struct UpdateReport {
   uint32_t result, code;  // code: an errno, the console's number, or how many functions are missing
   uint32_t version, tries;  // the update's number, and which try this one is

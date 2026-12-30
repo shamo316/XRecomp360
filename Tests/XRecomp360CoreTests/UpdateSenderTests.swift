@@ -52,7 +52,7 @@ import Testing
 
     private func sender(_ server: TestFTPServer, login: ConsoleLogin? = nil) throws -> UpdateSender {
         var sender = UpdateSender(address: try #require(ConsoleAddress("127.0.0.1", port: server.port)), login: login, logger: logger)
-        (sender.connectWait, sender.answerWait) = (2, 2)
+        (sender.connectWait, sender.answerWait, sender.fileWait, sender.retryWait) = (2, 2, 4, 0.01)
         return sender
     }
 
@@ -68,7 +68,7 @@ import Testing
         defer { server.stop() }
         let progress = OSAllocatedUnfairLock(initialState: [(Int, Int)]())
         for number in 2...5 {
-            #expect(try await sender(server).send(try update(number), appID: appID) { sent, total in progress.withLock { $0.append((sent, total)) } } == number)
+            #expect(try await sender(server).send(try update(number), appID: appID) { sent, total in progress.withLock { $0.append((sent, total)) } } == .init(number: number, mayRun: true))
             #expect(runs(data) == number)
         }
         let game = data.appending(path: "xrecomp360/updates/\(appID)")
@@ -133,10 +133,10 @@ import Testing
         #expect(try await problem(data, .init(room: 100_000), update) == .full)
         #expect(try await problem(data, .init(login: ("me", "secret word")), update) == .wantsLogin)
         #expect(try await problem(data, .init(login: ("me", "other")), update, login: login) == .wantsLogin)
-        #expect(try await problem(data, .init(silentAt: "TYPE"), update) == .lost)
+        #expect(try await problem(data, .init(silentAt: "TYPE"), update) == .slow)
         #expect(try await problem(data, .init(hello: "SSH-2.0"), update) == .nothingListening)
         #expect(runs(data) == nil)
-        // Nobody needs the permissions, so a program without them works.
+        // A program that cannot set permissions or tell them is no failure.
         #expect(try await problem(data, .init(refuses: ["SITE"]), update) == nil)
         #expect(try await problem(data, .init(login: ("me", "secret word"), refuses: ["SIZE", "LIST"]), update, login: login) == nil)
         #expect(runs(data) == 2)
@@ -148,6 +148,82 @@ import Testing
         try sandbox.file("made-2/\(appID)/update-2/settings.txt", "changed")
         await #expect(throws: SendProblem.incomplete) { try await gone.send(update, appID: appID) { _, _ in } }
         await #expect(throws: SendProblem.incomplete) { try await gone.send(update, appID: "../saves") { _, _ in } }
+    }
+
+    private func mode(_ file: URL) throws -> Int? { try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int }
+
+    /// The PS5 answers 0x8002000d to an update.prx that may not be run.
+    @Test(arguments: [true, false]) func everythingMayBeRun(hasMLST: Bool) async throws {
+        let update = try update(2)
+        func send(_ name: String, _ habits: TestFTPServer.Habits) async throws -> (sent: UpdateSender.Sent, folder: URL, commands: [String]) {
+            let data = try console(name), server = try TestFTPServer(data: data, habits)
+            defer { server.stop() }
+            let sent = try await sender(server).send(update, appID: appID) { _, _ in }
+            #expect(runs(data) == 2)
+            return (sent, data.appending(path: "xrecomp360/updates/\(appID)"), server.commands)
+        }
+        for new in [0o600, 0o666, 0o755] as [mode_t] {
+            let (sent, folder, commands) = try await send("new-\(new)", .init(newFiles: new, hasMLST: hasMLST))
+            #expect(sent.mayRun == true && sent.warning == nil)
+            for path in ["", "info.bin", "update-2", "update-2/update.prx", "update-2/settings.txt", "update-2/names.bin"] { #expect(try mode(folder.appending(path: path)) == 0o777, "\(path)") }
+            let last = try #require(commands.firstIndex { $0.hasPrefix("RNTO") && $0.hasSuffix("/info.bin") })
+            #expect(commands.lastIndex { $0.hasPrefix("SITE CHMOD") }! < last && commands.lastIndex { $0.hasPrefix("MLST") }! < last, "The game sees the update only after that")
+            #expect(commands.filter { $0.hasPrefix("SITE") }.allSatisfy { $0.hasPrefix("SITE CHMOD 777 /data/xrecomp360/updates/\(appID)") })
+        }
+        // Without SITE CHMOD it depends on what new files get.
+        let refused = try await send("refused", .init(refuses: ["SITE"], newFiles: 0o666, hasMLST: hasMLST)).sent
+        #expect(refused.mayRun == false && refused.warning?.contains("777") == true)
+        let open = try await send("open", .init(refuses: ["SITE"], newFiles: 0o777, hasMLST: hasMLST)).sent
+        #expect(open.mayRun == true && open.warning == nil)
+        let silent = try await send("silent", .init(refuses: ["SITE", "MLST", "LIST"])).sent
+        #expect(silent.mayRun == nil && silent.warning == nil)
+    }
+
+    @Test func aLostConnectionIsOpenedAgain() async throws {
+        let update = try update(2)
+        for (index, cut) in [("USER", 1), ("MKD", 2), ("EPSV", 1), ("STOR", 1), ("SITE", 3), ("RNTO", 1), ("MLST", 1), ("RNTO", 4)].enumerated() {
+            #expect(try await problem(console("once-\(index)"), .init(cut: cut, badConnections: 2), update) == nil, "\(cut)")
+            #expect(runs(sandbox.url("once-\(index)")) == 2)
+        }
+        #expect(try await problem(console("bytes"), .init(cutAfterBytes: 300_000, badConnections: 1), update) == nil)
+        #expect(try await problem(console("no answer"), .init(silentAt: "RNFR", badConnections: 1), update) == nil)
+        // A console that stores for longer than it takes to answer a command.
+        let slow = try TestFTPServer(data: console("slow"), .init(storing: 3))
+        defer { slow.stop() }
+        #expect(try await sender(slow).send(update, appID: appID) { _, _ in }.number == 2 && slow.commands.filter { $0.hasPrefix("USER") }.count == 1)
+        // What does not come from the connection is said at once.
+        let full = try TestFTPServer(data: console("full"), .init(room: 0))
+        defer { full.stop() }
+        await #expect(throws: SendProblem.full) { try await sender(full).send(update, appID: appID) { _, _ in } }
+        #expect(full.commands.filter { $0.hasPrefix("USER") }.count == 1)
+        logger.file.flush()
+        let text = try String(contentsOf: logger.currentFile, encoding: .utf8)
+        #expect(text.contains("The connection ended at this step: ") && text.contains(" update.prx, ") && text.contains("No answer in time at this step: giving update.prx its permissions and its name. Try 1 of 2"))
+    }
+
+    /// While macOS asks about the local network, nothing gets through.
+    @Test func waitsForAPersonAtTheFirstConnection() async throws {
+        let update = try update(2)
+        for (name, first, expected) in [("patient", 10.0, nil), ("known", 0, SendProblem.nothingListening)] as [(String, Double, SendProblem?)] {
+            let data = try console(name), server = try TestFTPServer(data: data, .init(badConnections: 5, closesAtOnce: true))
+            defer { server.stop() }
+            var patient = try sender(server)
+            patient.firstWait = first
+            var found: SendProblem?
+            do { try await patient.send(update, appID: appID) { _, _ in } } catch { found = error as? SendProblem }
+            #expect(found == expected && runs(data) == (expected == nil ? 2 : nil), "\(name)")
+        }
+        // Another program says something else, and nobody has to wait for that.
+        let other = try TestFTPServer(data: console("other"), .init(hello: "SSH-2.0"))
+        defer { other.stop() }
+        var patient = try sender(other)
+        patient.firstWait = 60
+        let start = ContinuousClock.now
+        var found: SendProblem?
+        do { try await patient.send(update, appID: appID) { _, _ in } } catch { found = error as? SendProblem }
+        #expect(found == .nothingListening)
+        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect([SendProblem.noAnswer, .notAllowed].allSatisfy { $0.text.contains("System Settings > Privacy & Security > Local Network") })
     }
 
     @Test func cancelStopsAtOnce() async throws {
