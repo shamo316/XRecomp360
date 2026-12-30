@@ -19,9 +19,9 @@ public enum BuildConfiguration: String, CaseIterable, Codable, Sendable, Identif
 
 public enum RunKind: String, Codable, Sendable {
     case createProject, codegen, configure, build
-    case ps5Files, ps5Build, ps5Package
+    case ps5Files, ps5Build, ps5Package, ps5Update
 
-    public var isPS5: Bool { [.ps5Files, .ps5Build, .ps5Package].contains(self) }
+    public var isPS5: Bool { [.ps5Files, .ps5Build, .ps5Package, .ps5Update].contains(self) }
 
     public var title: String {
         switch self {
@@ -32,6 +32,7 @@ public enum RunKind: String, Codable, Sendable {
         case .ps5Files: "Unpack game for PS5"
         case .ps5Build: "Build PS5 program"
         case .ps5Package: "Make .pkg"
+        case .ps5Update: "Make update"
         }
     }
 }

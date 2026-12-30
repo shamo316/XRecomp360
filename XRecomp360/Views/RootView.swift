@@ -25,6 +25,7 @@ struct RootView: View {
         .sheet(item: $model.editor) { editor in
             ProjectEditorView(editor: editor)
         }
+        .sheet(item: Binding(get: { model.sending.update }, set: { if $0 == nil { model.sending.close() } })) { SendUpdateView(model: model.sending, update: $0) }
         .sheet(isPresented: $recompiler.isSettingUpSDK) { SDKSetupView(recompiler: recompiler) }
         .sheet(item: $analyzer.sheet) { AnalyzerSheet(sheet: $0, analyzer: analyzer) }
         .confirmationDialog(
@@ -58,6 +59,7 @@ struct RootView: View {
         switch model.section {
         case .makePackage: MakePackageView()
         case .queue: QueueView()
+        case .gameUpdates: GameUpdatesView()
         case .dashboard: DashboardView()
         case .projects: ProjectsView()
         case .recompiler: RecompilerView()

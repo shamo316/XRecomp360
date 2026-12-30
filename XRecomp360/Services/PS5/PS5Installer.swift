@@ -4,7 +4,7 @@ import os
 import Virtualization
 
 public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
-    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, rexglue, compiler, finish
+    case check, macTools, linux, packages, sources, toolkit, cxx, graphics, rexglue, compiler, converter, finish
 
     public var id: String { rawValue }
 
@@ -20,6 +20,7 @@ public enum PS5SetupStep: String, CaseIterable, Sendable, Identifiable {
         case .graphics: "Build the graphics driver"
         case .rexglue: "Get the source code of ReXGlue"
         case .compiler: "Install the compiler for Apple chips"
+        case .converter: "Get the tool for small game updates"
         case .finish: "Check the result"
         }
     }
@@ -155,6 +156,7 @@ public actor PS5Installer {
                 record[step.rawValue] = stamp
                 try save(record)
             }
+            try await addConverter(kit, onEvent)
             onEvent(.step(.finish))
             try await startLinux(onEvent)
             let missing = await PS5Toolchain(folder: toolchain, backend: backend).report().filter { $0.state != .present && $0.part != .testProgram }
@@ -172,6 +174,23 @@ public actor PS5Installer {
             if Task.isCancelled { throw CancellationError() }
             logger.error("PS5", "The setup stopped. \((error as? AppError)?.explanation ?? error.localizedDescription)")
             throw error
+        }
+    }
+
+    /// Without it everything but small updates works, so a problem here does not stop the setup.
+    private func addConverter(_ kit: PS5Kit, _ onEvent: @escaping Handler) async throws {
+        let step = PS5SetupStep.converter
+        guard done[step.rawValue] != PS5SetupCatalog.converterStamp else { return }
+        onEvent(.step(step))
+        logger.info("PS5", step.title)
+        do {
+            try await run(step, kit: kit, onEvent)
+            try save(done.merging([step.rawValue: PS5SetupCatalog.converterStamp]) { $1 })
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            let reason = (error as? AppError)?.explanation ?? error.localizedDescription
+            logger.warning("PS5", "Small game updates cannot be made yet, everything else works. \(reason)")
+            onEvent(.line(OutputLine(.app, "Small game updates cannot be made yet, everything else works. \(reason)")))
         }
     }
 
@@ -274,6 +293,7 @@ public actor PS5Installer {
             try place(try await fetch(PS5SetupCatalog.llvm, onEvent), "llvm.tar.xz")
             try await inLinux("cxx", onEvent)
         case .rexglue: try await inLinux("rexglue", onEvent)
+        case .converter: try await inLinux("converter", onEvent)
         case .compiler:
             try await startLinux(onEvent)
             try await tool(toolchain.appending(path: "vm.sh"), ["bash", "/shared/setup/linux.sh", "compiler"], onEvent)
@@ -354,7 +374,7 @@ public actor PS5Installer {
     private func inLinux(_ step: String, _ onEvent: @escaping Handler) async throws {
         try await startLinux(onEvent)
         let rexglue = ["REXGLUE_COMMIT": SDKCatalog.current.commit, "REXGLUE_VERSION": SDKCatalog.current.version]
-        let commits = PS5SetupCatalog.commits.merging(rexglue) { $1 }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let commits = PS5SetupCatalog.commits.merging(rexglue) { $1 }.merging(PS5SetupCatalog.converter) { $1 }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         try await tool(toolchain.appending(path: "vm.sh"), ["x64", "env"] + commits + ["bash", "/shared/setup/linux.sh", step], onEvent)
     }
 

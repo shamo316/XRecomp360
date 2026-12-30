@@ -4,18 +4,25 @@ import SwiftUI
 /// Offers to set up the PS5 build tools, and says before that what comes from where.
 struct PS5SetupView: View {
     let setup: PS5SetupModel
+    /// Only the tool for small updates is missing.
+    var isForUpdates = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text(setup.hasStarted && !setup.isRunning ? "Finish the Setup" : "Set Up Once").font(.headline).accessibilityIdentifier("ps5.setup.title")
-                Text("To build for the PS5, the app needs a small Linux system, a compiler and a few open tools. It downloads and builds all of it by itself. You need no Xcode, no Terminal and no password.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("It needs \(PS5Installer.spaceNeeded.formatted(.byteCount(style: .file))) of free space and an internet connection, and uses the Mac fully while it builds. That took 25 minutes on an M2 Pro. You can cancel at any time and go on later. macOS may ask to install Rosetta, which the compiler needs.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if setup.hasStarted, !setup.isRunning {
-                    Text("If an older version of the app set up the tools, only the new parts are added. That is much shorter.").fixedSize(horizontal: false, vertical: true)
+                if isForUpdates {
+                    Text("One More Tool").font(.headline).accessibilityIdentifier("ps5.setup.title")
+                    Text("Small updates need a tool that this Mac does not have yet. It is downloaded and built once, which takes a few minutes. You can make a .pkg without it.").fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(setup.hasStarted && !setup.isRunning ? "Finish the Setup" : "Set Up Once").font(.headline).accessibilityIdentifier("ps5.setup.title")
+                    Text("To build for the PS5, the app needs a small Linux system, a compiler and a few open tools. It downloads and builds all of it by itself. You need no Xcode, no Terminal and no password.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("It needs \(PS5Installer.spaceNeeded.formatted(.byteCount(style: .file))) of free space and an internet connection, and uses the Mac fully while it builds. That took 25 minutes on an M2 Pro. You can cancel at any time and go on later. macOS may ask to install Rosetta, which the compiler needs.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if setup.hasStarted, !setup.isRunning {
+                        Text("If an older version of the app set up the tools, only the new parts are added. That is much shorter.").fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 DisclosureGroup("What it downloads") { parts.padding(.top, 6) }
                 if setup.isRunning { progress } else {

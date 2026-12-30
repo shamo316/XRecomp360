@@ -28,6 +28,8 @@ final class RecompilerModel {
         var isRunning = true
         /// The queue shows how it ended. A run with a game.log is not in the queue.
         var isFromQueue = false
+        /// Makes a small update, whose folder is then in `package`.
+        var isUpdate = false
     }
 
     /// The console keeps the last lines only. The log file has all of them.
@@ -238,19 +240,19 @@ final class RecompilerModel {
     }
 
     /// The same for the queue, which waits for the end. `nil` when it could not start.
-    func makePackageInQueue(withoutMissingDiscs: Bool) async -> Automatic? {
+    func makePackageInQueue(withoutMissingDiscs: Bool, isUpdate: Bool = false) async -> Automatic? {
         guard let id = project?.id, !isWorking else { return nil }
-        startPackage(learningFrom: nil, withoutMissingDiscs: withoutMissingDiscs)
+        startPackage(learningFrom: nil, withoutMissingDiscs: withoutMissingDiscs, isUpdate: isUpdate)
         await work?.value
         return automatic.flatMap { $0.projectID == id ? $0 : nil }
     }
 
-    private func startPackage(learningFrom log: URL?, withoutMissingDiscs: Bool = false) {
+    private func startPackage(learningFrom log: URL?, withoutMissingDiscs: Bool = false, isUpdate: Bool = false) {
         guard let project, !isWorking else { return }
         begin()
         shown = nil
         problems = []
-        automatic = Automatic(projectID: project.id, isFromQueue: isQueueRunning)
+        automatic = Automatic(projectID: project.id, isFromQueue: isQueueRunning, isUpdate: isUpdate)
         let id = project.id
         work = Task {
             let queue = EventQueue<AutomaticEvent>(), setup = EventQueue<SDKSetupEvent>()
@@ -263,12 +265,12 @@ final class RecompilerModel {
                 }
                 let sdk = try await manager.current { setup.add($0) }
                 let ask = askForDiscs
-                let package = try await packager.run(id, sdk: sdk, kit: kit, askForDiscs: { withoutMissingDiscs ? $0 : try await ask($0) }) { queue.add($0) }
+                let package = try await packager.run(id, sdk: sdk, kit: kit, isUpdate: isUpdate, askForDiscs: { withoutMissingDiscs ? $0 : try await ask($0) }) { queue.add($0) }
                 automatic?.package = package
             } catch is CancellationError {
                 automatic?.wasCancelled = true
             } catch {
-                automatic?.error = AppError.wrap(error, title: "The .pkg could not be made", suggestion: "Try again.")
+                automatic?.error = AppError.wrap(error, title: isUpdate ? "The update could not be made" : "The .pkg could not be made", suggestion: "Try again.")
             }
             reader.cancel()
             setupReader.cancel()

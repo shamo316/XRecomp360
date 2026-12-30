@@ -24,6 +24,8 @@ final class SettingsModel {
         static let toolsFolder = "toolsFolder"
         static let ps5BackendFolder = "ps5BackendFolder"
         static let ps5ToolchainFolder = "ps5ToolchainFolder"
+        static let consoleHost = "consoleHost"
+        static let consolePort = "consolePort"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -46,6 +48,15 @@ final class SettingsModel {
     /// The folder with the PS5 build tools. `nil` when there is none.
     private(set) var ps5ToolchainFolder: URL?
 
+    /// The FTP program of the PS5, for Send to PS5. Never written to a log.
+    var consoleHost: String { didSet { defaults.set(consoleHost, forKey: Key.consoleHost) } }
+    var consolePort: Int { didSet { defaults.set(consolePort, forKey: Key.consolePort) } }
+
+    func setConsole(_ address: ConsoleAddress) {
+        if consoleHost != address.host { consoleHost = address.host }
+        if consolePort != address.port { consolePort = address.port }
+    }
+
     var logLevel: LogLevel {
         didSet {
             defaults.set(logLevel.rawValue, forKey: Key.logLevel)
@@ -55,6 +66,8 @@ final class SettingsModel {
 
     init(defaults: UserDefaults, standardProjectsFolder: URL, logger: AppLogger) {
         self.defaults = defaults
+        consoleHost = defaults.string(forKey: Key.consoleHost) ?? ""
+        consolePort = defaults.object(forKey: Key.consolePort) as? Int ?? ConsoleAddress.standardPort
         self.logger = logger
         self.standardProjectsFolder = standardProjectsFolder
         appearance = defaults.string(forKey: Key.appearance).flatMap(Appearance.init(rawValue:)) ?? .system

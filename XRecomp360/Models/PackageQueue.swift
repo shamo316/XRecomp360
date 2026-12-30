@@ -53,6 +53,8 @@ public struct PackageQueue: Sendable {
         public var warnings: [String] = []
         /// What the last tool wrote, when the game was made as far as that.
         public internal(set) var log: URL?
+        /// The project whose small update is made, in place of a package.
+        public internal(set) var update: UUID?
         /// The version of the finished package.
         public internal(set) var made: GameVersion?
     }
@@ -76,11 +78,11 @@ public struct PackageQueue: Sendable {
     public mutating func add(_ discs: [GameDisc]) {
         for disc in discs {
             let path = PathValidator.canonicalPath(disc.url)
-            if let old = items.firstIndex(where: { $0.discs.contains { PathValidator.canonicalPath($0.url) == path } }) {
+            if let old = items.firstIndex(where: { $0.update == nil && $0.discs.contains { PathValidator.canonicalPath($0.url) == path } }) {
                 guard Self.isFinished(items[old]) else { continue }
                 items.remove(at: old)
             }
-            if let game = items.first(where: { ($0.state == .chosen || $0.state == .waiting || $0.state == .held) && $0.discs[0].isOfSameGame(as: disc) }) {
+            if let game = items.first(where: { $0.update == nil && ($0.state == .chosen || $0.state == .waiting || $0.state == .held) && $0.discs[0].isOfSameGame(as: disc) }) {
                 insert(disc, into: game.id)
             } else {
                 items.append(Item(id: UUID(), discs: [disc], name: disc.url.lastPathComponent))
@@ -89,6 +91,16 @@ public struct PackageQueue: Sendable {
     }
 
     public mutating func add(_ urls: [URL]) { add(urls.map { GameDisc(url: $0) }) }
+
+    /// A small update gets its turn at once, because there is nothing to choose for it. The one before of the same game goes.
+    public mutating func addUpdate(of project: UUID, disc: GameDisc, name: String) {
+        guard !hasUpdate(of: project) else { return }
+        items.removeAll { $0.update == project }
+        items.append(Item(id: UUID(), discs: [disc], goesWithoutDiscs: true, name: name, state: .waiting, update: project))
+    }
+
+    /// Waiting, held or running.
+    public func hasUpdate(of project: UUID) -> Bool { items.contains { $0.update == project && !Self.isFinished($0) } }
 
     /// Puts a disc into its game. It does nothing for a disc of another game, or one that is there already.
     @discardableResult
@@ -134,7 +146,7 @@ public struct PackageQueue: Sendable {
     public mutating func retry(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }), Self.isFinished(items[index]) else { return }
         let old = items.remove(at: index)
-        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, switches: old.switches, addOns: old.addOns, name: old.name, state: .waiting))
+        items.append(Item(id: UUID(), discs: old.discs, goesWithoutDiscs: old.goesWithoutDiscs, switches: old.switches, addOns: old.addOns, name: old.name, state: .waiting, update: old.update))
     }
 
     /// Marks the first waiting game as running. There is none while another one runs.
@@ -155,20 +167,21 @@ public struct PackageQueue: Sendable {
         var warnings: [String]
         /// Not there in a queue from version 0.5.9 or earlier.
         var addOns: [GameAddOn]?
+        var update: UUID?
     }
 
     /// The games that are not made yet. The one that is being made comes first, and what is done of it is in its project.
     public func kept() throws -> Data {
         let open = items.filter { !Self.isFinished($0) }
         return try { let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; return encoder }().encode((open.filter { $0.state == .running } + open.filter { $0.state != .running }).map {
-            Kept(discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, isChosen: $0.state == .chosen, warnings: $0.warnings, addOns: $0.addOns)
+            Kept(discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, name: $0.name, isChosen: $0.state == .chosen, warnings: $0.warnings, addOns: $0.addOns, update: $0.update)
         })
     }
 
     /// Nothing starts by itself: a game that had its turn coming needs a `resume`, because one of them may have been the reason why the app ended.
     public init(kept: Data) throws {
         items = try JSONDecoder().decode([Kept].self, from: kept).filter { !$0.discs.isEmpty }.map {
-            Item(id: UUID(), discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, addOns: $0.addOns ?? [], name: $0.name, state: $0.isChosen ? .chosen : .held, warnings: $0.warnings)
+            Item(id: UUID(), discs: $0.discs, goesWithoutDiscs: $0.goesWithoutDiscs, switches: $0.switches, addOns: $0.addOns ?? [], name: $0.name, state: $0.isChosen ? .chosen : .held, warnings: $0.warnings, update: $0.update)
         }
     }
 

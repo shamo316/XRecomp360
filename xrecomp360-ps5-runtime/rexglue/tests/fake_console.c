@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -47,6 +48,10 @@ int scePadReadState(int handle, uint8_t* state) {
   memset(state, 0, 96);
   memset(state + 4, 128, 4);
   state[76] = 1;
+  if (getenv("FAKE_PAD_PRESSES")) {  // these buttons, for a quarter of every two seconds, and nothing else
+    const uint32_t pressed = t - (long)(t / 2) * 2 < 0.25 ? (uint32_t)strtoul(getenv("FAKE_PAD_PRESSES"), NULL, 16) : 0;
+    return memcpy(state, &pressed, 4), 0;
+  }
   const unsigned step = (unsigned)(t / 0.25);
   if (step / 2 < 16) {  // pressed for a quarter of a second, then released
     const uint32_t pressed = step % 2 ? 0 : buttons[step / 2];

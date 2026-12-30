@@ -1,0 +1,255 @@
+import CryptoKit
+import Foundation
+
+/// Where the FTP program of the PS5 answers. It never prints itself, so that it cannot get into a log.
+public struct ConsoleAddress: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
+    public static let standardPort = 2121
+    public let host: String
+    public let port: Int
+
+    /// Takes what FTP programs show, such as `ftp://192.0.2.20:2121/`. A port in the text wins.
+    public init?(_ text: String, port: Int = standardPort) {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines), port = port
+        if text.lowercased().hasPrefix("ftp://") { text.removeFirst(6) }
+        while text.hasSuffix("/") { text.removeLast() }
+        if let match = text.wholeMatch(of: /([^:]+):(\d{1,5})/) { (text, port) = (String(match.1), Int(match.2) ?? 0) }
+        guard text.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9.\-]*|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]+/) != nil, 1...65_535 ~= port else { return nil }
+        (host, self.port) = (text, port)
+    }
+
+    public var description: String { "the address of the PS5" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+public struct ConsoleLogin: Sendable, Equatable, CustomStringConvertible, CustomReflectable {
+    let name: String, password: String
+
+    /// A line break would be another command.
+    public init?(name: String, password: String) {
+        guard !name.isEmpty, !(name + password).unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return nil }
+        (self.name, self.password) = (name, password)
+    }
+
+    public var description: String { "a login" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+public enum SendProblem: Error, Sendable, Equatable {
+    case noAnswer, nothingListening, notAllowed, wantsLogin, folder, full, rename, lost, incomplete
+
+    public var text: String {
+        switch self {
+        case .noAnswer: "No PS5 answered at this address. Check the address and that the PS5 is on."
+        case .nothingListening: "The PS5 answered, but no FTP program is running there. Start NASPkg on the PS5, or another FTP program, and check the port."
+        case .notAllowed: "macOS does not let XRecomp360 use your local network. Turn it on in System Settings, Privacy & Security, Local Network, then try again."
+        case .wantsLogin: "The FTP program wants a name and password."
+        case .folder: "The PS5 did not allow the folder for updates."
+        case .full: "The PS5's storage is full."
+        case .rename: "The FTP program could not finish the files. The game still uses what it had before. Copy the folder by hand, or use another FTP program."
+        case .lost: "The connection was lost. The game still uses what it had before. Try again."
+        case .incomplete: "The update on this Mac is not complete. Make it again."
+        }
+    }
+}
+
+/// Copies a finished update to the console over FTP, in an order that never leaves half an update where the game would take it.
+///
+/// It only works in the folder of the one game below `updates`. The size of `update.prx` is no proof: NASPkg shows such a file decrypted, with another size.
+/// The proof is that every byte was sent and the console then said that it has the file.
+public struct UpdateSender: Sendable {
+    static let root = PS5Output.updatesOnConsole
+
+    let address: ConsoleAddress
+    let login: ConsoleLogin?
+    let logger: AppLogger
+    var connectWait = 10.0
+    var answerWait = 30.0
+
+    public init(address: ConsoleAddress, login: ConsoleLogin?, logger: AppLogger) {
+        (self.address, self.login, self.logger) = (address, login, logger)
+    }
+
+    /// `update` is the folder that Show in Finder shows. Returns the number of the update.
+    @discardableResult
+    public func send(_ update: URL, appID: String, onProgress: @escaping @Sendable (_ sent: Int, _ total: Int) -> Void) async throws -> Int {
+        do {
+            let files = try Files(update, appID: appID)
+            logger.info("PS5", "Sending update \(files.number) of \(appID) to the PS5")
+            try await copy(files, appID: appID, onProgress)
+            logger.info("PS5", "Update \(files.number) of \(appID) is on the PS5")
+            return files.number
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            let problem = error as? SendProblem ?? .lost
+            logger.warning("PS5", "The update of \(appID) was not sent. \(problem.text)")
+            throw problem
+        }
+    }
+
+    /// Everything is opened before the first byte goes out, and it must be what the info file says.
+    private struct Files {
+        let number: Int, info: Data, files: [(name: String, data: Data)]
+
+        init(_ update: URL, appID: String) throws {
+            let folder = update.appending(path: appID, directoryHint: .isDirectory)
+            guard appID.wholeMatch(of: /PPSA\d{5}/) != nil, let info = try? Data(contentsOf: folder.appending(path: "info.bin")), info.count == 184, info.starts(with: Data("XRUPDATE".utf8)) else { throw SendProblem.incomplete }
+            func value(_ offset: Int, _ bytes: Int) -> Int { info[offset..<(offset + bytes)].reversed().reduce(0) { $0 << 8 | Int($1) } }
+            (number, self.info) = (value(48, 4), info)
+            let own = folder.appending(path: StartProgram.folder(number), directoryHint: .isDirectory)
+            files = try StartProgram.files.enumerated().map { index, name in
+                let start = 56 + 40 * index
+                guard let data = try? Data(contentsOf: own.appending(path: name), options: .mappedIfSafe), data.count == value(start, 4), Data(SHA256.hash(data: data)) == info[(start + 8)..<(start + 40)] else { throw SendProblem.incomplete }
+                return (name, data)
+            }
+        }
+    }
+
+    private func copy(_ files: Files, appID: String, _ onProgress: @escaping @Sendable (Int, Int) -> Void) async throws {
+        let session = Session(address: address, connectWait: connectWait, answerWait: answerWait)
+        defer { session.close() }
+        try await session.start(login)
+        let game = "\(Self.root)/\(appID)", own = "\(game)/\(StartProgram.folder(files.number))"
+        for folder in ["/data/xrecomp360", Self.root, game, own] { try await session.makeFolder(folder) }
+        for folder in [game, own] { try await session.allowAll(folder, "777") }
+        let total = files.files.reduce(files.info.count) { $0 + $1.data.count }
+        var before = 0
+        for file in files.files {
+            let done = before
+            try await session.store(file.data, "\(own)/\(file.name)") { onProgress(done + $0, total) }
+            before += file.data.count
+        }
+        // The game sees the update from this moment on.
+        let done = before
+        try await session.store(files.info, "\(game)/info.bin", checksSize: true) { onProgress(done + $0, total) }
+        // The game has its update now, so nothing after this is a failure.
+        do { try await clean(session, game: game, number: files.number) } catch { if Task.isCancelled { logger.info("PS5", "Older updates stay on the PS5 until the next one is sent") } }
+        await session.quit()
+    }
+
+    /// Removes older updates. The last one before stays, because the game may still run it. Only files with our own names are ever deleted.
+    private func clean(_ session: Session, game: String, number: Int) async throws {
+        let older = Set(try await session.names(in: game).compactMap { name in name.wholeMatch(of: /update-([1-9]\d{0,7})/).flatMap { Int($0.1) } }).filter { $0 < number }.sorted()
+        for old in older.dropLast() {
+            let folder = "\(game)/\(StartProgram.folder(old))"
+            for name in StartProgram.files { for end in ["", ".part"] { _ = try await session.ask("DELE \(folder)/\(name)\(end)") } }
+            _ = try await session.ask("RMD \(folder)")
+        }
+    }
+}
+
+/// The few commands that an update needs.
+private final class Session {
+    private let address: ConsoleAddress, connectWait: Double, answerWait: Double
+    private let control: FTPConnection
+
+    init(address: ConsoleAddress, connectWait: Double, answerWait: Double) {
+        (self.address, self.connectWait, self.answerWait) = (address, connectWait, answerWait)
+        control = FTPConnection(host: address.host, port: UInt16(address.port))
+    }
+
+    func close() { control.close() }
+
+    func start(_ login: ConsoleLogin?) async throws {
+        do { try await control.open(wait: connectWait) } catch FTPConnection.Failure.refused { throw SendProblem.nothingListening } catch FTPConnection.Failure.notAllowed {
+            throw SendProblem.notAllowed
+        } catch let error as FTPConnection.Failure where error != .lost { throw SendProblem.noAnswer }
+        // Another program that listens there says something else, or nothing.
+        guard let hello = try? await answer(), hello.code == 220 else {
+            try Task.checkCancellation()
+            throw SendProblem.nothingListening
+        }
+        var reply = try await ask("USER \(login?.name ?? "anonymous")")
+        if reply.code == 331 { reply = try await ask("PASS \(login?.password ?? "anonymous")") }
+        guard reply.code == 230 || reply.code == 202 else { throw SendProblem.wantsLogin }
+        guard try await ask("TYPE I").code == 200 else { throw SendProblem.lost }
+    }
+
+    func quit() async { _ = try? await ask("QUIT", wait: 2) }
+
+    @discardableResult func ask(_ command: String, wait: Double? = nil) async throws -> (code: Int, text: String) {
+        try await control.send(Data((command + "\r\n").utf8), wait: answerWait)
+        return try await answer(wait: wait)
+    }
+
+    private func answer(wait: Double? = nil) async throws -> (code: Int, text: String) {
+        var first: String?
+        for _ in 0..<200 {
+            let line = try await control.line(wait: wait ?? answerWait), code = String(line.prefix(3))
+            guard first != nil || Int(code) != nil && code.count == 3 else { throw SendProblem.lost }
+            if first ?? code == code, line.dropFirst(3).first != "-", let number = Int(code) { return (number, line) }
+            first = first ?? code
+        }
+        throw SendProblem.lost
+    }
+
+    /// It can be there already, and programs answer that in different ways.
+    func makeFolder(_ path: String) async throws {
+        if try await ask("MKD \(path)").code / 100 == 2 { return }
+        guard try await ask("CWD \(path)").code / 100 == 2 else { throw SendProblem.folder }
+    }
+
+    /// Not every program knows this, and then it goes without.
+    func allowAll(_ path: String, _ mode: String) async throws { try await ask("SITE CHMOD \(mode) \(path)") }
+
+    /// Only the port of the answer counts. The connection goes to the address that the person typed.
+    private func openData() async throws -> FTPConnection {
+        var port: Int?
+        let long = try await ask("EPSV")
+        if long.code == 229 { port = long.text.firstMatch(of: /\|\|\|(\d{1,5})\|/).flatMap { Int($0.1) } } else {
+            let short = try await ask("PASV")
+            if short.code == 227 { port = short.text.firstMatch(of: /\d+,\d+,\d+,\d+,(\d{1,3}),(\d{1,3})/).flatMap { match in Int(match.1).flatMap { high in Int(match.2).map { high * 256 + $0 } } } }
+        }
+        guard let port, 1...65_535 ~= port else { throw SendProblem.lost }
+        let data = FTPConnection(host: address.host, port: UInt16(port))
+        do { try await data.open(wait: connectWait) } catch {
+            data.close()
+            throw Task.isCancelled ? CancellationError() : SendProblem.lost as any Error
+        }
+        return data
+    }
+
+    /// Writes beside the old file and takes its name when all of it is there.
+    func store(_ data: Data, _ path: String, checksSize: Bool = false, _ onSent: (Int) -> Void) async throws {
+        let part = path + ".part", line = try await openData()
+        defer { line.close() }
+        try check(try await ask("STOR \(part)").code, [125, 150], other: .folder)
+        do {
+            var start = 0
+            while start < data.count {
+                let end = min(start + 1 << 18, data.count)
+                try await line.send(data[start..<end], wait: answerWait)
+                start = end
+                onSent(start)
+            }
+            try await line.send(nil, isLast: true, wait: answerWait)
+        } catch {
+            try Task.checkCancellation()
+            // The console says why it stopped, when it still can.
+            if let code = try? await answer(wait: 3).code { try check(code, [], other: .lost) }
+            throw SendProblem.lost
+        }
+        try check(try await answer().code, [226, 250], other: .lost)
+        if checksSize {
+            let size = try await ask("SIZE \(part)")
+            if size.code == 213, Int(size.text.dropFirst(4).trimmingCharacters(in: .whitespaces)) != data.count { throw SendProblem.lost }
+        }
+        try await allowAll(part, "666")
+        guard try await ask("RNFR \(part)").code == 350, try await ask("RNTO \(path)").code == 250 else { throw SendProblem.rename }
+    }
+
+    private func check(_ code: Int, _ good: [Int], other: SendProblem) throws {
+        if good.contains(code) { return }
+        throw code == 452 || code == 552 ? SendProblem.full : other
+    }
+
+    /// The last word of each line, so names with a space are never ours.
+    func names(in path: String) async throws -> [String] {
+        let line = try await openData()
+        defer { line.close() }
+        guard [125, 150].contains(try await ask("LIST \(path)").code) else { return [] }
+        var all = Data()
+        while all.count < 1 << 20, let more = try await line.receive(wait: answerWait) { all.append(more) }
+        guard [226, 250].contains(try await answer().code) else { return [] }
+        return String(decoding: all, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { $0.split(separator: " ").last.map(String.init) }
+    }
+}

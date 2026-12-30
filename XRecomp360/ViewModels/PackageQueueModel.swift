@@ -66,6 +66,11 @@ final class PackageQueueModel {
     func removeAddOn(_ addOn: GameAddOn.ID, from id: UUID) { queue.removeAddOn(addOn, from: id) }
     func warn(_ id: UUID, _ warnings: [String]) { queue.warn(id, warnings) }
 
+    func addUpdate(of project: UUID, disc: GameDisc, name: String) {
+        queue.addUpdate(of: project, disc: disc, name: name)
+        runIfNeeded()
+    }
+
     /// Only this game starts, the chosen ones still wait for Start.
     func retry(_ id: UUID) {
         queue.retry(id)

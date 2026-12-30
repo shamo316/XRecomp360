@@ -120,6 +120,11 @@ public struct PS5Output: Sendable, Equatable {
     private struct Versions: Codable {
         var made: GameVersion?
         var programs: [String: String] = [:]
+        /// For small updates, by app id: the program that was built, the one in the last finished package, and the number of the last update.
+        var built: [String: StartProgram]?
+        var packed: [String: StartProgram]?
+        var contents: [String: PackageContents]?
+        var updates: [String: Int]?
     }
     private var versionList: URL { root.appending(path: "versions.json") }
     private var versions: Versions { (try? JSONDecoder().decode(Versions.self, from: Data(contentsOf: versionList))) ?? Versions() }
@@ -136,6 +141,33 @@ public struct PS5Output: Sendable, Equatable {
     /// A step alone can pack a program that an earlier version of the app built, and the game is then still that of the earlier one.
     var programVersion: String? { versions.programs[appID] }
     func setProgramVersion(_ app: String) throws { try change { $0.programs[appID] = app } }
+
+    var built: StartProgram? { versions.built?[appID] }
+    /// `nil` when the last package was made before the program looked for updates.
+    var packed: StartProgram? { versions.packed?[appID] }
+    /// The number of the last update that fits the last package. `nil` when there is none.
+    public var lastUpdate: Int? { versions.updates?[appID].flatMap { number in packed.map { number > $0.number } == true ? number : nil } }
+    var packedContents: PackageContents? { versions.contents?[appID] }
+    func setBuilt(_ program: StartProgram) throws { try change { $0.built = ($0.built ?? [:]).merging([appID: program]) { $1 } } }
+    func setPacked(_ contents: PackageContents) throws {
+        let program = built
+        try change {
+            $0.packed = $0.packed ?? [:]
+            $0.contents = $0.contents ?? [:]
+            $0.packed?[appID] = program
+            $0.contents?[appID] = contents
+        }
+    }
+    func setUpdate(_ number: Int) throws { try change { $0.updates = ($0.updates ?? [:]).merging([appID: number]) { $1 } } }
+
+    /// Holds one folder, named after the game, with what goes to the console.
+    public var updates: URL { root.appending(path: "update", directoryHint: .isDirectory) }
+    /// The finished update with the folder of the app id in it.
+    public var update: URL? {
+        guard lastUpdate != nil else { return nil }
+        let found = ((try? FileManager.default.contentsOfDirectory(at: updates, includingPropertiesForKeys: nil)) ?? []).filter { !$0.lastPathComponent.hasPrefix(".") }
+        return found.first { FileManager.default.fileExists(atPath: $0.appending(path: "\(appID)/info.bin").path) }
+    }
 
     /// Folders of discs that are no longer part of the game.
     func oldDiscs(_ parts: [(source: GameSource, folder: URL)]) -> [URL] {
@@ -243,6 +275,7 @@ public struct PS5Kit: Sendable {
 
     var buildScript: URL { backend.appending(path: "rexglue/build-game.sh") }
     var packageScript: URL { backend.appending(path: "make-pkg.sh") }
+    var updateScript: URL { backend.appending(path: "make-update.sh") }
     var startScript: URL { toolchain.appending(path: "start.sh") }
     /// Next to the build tools.
     static func packageTools(_ toolchain: URL) -> URL { toolchain.deletingLastPathComponent().appending(path: "pkg-tools", directoryHint: .isDirectory) }
@@ -253,6 +286,12 @@ public struct PS5Kit: Sendable {
 
     /// All scripts are there. It says nothing about the tools in Linux.
     public var isComplete: Bool { (try? requireAll()) != nil }
+
+    /// False when the setup did not get the converter for small updates. A package never needs it. Tools that were not set up by the app say so themselves.
+    public var makesUpdates: Bool {
+        guard let data = try? Data(contentsOf: toolchain.deletingLastPathComponent().appending(path: "setup.json")), let done = try? JSONDecoder().decode([String: String].self, from: data) else { return true }
+        return done[PS5SetupStep.converter.rawValue] == PS5SetupCatalog.converterStamp
+    }
 
     func requireAll() throws { try require([buildScript, packageScript, startScript, toolchain.appending(path: "vm.sh")]) }
 
@@ -478,8 +517,9 @@ extension Recompiler {
     }
 
     /// Compiles the generated code with the PS5 version of ReXGlue. The Linux build system is started for it and stopped again when it was not running.
+    /// With `isUpdate` only the program of a small update is made, next to the app folder, which stays as it is.
     @discardableResult
-    public func buildForPS5(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, onEvent: @escaping Handler) async throws -> ToolRun {
+    public func buildForPS5(_ project: Project, sdk: SDKInstallation, kit: PS5Kit, isUpdate: Bool = false, onEvent: @escaping Handler) async throws -> ToolRun {
         try await exclusive(project) {
             try requireWritable(project)
             try await requireOneRelease(project)
@@ -497,7 +537,20 @@ extension Recompiler {
                 throw AppError(title: "The generated code is at another place", explanation: "The PS5 build reads generated/default in \(project.rexFolder.path), and there is none.", suggestion: "Set out_directory_path to generated/default in the manifest and generate the code again.")
             }
             try createFolder(output.root)
-            let environment = kit.environment(tools())
+            var changing = kit.environment(tools())
+            let start = try await startProgram(project, output, sdk: sdk)
+            if isUpdate {
+                guard kit.makesUpdates else { throw Self.noConverter }
+                try requireFit(project, start, output)
+                try createFolder(output.updates)
+                try? FileManager.default.removeItem(at: output.updateParts)
+                changing["UPDATE_OUT"] = output.updateParts.path
+            }
+            changing["BUILD_NUMBER"] = String(start.number)
+            changing["TITLE_ID"] = "0x\(start.titleID)"
+            changing["GAME_CHECK"] = "0x\(start.game)"
+            changing["MAKER"] = "0x\(String(start.maker, radix: 16))"
+            let environment = changing
             await endCleaning()
             var waited = 0
             while await kit.isUsedByAnotherBuild {
@@ -525,20 +578,30 @@ extension Recompiler {
             do {
                 if !wasRunning {
                     onEvent(.line(OutputLine(.app, "Starting the Linux build system. It stops again after the build.")))
-                    let start = try await ProcessRunner.capture(ToolCommand(kit.startScript, [], folder: kit.toolchain, environment: environment))
+                    let started = try await ProcessRunner.capture(ToolCommand(kit.startScript, [], folder: kit.toolchain, environment: environment))
                     try Task.checkCancellation()
-                    guard start.result.succeeded else {
-                        throw AppError(title: Self.linuxDidNotStart, explanation: String((start.stdout + "\n" + start.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
+                    guard started.result.succeeded else {
+                        throw AppError(title: Self.linuxDidNotStart, explanation: String((started.stdout + "\n" + started.stderr).suffix(600)), suggestion: "Check the build tools on the PS5 Builder page.")
                     }
                     kit.markLinux()
                 }
                 let command = ToolCommand(kit.buildScript, [project.rexFolder.path, name, output.appID, output.title], folder: output.root, environment: environment)
-                let result = try await run(.ps5Build, command, project: project, sdk: sdk, isForced: codegen.isForced, parser: PS5OutputParser("Preparing"), onEvent: onEvent) { run, _, _ in
+                let result = try await run(isUpdate ? .ps5Update : .ps5Build, command, project: project, sdk: sdk, isForced: codegen.isForced, parser: PS5OutputParser("Preparing"), onEvent: onEvent) { run, _, _ in
+                    if isUpdate {
+                        guard FileManager.default.fileExists(atPath: output.updateParts.appending(path: "update.prx").path) else {
+                            throw AppError(title: "No update was made", explanation: "There is none at \(output.updateParts.path).", suggestion: "")
+                        }
+                        try JSONEncoder().encode(start).write(to: output.updateParts.appending(path: "start.json"))
+                        run.summary = "The program of update \(start.number) was built"
+                        return
+                    }
                     guard output.hasProgram else { throw AppError(title: "No PS5 program was made", explanation: "There is none at \(output.program.path).", suggestion: "") }
                     try output.setProgramVersion(kit.appVersion)
+                    try output.setBuilt(start)
                     run.summary = "The program for \(output.appID) was built. That does not say that it works on a console"
                 }
                 await stopLinux()
+                if !isUpdate, result.outcome == .succeeded { try await store.keepNumber(StartProgram.text(start.number), of: StartProgram.key(output.appID)) }
                 return result
             } catch {
                 await stopLinux()
@@ -577,6 +640,7 @@ extension Recompiler {
                 tile = GameTile.draw(output.title, card)
                 onEvent(.line(OutputLine(.app, "The picture in the PS5 library is \(card?.picture != nil || card?.icon != nil ? "the game's own, with its name" : "the name of the game").")))
             }
+            let contents = output.contents(project.gameSource, addOns: addOns)
             let made = GameVersion.next(app: output.programVersion, after: GameVersion.higher(output.lastNumber, try await store.lastNumber(of: output.appID)))
             try output.finishApp(tile: tile, number: made.number)
             let command = ToolCommand(kit.packageScript, [output.app.path, output.packages.path], folder: output.root, environment: kit.environment(tools()))
@@ -586,6 +650,7 @@ extension Recompiler {
                 guard let package = try output.namePackage() else { throw AppError(title: "No package was made", explanation: "There is none in \(output.packages.path).", suggestion: "") }
                 // Only a finished package counts.
                 try output.setMade(made)
+                try output.setPacked(contents)
                 note("Named: \(package.path)")
                 note(made.text)
                 run.summary = "\(package.lastPathComponent), \(Self.size(package).formatted(.byteCount(style: .file))). Checked on this Mac, not on a console"
@@ -622,7 +687,7 @@ extension Recompiler {
     }
 
     /// The size of a file, or of all files in a folder.
-    static func size(_ url: URL) -> Int64 {
+    public static func size(_ url: URL) -> Int64 {
         func one(_ url: URL) -> Int64 { Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
         guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return one(url) }
         var total: Int64 = 0

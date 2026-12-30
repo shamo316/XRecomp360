@@ -50,7 +50,11 @@ import Testing
         #expect(stamps["rexglue"]?.contains(SDKCatalog.current.commit) == true)
         let steps = PS5SetupStep.allCases
         #expect(steps.firstIndex(of: .rexglue)! > steps.firstIndex(of: .graphics)!, "Every step after a changed one runs again")
-        #expect(steps.firstIndex(of: .compiler) == steps.count - 2, "A setup of V0.5.2 only adds this step")
+        #expect(steps.firstIndex(of: .compiler) == steps.count - 3, "A setup of V0.5.2 only adds this step and the next")
+        #expect(steps[steps.count - 2] == .converter && stamps["converter"] == nil, "A setup of v0.6.0 is complete without the tool for small updates")
+        // The step in Linux and the list of its files belong together.
+        let script = try String(contentsOf: AppData.folder.appending(path: "ps5-setup/linux.sh"), encoding: .utf8)
+        #expect(PS5SetupCatalog.converter.keys.allSatisfy { script.contains("$\($0)") } && script.contains("|converter)"))
     }
 
     @Test func removesOnlyItsOwnFolders() async throws {

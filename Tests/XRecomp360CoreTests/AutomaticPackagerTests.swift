@@ -159,7 +159,7 @@ import Testing
         let before = try await sandbox.snapshot(sandbox.url("image"))
         let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
         #expect(FileManager.default.fileExists(atPath: package.path))
-        #expect(events.steps == AutomaticStep.allCases && events.notes.map(\.kind) == [.info], "\(events.notes)")
+        #expect(events.steps == AutomaticStep.forPackage && events.notes.map(\.kind) == [.info], "\(events.notes)")
         #expect(!PS5Output(project).hasGame && PS5Output(project).hasProgram, "The .pkg holds the game now")
         #expect(try await store.runs(for: project.id, limit: 9).map(\.kind) == [.ps5Package, .ps5Build, .ps5Files, .codegen, .createProject])
         try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, onEvent: events.handler)
@@ -445,14 +445,14 @@ import Testing
     }
 
     /// With the real PS5 tools and a game of your own. AUTO_GAME is its image, or one line for each disc, and AUTO_OUT a new folder, or the one of an earlier run. AUTO_PLAIN=1 leaves out the known fixes, and
-    /// AUTO_BACKEND is another copy of the PS5 runtime.
+    /// AUTO_BACKEND is another copy of the PS5 runtime. AUTO_UPDATE=1 makes a small update for the package of an earlier run.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AUTO_GAME"] != nil)) func realGame() async throws {
         let environment = ProcessInfo.processInfo.environment
         let folder = URL(filePath: try #require(environment["AUTO_OUT"]), directoryHint: .isDirectory)
         let logger = AppLogger(folder: folder.appending(path: "applogs"))
         let store = ProjectStore(libraryURL: folder.appending(path: "library.sqlite"), logger: logger, projectsFolder: { folder })
-        let recompiler = Recompiler(store: store, logger: logger, tools: { ToolFinder() })
-        let analyzer = GameAnalyzer(store: store, reader: ExecutableReader(cache: LiveSDK.helpers, logger: logger, tools: { ToolFinder() }), logger: logger)
+        let reader = ExecutableReader(cache: LiveSDK.helpers, logger: logger, tools: { ToolFinder() })
+        let recompiler = Recompiler(store: store, logger: logger, reader: reader, tools: { ToolFinder() }), analyzer = GameAnalyzer(store: store, reader: reader, logger: logger)
         var draft = ProjectDraft(folder: folder.appending(path: "project"))
         var discs: [GameDisc] = []
         for path in try #require(environment["AUTO_GAME"]).split(separator: "\n") {
@@ -471,7 +471,7 @@ import Testing
         let packager = AutomaticPackager(store: store, recompiler: recompiler, analyzer: analyzer, usesKnownFixes: environment["AUTO_PLAIN"] == nil)
         let near = try #require(PS5Kit.near(URL(filePath: #filePath)))
         let kit = PS5Kit(backend: environment["AUTO_BACKEND"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? near.backend, toolchain: near.toolchain)
-        let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { event in
+        let package = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit, isUpdate: environment["AUTO_UPDATE"] != nil) { event in
             let time = Int(Date.now.timeIntervalSince(start))
             switch event {
             case .step(let step): print("LIVE \(time) s: \(step.title)")

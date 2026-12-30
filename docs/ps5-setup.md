@@ -25,10 +25,11 @@ UltraPack holds keys from Sony's package formats, see [dependencies.md](dependen
 | `toolkit`, `cxx` | Builds the PS5 toolkit and the C++ library |
 | `graphics` | Builds the graphics driver |
 | `rexglue` | The source of ReXGlue, by commit. It comes after the tools, so that a new version of ReXGlue does not build them again |
-| `compiler` | The same Clang 20 for ARM, in the Linux system itself. Games are compiled with it, because it needs no translation by Rosetta. It is last, so that an older setup only adds this step |
+| `compiler` | The same Clang 20 for ARM, in the Linux system itself. Games are compiled with it, because it needs no translation by Rosetta. It is near the end, so that an older setup only adds this step |
+| `converter` | The tool that turns a program into a small game update: eight source files of one commit, checked against a checksum and compiled. A problem here does not stop the setup |
 | `finish` | Deletes the downloads and stops Linux |
 
-`setup.json` in the folder says which steps are done. After a cancel or an error, **Continue** starts at the step that was not finished. When a newer app changes a step, that step and all later ones run again. The page then shows **Continue Setup**, and games wait until it is done.
+`setup.json` in the folder says which steps are done. After a cancel or an error, **Continue** starts at the step that was not finished. When a newer app changes a step, that step and all later ones run again. The page then shows **Continue Setup**, and games wait until it is done. The step `converter` is the exception. Without it, only small game updates cannot be made, and the page **Game Updates** offers to add it.
 
 The path is short and has no space because the socket of Lima allows 103 bytes.
 
