@@ -328,7 +328,7 @@ int main(int argc, char** argv) {
 #endif
   Say("Program made with version " APP_VERSION " of the " APP_PLATFORM " app");
   WatchForCrashes();
-  say_threads = WhatRuns::SayNow;
+  crash_setup.say_threads = WhatRuns::SayNow;
   Say("Processor cores: %u", std::thread::hardware_concurrency());
   SayCostOfClock();
   SayMemory();

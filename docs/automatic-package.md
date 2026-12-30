@@ -125,9 +125,11 @@ A file name such as `game.iso` or the number of a package says nothing, so the p
 
 The program shows where it stopped as a message on the screen, with the first places on the stack and ReXGlue's last message if there is one. A photo of it is enough to start with. `game.log` holds the same and more:
 
-- The registers, and the places on the stack with the names of the functions. The names lie next to the program in `names.bin`, which `rexglue/tools/place_names.py` makes with each build, so a log can be read without that build. A function of the game has its address as its name, such as `sub_82001000`. Not every place on the stack is a caller, because old values stay there. A value that is the start of a function is left out.
-- "Calls up to here": the real callers, when the program ended itself with `abort` or an exception was not caught, and what the exception said.
+- What the registers held, and the places on the stack with the names of the functions. The names lie next to the program in `names.bin`, which `rexglue/tools/place_names.py` makes with each build, so a log can be read without that build. A function of the game has its address as its name, such as `sub_82001000`. Not every place on the stack is a caller, because old values stay there. A value that is the start of a function is left out.
+- "Calls up to here": the real callers, when the program ended itself with `abort` or an exception was not caught, and the kind of the exception.
 - "Crashed in thread": which thread of the game it was, and the places in the game's code that called each other. After it comes what every other thread did, and before it the step of the graphics thread.
+
+People post `game.log`, so this report copies nothing from the memory of the game or the console that can be a piece of a name, a path or a network address. Of a register or an address it says what it is: a number below 0x10000, `+1234567` for a place in the program, `stack`, `game f641xxxx` for the beginning of an address in the game's memory, or `other`. What looks like text or the address of a device at home is left out of the stack. The names that a game gives its threads and the words of an exception are left out too. `rexglue/tests/crash_report.cpp` lets a program crash with made-up names in all these places and looks for them in the report. The other lines of the log are not checked in this way.
 
 A game can reach a function through a pointer only. The app finds most of these when it makes the package. ReXGlue notices a missed one when the game calls it, writes "Call to invalid or unregistered function" to `game.log`, and stops. **Repair from game.log…** reads these addresses, adds the functions and makes the package again.
 
