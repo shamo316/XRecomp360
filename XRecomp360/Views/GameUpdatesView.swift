@@ -144,6 +144,7 @@ private struct TriggerChoice: View {
             .pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("queue.triggers")
         }
         .help(Self.help)
+        Text("In the game, hold L1 + R1 + touchpad to change them.").font(.callout).foregroundStyle(.secondary).padding(.leading, 20)
         if let pedals {
             VStack(alignment: .leading, spacing: 6) {
                 Text(Self.help).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
