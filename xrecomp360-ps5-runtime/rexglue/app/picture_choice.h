@@ -20,8 +20,8 @@ struct PictureRow {
   std::span<const PictureValue> values;  // the first is off
   bool IsSwitch() const { return values.size() == 2; }
 };
-// In the order of FrameMethod in effects/picture_effects.h.
-inline constexpr PictureValue kFrameValues[] = {{"Off", "off"}, {"Crux2", "crux2"}, {"FSR 3 optical flow", "fsr3"}, {"MihawkGen", "mihawkgen"}, {"Mihawk blend", "blend"}};
+// In the order of FrameMethod in effects/picture_effects.h. The file has the words, so another order keeps what was chosen.
+inline constexpr PictureValue kFrameValues[] = {{"Off", "off"}, {"Mihawk blend", "blend"}, {"Crux2", "crux2"}, {"FSR 3 optical flow", "fsr3"}, {"MihawkGen", "mihawkgen"}};
 inline constexpr PictureValue kEdgeValues[] = {{"Off", "off"}, {"FXAA", "fxaa"}, {"SMAA", "smaa"}};
 inline constexpr PictureValue kSwitchValues[] = {{"Off", "off"}, {"On", "on"}};
 // "frames" and "edges" were the words of the first test, where each was only on or off. They are not used again.

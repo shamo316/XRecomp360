@@ -13,13 +13,13 @@
 /// How the pictures between two of the game are made.
 enum class FrameMethod : uint8_t {
   kOff,
+  kBlend,  // the two are only mixed, nothing moves
   kCrux2,  // Crux2's own motion search
   kFlow,  // the optical flow of FSR 3, and Crux2 makes the picture from it
   kMihawkGen,  // a small neural network
-  kBlend,  // the two are only mixed, nothing moves
 };
 inline constexpr size_t kFrameMethods = 5;
-inline constexpr const char* kFrameMethodNames[kFrameMethods] = {"Off", "Crux2", "FSR 3 optical flow", "MihawkGen", "Mihawk blend"};
+inline constexpr const char* kFrameMethodNames[kFrameMethods] = {"Off", "Mihawk blend", "Crux2", "FSR 3 optical flow", "MihawkGen"};
 
 struct EffectSwitches {
   std::atomic<bool> smaa = false;

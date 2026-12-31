@@ -291,6 +291,12 @@ static void CheckPicture() {
     for (size_t size = 0; size < text.size(); ++size) Check(!ReadPictureFile(text.substr(0, size)), "half a file is none");
   }
   Check(ReadPictureFile("XRecomp360 picture 1\nsmaa on\nframes on\nsharp on\nedges off\nend\n", {{0, kFxaa, 0}}) == PictureChoice{{0, kFxaa, 1}}, "the first test's file leaves frame generation off");
+  // What build 39 of version 0.6.1 wrote, when the blend was the last and not the first.
+  for (const auto& [word, name] : {std::pair{"off", "Off"}, {"crux2", "Crux2"}, {"fsr3", "FSR 3 optical flow"}, {"mihawkgen", "MihawkGen"}, {"blend", "Mihawk blend"}}) {
+    const auto choice = ReadPictureFile(std::string("XRecomp360 picture 1\ngeneration ") + word + "\nsmoothing fxaa\nsharp off\nend\n");
+    Check(choice && std::string_view(kFrameValues[choice->value[kFrames]].name) == name, "a choice stays the same kind in another order");
+  }
+  Check(std::string_view(kFrameValues[0].word) == "off" && std::string_view(kFrameValues[1].word) == "blend", "the blend comes first after off");
   Check(ReadPictureFile("XRecomp360 picture 1\ngeneration later\nend\n", {{2, 1, 0}}) == PictureChoice{{2, 1, 0}}, "a value of another version");
   Check(!ReadPictureFile("XRecomp360 picture 2\nsharp on\nend\n"), "another kind of file");
 }
