@@ -19,14 +19,20 @@ cp "$WORK"/sdk/out/linux-amd64/*.a "$DRIVER/test/libradv.a" "$OUT/lib/"
 sed 1d "$WORK/build/whole.txt" | sed 's|.*/||' > "$OUT/lib/whole.txt"; echo libradv.a >> "$OUT/lib/whole.txt"
 cp "$DRIVER/app/app_crt.o" "$WORK/app_ps5.o" "$WORK/system_ps5.o" "$WORK/folders_ps5.o" "$WORK/threads_ps5.o" "$WORK/update_start.o" "$OUT/objects/"
 "$SDK/bin/prospero-clang" -O2 -g1 -march=znver2 -Wall -Wextra -fPIC -fno-stack-protector -c "$RUNTIME/rexglue/app/update_module.c" -o "$OUT/objects/update_module.o"  # as build-updates.sh does
+# The effects on the finished picture are the same for every game, so they are compiled once, in Linux. build_ps5.py links them in the order of app/CMakeLists.txt.
+for name in picture_effects ps5_compute_fx mihawkgen/src/fg_common mihawkgen/src/fg_neural mihawkgen/src/fg_splat mihawkgen/src/fg_vulkan mihawkgen/model; do
+  made=$(find "$WORK/build/CMakeFiles/eboot.dir" -path "*/rexglue/effects/$name.cpp.o"); [ -f "$made" ] || { echo "The build has no $name.cpp.o"; exit 1; }
+  cp "$made" "$OUT/objects/effect_$(basename "$name").o"; echo "effect_$(basename "$name").o"
+done > "$OUT/objects/effects.txt"
 for file in "$WORK"/libc/*.o; do cp "$file" "$OUT/objects/libc_$(basename "$file")"; done
 cp "$WORK/libSceSaveData_native.so" "$OUT/toolkit/target/lib/"
 A=$RUNTIME/rexglue/app; cp "$A"/*.ld "$A"/*.x "$A/symbols.map" "$A/update.map" "$OUT/link/"
 for folder in psbc native; do find "$VULKAN/tooling/$folder" -maxdepth 1 -name '*.ld' -exec cp {} "$OUT/link/" \; 2>/dev/null || true; done
 cp "$A"/*.h "$A"/*.cpp "$A/build_number.c" "$OUT/app/"; rm -f "$OUT/app/main.cpp" "$OUT/app/saves_main.cpp"
+mkdir "$OUT/include/src/effects"; cp "$RUNTIME"/rexglue/effects/*.h "$OUT/include/src/effects/"  # game_main.cpp and others name them as effects/...
 cp "$DRIVER/app/libc.prx" "$RUNTIME/selftest/icon0.png" "$A/param.json" "$OUT/console/"
 cp "$RUNTIME/rexglue/tools/place_names.py" "$RUNTIME/rexglue/tools/imports.py" "$RUNTIME/rexglue/tools/make_update_info.py" "$OUT/tools/"
-(cd "$RUNTIME/rexglue" && sha256sum app/* rexglue-*.patch) > "$OUT/runtime.sha256"  # package.sh refuses parts of an older runtime
+(cd "$RUNTIME/rexglue" && sha256sum app/* rexglue-*.patch $(find effects -type f)) > "$OUT/runtime.sha256"  # package.sh refuses parts of an older runtime
 # The compiler's options come from the real build, so they cannot become different ones. Folders are added by build_ps5.py.
 ninja -C "$WORK/build" -t commands eboot | grep -- '-c [^ ]*/game_main.cpp$' | python3 -I -c '
 import json, shlex, sys

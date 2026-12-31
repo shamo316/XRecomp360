@@ -379,6 +379,8 @@ class Build:
         late = ("own_thread_variables_ps5.cpp.o", "own_remove_folder_ps5.cpp.o", "own_linked_modules.cpp.o")
         ours = [job[0] for job in ours[1]]
         last = [path for name in late for path in ours if path.endswith("/" + name)]
+        after = next(i for i, path in enumerate(ours) if path.endswith("/own_trigger_overlay.cpp.o")) + 1
+        ours[after:after] = [f"{self.parts}/objects/{name}" for name in read(f"{self.parts}/objects/effects.txt", "r").split()]
         objects = [first[1][0][0], *(path for path in ours if path not in last), *(job[0] for job in plain[1]), *last[:2],
                    *(self.join_dll(i, files) for i, files in joined), *last[2:]]
         update = os.environ.get("UPDATE_OUT")

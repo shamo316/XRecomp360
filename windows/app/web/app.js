@@ -125,8 +125,8 @@ function newGame(game) {
 function switches(game, off = false, forPackage = false) {
   const check = (field, text, title = "") => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", { title }, box, text); };
   return [check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
-    check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)"),
     ...(forPackage ? [check("named", "Game title on the PS5 home screen icon", "Off lets the game’s own picture fill the icon. The PS5 still shows the title when the game is selected. A game without a picture always gets its title.")] : []),
+    el("p", { className: "quiet", textContent: "Sharper picture, smoother edges and frame generation: in the game, hold L1 + R1 + touchpad and choose Picture with R1." }),
     el("p", { className: "quiet", textContent: "DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad." })];
 }
 

@@ -18,6 +18,7 @@ START
 Add-ons (DLC) that you own can go into the .pkg of their game. Choose the files, or the folder with them, on the row of the game before you press Start.
 
 DualSense triggers and rumble: in every game, hold L1 + R1 and press the touchpad to set them. The triggers are off at first.
+Sharper picture, smoother edges and frame generation: hold L1 + R1, press the touchpad, and choose Picture with R1.
 
 Finished .pkg files are in Documents\XRecomp360. If OneDrive holds your Documents, they are in a folder XRecomp360 next to it, so that they are not uploaded. Settings shows the folder.
 

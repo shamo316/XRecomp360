@@ -20,7 +20,7 @@ VERSION=${VERSION:-$(setting MARKETING_VERSION)}; BUILD=${BUILD:-$(setting CURRE
 FEED=${FEED:-$(info SUFeedURL | sed 's|appcast.xml$|XRecomp360-Windows.json|')}; KEY=${KEY:-$(info SUPublicEDKey)}
 check() { [ "$(shasum -a 256 "$FROM/dl/$1" | cut -d' ' -f1)" = "$2" ] || { echo "$1 is not the expected file"; exit 1; }; }
 check python.zip 1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890; check pillow.whl 9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42
-(cd "$REPO/xrecomp360-ps5-runtime/rexglue" && shasum -a 256 app/* rexglue-0.16.1*.patch) | sort > "$FROM/runtime.now"; sort "$FROM/parts/runtime.sha256" | grep -F -x -f "$FROM/runtime.now" | cmp -s - "$FROM/runtime.now" || { echo "The parts are not from this version of the runtime. Build a game with it, then run make_parts.sh again"; exit 1; }
+(cd "$REPO/xrecomp360-ps5-runtime/rexglue" && shasum -a 256 app/* rexglue-0.16.1*.patch $(find effects -type f ! -name .DS_Store)) | sort > "$FROM/runtime.now"; sort "$FROM/parts/runtime.sha256" | grep -F -x -f "$FROM/runtime.now" | cmp -s - "$FROM/runtime.now" || { echo "The parts are not from this version of the runtime. Build a game with it, then run make_parts.sh again"; exit 1; }
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; A=$WORK/XRecomp360; mkdir -p "$A/app/native" "$A/app/python" "$A/app/data"
 zipped() { find . -type f -exec touch -t 202601010000 {} +; find . -type f | sed 's|^\./||' | sort | TZ=UTC zip -q -X "$@" -@; }
 # The tools, as one file: Windows unpacks thousands of small files slowly, and the setup does it faster.
@@ -42,7 +42,7 @@ sh "$HERE/window/build.sh" "$FROM/mingw" "$FROM/webview2" "$VERSION" "$BUILD" "$
 cp -R "$FROM/licences/" "$A/app/data/licences/"; cp "$FROM/webview2/LICENSE.txt" "$A/app/data/licences/WebView2.txt"
 "$FROM/run.sh" cmd /c type 'C:\inno\license.txt' > "$A/app/data/licences/Inno-Setup.txt" 2> /dev/null || true  # unins000.exe is a part of it
 # Nothing goes out without the licence texts of what is in it.
-for file in LICENSE.txt app/python/LICENSE.txt app/python/pillow-13.0.0.dist-info/licenses/LICENSE $(for name in ReXGlue-SDK FidelityFX-FSR FXAA WebView2 Inno-Setup LLVM mingw-w64 FreeBSD PS5_Mesa/license PS5_Mesa/MIT PS5_Mesa/notices ReXGlue/rexglue-NOTICE ReXGlue/disasm/COPYING ReXGlue/FFmpeg/COPYING.LGPLv2.1 ReXGlue/SDL3/LICENSE ReXGlue/glslang/LICENSE ReXGlue/libmspack/COPYING.LIB ReXGlue/zstd/LICENSE; do echo "app/data/licences/$name.txt"; done); do
+for file in LICENSE.txt app/python/LICENSE.txt app/python/pillow-13.0.0.dist-info/licenses/LICENSE $(for name in ReXGlue-SDK FidelityFX-FSR FXAA Frame-generation-and-SMAA FidelityFX-SDK SMAA WebView2 Inno-Setup LLVM mingw-w64 FreeBSD PS5_Mesa/license PS5_Mesa/MIT PS5_Mesa/notices ReXGlue/rexglue-NOTICE ReXGlue/disasm/COPYING ReXGlue/FFmpeg/COPYING.LGPLv2.1 ReXGlue/SDL3/LICENSE ReXGlue/glslang/LICENSE ReXGlue/libmspack/COPYING.LIB ReXGlue/zstd/LICENSE; do echo "app/data/licences/$name.txt"; done); do
   [ -s "$A/$file" ] || { echo "The licence text $file is missing. Run make_licences.py"; exit 1; }
 done
 for file in README.txt SOURCES.txt; do sed 's/$/\r/' "$HERE/$file" > "$A/$(basename "$file")"; done

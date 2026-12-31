@@ -210,18 +210,20 @@ def test_updates():
     second, _, _ = run(p, is_update=True)
     check(second == folder and os.listdir(os.path.join(folder, p.app_id)).count("update-2") == 0 and gameupdates.ready(p.app_id)["number"] == 3, "a second one after Clean Up takes the place of the first")
 
-    # The triggers of the DualSense are only set in the game. A line that a test version wrote is left alone, and nothing here makes one.
+    # The triggers of the DualSense and the picture are only set in the game. A line that an earlier or a test version wrote is left alone, and nothing here makes one.
     def lines(folder, number):
         with open(os.path.join(folder, p.app_id, f"update-{number}", "settings.txt"), encoding="utf-8") as f:
             return f.read().splitlines()[1:]
     p.set("triggers", "pedals.2.1.3")
+    p.set("gpu.xenos.present_sharp", "true")
     package, _, _ = run(p)
     p.set("hold_at_30", "1")
     with open(f"{p.app}/settings.txt", encoding="utf-8") as f:
         check("triggers=pedals.2.1.3" in f.read().splitlines(), "an old line for the triggers is in the .pkg")
     third, _, _ = run(p, is_update=True)
-    check(lines(third, 5) == ["hold_at_30=1", "triggers=pedals.2.1.3"], f"an update carries it along: {lines(third, 5)}")
+    check(lines(third, 5) == ["gpu.xenos.present_sharp=true", "hold_at_30=1", "triggers=pedals.2.1.3"], f"an update carries it along, and one for the picture: {lines(third, 5)}")
     p.set("triggers", None)
+    p.set("gpu.xenos.present_sharp", None)
     p.set("hold_at_30", "0")
     fourth, _, _ = run(p, is_update=True)
     check(lines(fourth, 6) == ["hold_at_30=0"], "without one there is none")

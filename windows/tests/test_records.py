@@ -131,9 +131,20 @@ for chosen in (True, False, True):
     app.act("edit", {"id": first.id, "named": chosen})
     again = next(p for p in library.projects() if p.id == first.id)
     assert app.state()["queue"][0]["named"] is chosen and again.names_icon is chosen and not again.settings, "after a restart"
-app.act("edit", {"id": first.id, "sharp": True})
-app.act("edit", {"id": first.id, "sharp": False})
+app.act("edit", {"id": first.id, "hold": True})
 assert next(p for p in library.projects() if p.id == first.id).names_icon, "another switch leaves it alone"
+
+# The picture is set in the game. A line of an earlier version stays as it is, the page has no switch for it, and the app writes none.
+picture = {"gpu.xenos.present_sharp": "true", "gpu.anisotropic_override": "5", "gpu.xenos.swap_post_effect": "fxaa"}
+old = next(p for p in library.projects() if p.id == first.id)
+for had in (picture, {}):
+    for key in picture:
+        old.set(key, had.get(key))
+    for sent in ({"sharp": True, "edges": True}, {"sharp": False, "edges": False}, {"hold": True}, {"buttons": True}):
+        app.act("edit", {"id": first.id, **sent})
+        now = next(p for p in library.projects() if p.id == first.id).settings
+        assert {k: v for k, v in now.items() if k in picture} == had, (sent, now)
+assert not {"sharp", "edges"} & set(app.state()["queue"][0])
 
 app.queue = [{"id": p.id, "state": "waiting", "error": None, "notes": [], "result": None} for p in (first, second)]
 with contextlib.redirect_stderr(io.StringIO()):

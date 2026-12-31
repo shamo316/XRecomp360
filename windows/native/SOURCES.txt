@@ -18,6 +18,15 @@ ReXGlue 0.16.1 (BSD-3-Clause, its tool GPL): the other files in host, and parts/
 AMD FidelityFX Super Resolution 1.0 (MIT): a part of the changes to ReXGlue, in parts/lib
   https://github.com/GPUOpen-Effects/FidelityFX-FSR
 NVIDIA FXAA 3.11 (BSD-3-Clause): a part of ReXGlue and of the changes to it, in parts/lib
+Crux2, OGBox and PSGopher by Press5elect (GPL-3.0-or-later, Copyright (C) 2026 Press5elect): frame generation and shaders of SMAA, changed, in parts/objects and parts/include/src/effects
+  https://github.com/Press5elect/Crux2, https://github.com/Press5elect/OGBox, commit e8c9516, and https://github.com/Press5elect/PSGopher
+MihawkGen by Mihawk (GPL-3.0-or-later, Copyright (C) 2026 Mihawk): frame generation, in parts/objects
+  https://github.com/mihawk-99/PS5_MihawkGen, commit c57232a9f16bcb6df5fe07c9bb631518f2b1cc0e
+AMD FidelityFX SDK 2.3.0 (MIT): the optical flow of FSR 3, in parts/objects
+  https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+SMAA (MIT): in parts/objects
+  https://github.com/iryoku/smaa
+  XRecomp360's source code has these four as they are used, in xrecomp360-ps5-runtime/rexglue/effects. NOTICE.txt there says which file is from whom.
 LLVM 20.1.8 (Apache-2.0 with LLVM exception): llvm, unchanged, and libc++ in parts/toolkit
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8
 llvm-mingw 20261215 (Apache-2.0 with LLVM exception): host/libc++.dll and host/libunwind.dll
