@@ -143,7 +143,9 @@ The page **Game Updates** lists the games that this app made a `.pkg` of. Change
 
 ## Games Compatibility
 
-Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table:
+Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result is from the version in the table.
+
+**Does a game stutter, or do graphics look wrong? Close the game and start it again first.** The first start prepares many graphics effects, and later starts are often better.
 
 | Game | Result | Version |
 |---|---|---|
