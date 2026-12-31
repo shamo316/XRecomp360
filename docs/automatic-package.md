@@ -224,7 +224,22 @@ Tested with Splinter Cell: Blacklist:
 
 ## Questions and messages of a game
 
-ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.16.1.patch` makes them large enough for a TV and lets the controller use them: the D-pad or left stick chooses, and ✕ confirms. A window that asks for text takes the suggested text or is cancelled, because there is no keyboard on the screen yet.
+ReXGlue draws the windows that the Xbox 360 would show. `rexglue-0.16.1.patch` makes them large enough for a TV and lets the controller use them: the D-pad or left stick chooses, and ✕ confirms.
+
+A window that asks for text, such as for the name of the character in The Elder Scrolls IV: Oblivion, has a keyboard on the screen, from `rexglue-0.16.1.z-…-text-entry.patch`. It is there in every game that calls `XamShowKeyboardUI`.
+
+The keys and buttons are those of the Xbox 360's own keyboard, with the PS5's names. The drawing is our own.
+
+| Button | What it does |
+|---|---|
+| D-pad or left stick, ✕ | Chooses a key and types it. A held direction goes on |
+| □, △ | Backspace, space |
+| L1, R1 | Move the cursor |
+| L2, R2 | Symbols, accents, and back to the letters |
+| L3 | Caps on and off |
+| Options, ◯ | Done, Back |
+
+What the game suggests is selected at first, so typing replaces it. The text never gets longer than the game's buffer allows. After Cancel the buffer stays as it was. `game.log` says how long a text the game asked for and how long the answer was, but never the text itself. A USB keyboard does nothing on the PS5, because the program does not read one. The PS5's own keyboard is not used: its functions are not documented and could only be tried on a console, while this one can be tested on a computer.
 
 ## Problems that were found in one game and concern others
 

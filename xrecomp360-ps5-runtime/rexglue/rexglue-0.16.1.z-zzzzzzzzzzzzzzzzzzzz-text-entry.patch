@@ -1,0 +1,1266 @@
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -144,9 +144,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
+    * presses made during a UI block count, so a button held since before it does not. The left stick
+    * counts as the directional pad. The dialog that holds the block takes them.
+    *
+-   * @return The button bits of PadButton, 0 without a UI block.
++   * @return The button bits of PadButton and UIPress, 0 without a UI block.
+    */
+-  [[nodiscard]] virtual u16 TakeUIPresses() = 0;
++  [[nodiscard]] virtual u32 TakeUIPresses() = 0;
++
++  /**
++   * Returns the pad buttons that were down on any pad when TakeUIPresses last read them, with the
++   * left stick as the directional pad. Unlike a press, a button held since before the block counts.
++   */
++  [[nodiscard]] virtual u32 GetUIHeld() const = 0;
+ 
+   virtual bool IsKeyDown(VirtualKey key) const = 0;
+ 
+--- a/include/rex/hid/pad.h
++++ b/include/rex/hid/pad.h
+@@ -46,6 +46,12 @@ enum PadButton : u16 {
+   kPadY = 0x8000,
+ };
+ 
++/** What a dialog gets for the triggers, next to the bits of PadButton. */
++enum UIPress : u32 {
++  kUILeftTrigger = 0x10000,
++  kUIRightTrigger = 0x20000,
++};
++
+ /** One reading of a pad. Sticks are centered on 0, positive right and up. */
+ struct PadState {
+   u16 buttons = 0;
+--- a/src/hid/input_system.cpp
++++ b/src/hid/input_system.cpp
+@@ -78,7 +78,8 @@ struct InputSystem::State {
+   std::array<u16, detail::kMaxUsers> consumed{};
+   std::array<u16, detail::kMaxUsers> presses{};
+   u16 ui_presses = 0;
+-  std::array<u16, detail::kMaxUsers> ui_stick{};
++  std::atomic<u32> ui_held{0};
++  std::array<u32, detail::kMaxUsers> ui_stick{};  // and the triggers
+   // Work that a change of the block left for the next one who holds the mutex. A pad driver can wait
+   // for the UI thread under the mutex, so a dialog on the UI thread must not wait for the mutex.
+   std::atomic<bool> ui_block_is_new{false};
+@@ -620,7 +621,8 @@ void InputSystem::State::StartUIBlockLocked() {
+     (void)ReadRawLocked(user);
+   }
+   ui_presses = 0;
+-  ui_stick.fill(0xFFFF);
++  ui_held.store(0);
++  ui_stick.fill(0xFFFFFFFF);
+ }
+ 
+ void InputSystem::AcquireUIBlock() {
+@@ -639,22 +641,23 @@ void InputSystem::AcquireUIBlock() {
+   state.NotifyPointerListener();
+ }
+ 
+-u16 InputSystem::TakeUIPresses() {
++u32 InputSystem::TakeUIPresses() {
+   State& state = *state_;
+   std::vector<ConnectionEvent> events;
+-  u16 taken = 0;
++  u32 taken = 0;
+   if (std::unique_lock lock(state.mutex, std::try_to_lock);
+       lock && state.started && state.ui_blocks.load() > 0) {
+     state.RefreshDevicesLocked(events);
+     if (state.ui_block_is_new.exchange(false)) {
+       state.StartUIBlockLocked();
+     }
++    u32 held = 0;
+     for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+       const auto raw = state.ReadRawLocked(user);
+       if (!raw) {
+         continue;
+       }
+-      u16 stick = 0;
++      u32 stick = 0;
+       constexpr i32 kFar = 16000;
+       if (raw->thumb_lx <= -kFar) {
+         stick = kPadDPadLeft;
+@@ -665,15 +668,28 @@ u16 InputSystem::TakeUIPresses() {
+       } else if (raw->thumb_ly <= -kFar) {
+         stick = kPadDPadDown;
+       }
+-      taken |= static_cast<u16>(stick & ~state.ui_stick[user]);
++      constexpr u8 kPulled = 30;
++      if (raw->left_trigger > kPulled) {
++        stick |= kUILeftTrigger;
++      }
++      if (raw->right_trigger > kPulled) {
++        stick |= kUIRightTrigger;
++      }
++      taken |= stick & ~state.ui_stick[user];
+       state.ui_stick[user] = stick;
++      held |= raw->buttons | stick;
+     }
++    state.ui_held.store(held);
+     taken |= std::exchange(state.ui_presses, u16{0});
+   }
+   state.Fire(events);
+   return taken;
+ }
+ 
++u32 InputSystem::GetUIHeld() const {
++  return state_->ui_held.load();
++}
++
+ void InputSystem::ReleaseUIBlock() {
+   State& state = *state_;
+   std::vector<ConnectionEvent> events;
+--- a/src/hid/input_system.h
++++ b/src/hid/input_system.h
+@@ -43,7 +43,8 @@ class InputSystem final : public rex::hid::IInputSystem {
+       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
+   void AcquireUIBlock() override;
+   void ReleaseUIBlock() override;
+-  [[nodiscard]] u16 TakeUIPresses() override;
++  [[nodiscard]] u32 TakeUIPresses() override;
++  [[nodiscard]] u32 GetUIHeld() const override;
+   bool IsKeyDown(VirtualKey key) const override;
+   bool IsAnyKeyDown() const override;
+   KeyModifiers GetModifiers() const override;
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -16,6 +16,7 @@ add_library(
+   overlay/settings_overlay.cpp
+   prompt.cpp
+   style.cpp
++  text_entry.cpp
+   ui_event.cpp
+   ui_module.cpp
+   ui_system.cpp
+--- a/src/ui/prompt.cpp
++++ b/src/ui/prompt.cpp
+@@ -2,8 +2,10 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <cstdlib>
+ #include <cstring>
+ #include <format>
++#include <string_view>
+ 
+ #include <imgui.h>
+ 
+@@ -18,6 +20,39 @@ namespace {
+ 
+ constexpr u32 kDefaultTextCapacity = 1024;
+ constexpr std::chrono::milliseconds kPressDelay(300);
++// The keyboard on the screen.
++constexpr ImU32 kDark = IM_COL32(35, 40, 48, 255);
++constexpr ImU32 kPanel = IM_COL32(214, 219, 219, 255);
++constexpr ImU32 kKey = IM_COL32(228, 231, 231, 255);
++constexpr ImU32 kKeyBorder = IM_COL32(150, 157, 160, 255);
++constexpr ImU32 kKeyOn = IM_COL32(178, 208, 150, 255);
++constexpr ImU32 kGreen = IM_COL32(56, 138, 36, 255);
++
++enum class Sign { kNone, kCross, kSquare, kTriangle, kCircle };
++
++/** Draws the sign of a pad button, because the font has none. */
++void DrawSign(ImDrawList& list, Sign sign, ImVec2 from, f32 size, ImU32 color) {
++  const ImVec2 to(from.x + size, from.y + size);
++  const ImVec2 middle((from.x + to.x) / 2, (from.y + to.y) / 2);
++  const f32 line = size / 7;
++  switch (sign) {
++    case Sign::kCross:
++      list.AddLine(from, to, color, line);
++      list.AddLine(ImVec2(to.x, from.y), ImVec2(from.x, to.y), color, line);
++      break;
++    case Sign::kSquare:
++      list.AddRect(from, to, color, 0, 0, line);
++      break;
++    case Sign::kTriangle:
++      list.AddTriangle(ImVec2(middle.x, from.y), to, ImVec2(from.x, to.y), color, line);
++      break;
++    case Sign::kCircle:
++      list.AddCircle(middle, size / 2, color, 0, line);
++      break;
++    case Sign::kNone:
++      break;
++  }
++}
+ 
+ /** Returns the font for prompts, null for the font in use. */
+ ImFont* FindPromptFont(const ImFontAtlas& fonts) {
+@@ -32,8 +67,12 @@ ImFont* FindPromptFont(const ImFontAtlas& fonts) {
+ }  // namespace
+ 
+ PromptDialog::PromptDialog(PromptConfig config, PromptDone done,
+-                           MoveOnlyFunction<u16()> take_presses)
+-    : config_(std::move(config)), done_(std::move(done)), take_presses_(std::move(take_presses)) {
++                           MoveOnlyFunction<u32()> take_presses,
++                           MoveOnlyFunction<u32()> get_held)
++    : config_(std::move(config)),
++      done_(std::move(done)),
++      take_presses_(std::move(take_presses)),
++      get_held_(std::move(get_held)) {
+   if (config_.title.empty()) {
+     if (config_.text_input && !config_.body.empty()) {
+       config_.title = std::move(config_.body);
+@@ -44,8 +83,10 @@ PromptDialog::PromptDialog(PromptConfig config, PromptDone done,
+   }
+   if (config_.text_input) {
+     buttons_ = {"OK", "Cancel"};
+-    buffer_.assign((config_.max_length != 0 ? config_.max_length : kDefaultTextCapacity) + 1, '\0');
+-    string::CopyTruncating(buffer_.data(), config_.default_text, buffer_.size());
++    entry_.emplace(string::ToUTF16(config_.default_text),
++                   config_.max_length != 0 ? config_.max_length : kDefaultTextCapacity);
++    // A UTF-16 code unit takes at most three bytes in UTF-8.
++    buffer_.assign(entry_->GetMaxLength() * 3 + 1, '\0');
+   } else {
+     buttons_ = config_.buttons.empty() ? std::vector<std::string>{"OK"} : config_.buttons;
+   }
+@@ -69,7 +110,7 @@ void PromptDialog::Choose(u32 button, std::string text) {
+ }
+ 
+ std::string PromptDialog::GetText() const {
+-  return std::string(buffer_.data());
++  return entry_ ? string::ToUTF8(entry_->GetText()) : std::string();
+ }
+ 
+ void PromptDialog::Cancel() {
+@@ -77,7 +118,19 @@ void PromptDialog::Cancel() {
+   closing_ = true;
+ }
+ 
+-void PromptDialog::HandlePresses(u16 presses) {
++void PromptDialog::HandlePresses(u32 presses) {
++  if (entry_) {
++    if (closing_) {
++      return;
++    }
++    const auto answer = entry_->HandlePresses(presses, std::chrono::steady_clock::now());
++    if (answer == TextEntry::Answer::kDone) {
++      Choose(0, GetText());
++    } else if (answer == TextEntry::Answer::kCancel) {
++      Cancel();
++    }
++    return;
++  }
+   const u32 count = static_cast<u32>(buttons_.size());
+   if ((presses & (hid::kPadDPadLeft | hid::kPadDPadUp)) && selected_ > 0) {
+     --selected_;
+@@ -89,10 +142,8 @@ void PromptDialog::HandlePresses(u16 presses) {
+     return;
+   }
+   const bool back = (presses & hid::kPadB) != 0;
+-  if (config_.text_input ? back || ((presses & hid::kPadA) && selected_ == 1) : false) {
+-    Cancel();
+-  } else if ((presses & hid::kPadA) || (back && count == 1)) {
+-    Choose(selected_, config_.text_input ? GetText() : std::string());
++  if ((presses & hid::kPadA) || (back && count == 1)) {
++    Choose(selected_, std::string());
+   }
+ }
+ 
+@@ -151,30 +202,166 @@ bool PromptDialog::DrawButtons(f32 width) {
+   return pressed;
+ }
+ 
+-void PromptDialog::DrawHint(f32 width, f32 font_size) {
+-  // The font has no signs for the pad's buttons, so they are drawn.
+-  const bool back = config_.text_input;
++bool PromptDialog::DrawField(f32 width) {
++  // The field keeps a copy of its own while it takes keys, so the pad's changes go in through the
++  // callback, and what a real keyboard typed comes out of it.
++  const auto sync = [](ImGuiInputTextCallbackData* data) {
++    TextEntry& entry = *static_cast<TextEntry*>(data->UserData);
++    const std::string_view typed(data->Buf, static_cast<size_t>(data->BufTextLen));
++    if (!entry.TakeChanged() &&
++        entry.SetText(string::ToUTF16(typed),
++                      string::ToUTF16(typed.substr(0, static_cast<size_t>(data->CursorPos))).size(),
++                      std::abs(data->SelectionEnd - data->SelectionStart) == data->BufTextLen)) {
++      return 0;
++    }
++    const std::string text = string::ToUTF8(entry.GetText());
++    const std::string before =
++        string::ToUTF8(std::u16string_view(entry.GetText()).substr(0, entry.GetCursor()));
++    data->DeleteChars(0, data->BufTextLen);
++    data->InsertChars(0, text.data(), text.data() + text.size());
++    data->CursorPos = data->SelectionStart = data->SelectionEnd = static_cast<int>(before.size());
++    if (entry.IsTextSelected()) {
++      data->SelectAll();
++    }
++    return 0;
++  };
++  string::CopyTruncating(buffer_.data(), GetText(), buffer_.size());
++  if (!field_active_) {
++    ImGui::SetKeyboardFocusHere();
++  }
++  ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(236, 236, 236, 255));
++  ImGui::PushStyleColor(ImGuiCol_Text, kDark);
++  ImGui::PushStyleColor(ImGuiCol_InputTextCursor, kGreen);
++  ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, IM_COL32(170, 205, 130, 255));
++  ImGui::SetNextItemWidth(width);
++  const bool entered = ImGui::InputText(
++      "##body", buffer_.data(), buffer_.size(),
++      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways, sync, &*entry_);
++  ImGui::PopStyleColor(4);
++  field_active_ = ImGui::IsItemActive();
++  return entered;
++}
++
++void PromptDialog::DrawKeyboard(f32 width) {
++  using Action = TextEntry::Action;
++  const f32 size = ImGui::GetFontSize();
++  const f32 gap = size * 0.2f;
++  const f32 side = width * 0.17f;
++  const f32 step = (width - 2 * (side + gap) + gap) / 10;
++  const f32 unit = size * 1.55f;
++  ImGui::SetCursorPosY(ImGui::GetCursorPosY() + size * 0.5f);
++  const ImVec2 origin = ImGui::GetCursorScreenPos();
++  const ImVec2 window = ImGui::GetWindowPos();
++  ImDrawList* list = ImGui::GetWindowDrawList();
++  // The lower part of the window is light up to its edges, with the hints at the end.
++  list->PushClipRectFullScreen();
++  list->AddRectFilled(ImVec2(window.x, origin.y - size * 0.7f),
++                      ImVec2(window.x + ImGui::GetWindowWidth(),
++                             std::max(window.y + ImGui::GetWindowHeight(), origin.y)),
++                      kPanel);
++  const auto draw_key = [&](const TextEntry::Key& key, u32 row, bool selected) {
++    const bool at_side = key.column == 0 || key.column + 1 == TextEntry::kColumns;
++    // Beside four rows of characters and one with wide keys, the sides have three keys of two rows.
++    const u32 place = at_side ? row / 2 * 2 : row == TextEntry::kRows - 1 ? row + 1 : row;
++    const f32 top = static_cast<f32>(place);
++    const f32 left = key.column == 0 ? 0
++                                     : side + gap + step * static_cast<f32>(key.column - 1);
++    const ImVec2 from(origin.x + left, origin.y + top * unit);
++    const ImVec2 to(from.x + (at_side ? side : step * static_cast<f32>(key.span) - gap),
++                    from.y + (at_side ? 2 * unit : unit) - gap);
++    const TextEntry::Page page = entry_->GetPage();
++    std::string label;
++    const char* button = nullptr;
++    Sign sign = Sign::kNone;
++    bool on = false;
++    switch (key.action) {
++      case Action::kCharacter:
++        label = string::ToUTF8(std::u16string_view(&key.character, 1));
++        break;
++      case Action::kLeft:
++        label = "Left", button = "L1";
++        break;
++      case Action::kRight:
++        label = "Right", button = "R1";
++        break;
++      case Action::kSymbols:
++        on = page == TextEntry::Page::kSymbols;
++        label = on ? "Letters" : "Symbols", button = "L2";
++        break;
++      case Action::kAccents:
++        on = page == TextEntry::Page::kAccents;
++        label = on ? "Letters" : "Accents", button = "R2";
++        break;
++      case Action::kCaps:
++        on = entry_->HasCaps();
++        label = "Caps", button = "L3";
++        break;
++      case Action::kDelete:
++        label = "Backspace", sign = Sign::kSquare;
++        break;
++      case Action::kSpace:
++        label = "Space", sign = Sign::kTriangle;
++        break;
++      case Action::kDone:
++        label = "Done", button = "Options";
++        break;
++    }
++    list->AddRectFilled(from, to, selected ? kGreen : on ? kKeyOn : kKey);
++    list->AddRect(from, to, kKeyBorder, 0, 0, std::max(size / 18, 1.0f));
++    const ImU32 color = selected ? IM_COL32_WHITE : kDark;
++    const ImVec2 wide = ImGui::CalcTextSize(label.c_str());
++    const ImVec2 middle((from.x + to.x) / 2, (from.y + to.y) / 2);
++    if (button) {
++      ImGui::PushFont(nullptr, size * 0.7f);
++      const ImVec2 inner = ImGui::CalcTextSize(button);
++      const ImVec2 half(inner.x / 2 + size * 0.3f, inner.y / 2 + size * 0.08f);
++      const f32 y = from.y + (to.y - from.y) * 0.3f;
++      list->AddRectFilled(ImVec2(middle.x - half.x, y - half.y),
++                          ImVec2(middle.x + half.x, y + half.y), color, size * 0.25f);
++      list->AddText(ImVec2(middle.x - inner.x / 2, y - inner.y / 2), selected ? kGreen : kKey,
++                    button);
++      ImGui::PopFont();
++      list->AddText(ImVec2(middle.x - wide.x / 2, from.y + (to.y - from.y) * 0.72f - wide.y / 2),
++                    color, label.c_str());
++    } else if (sign != Sign::kNone) {
++      const f32 mark = size * 0.65f;
++      DrawSign(*list, sign, ImVec2(from.x + size * 0.6f, middle.y - mark / 2), mark, color);
++      list->AddText(ImVec2(from.x + size * 1.7f, middle.y - wide.y / 2), color, label.c_str());
++    } else {
++      list->AddText(ImVec2(middle.x - wide.x / 2, middle.y - wide.y / 2), color, label.c_str());
++    }
++  };
++  for (u32 row = 0; row < TextEntry::kRows; ++row) {
++    for (const TextEntry::Key& key : entry_->GetRow(row)) {
++      const bool at_side = key.column == 0 || key.column + 1 == TextEntry::kColumns;
++      if (at_side && row % 2 != 0) {
++        continue;  // It was drawn with the row above.
++      }
++      draw_key(key, row,
++               entry_->IsSelected(row, key) ||
++                   (at_side && row + 1 < TextEntry::kRows && entry_->IsSelected(row + 1, key)));
++    }
++  }
++  list->PopClipRect();
++  ImGui::Dummy(ImVec2(width, 6 * unit - gap));
++}
++
++void PromptDialog::DrawHint(f32 width, f32 font_size, u32 color) {
++  const char* const words[] = {"Select", "Back"};
++  const Sign signs[] = {Sign::kCross, Sign::kCircle};
++  const int count = entry_ ? 2 : 1;
+   const f32 sign = font_size * 0.7f;
+   const f32 gap = font_size * 0.4f;
+-  const char* const words[] = {"Select", "Back"};
+   ImGui::PushFont(nullptr, font_size);
+   f32 all = 0;
+-  for (int i = 0; i < (back ? 2 : 1); ++i) {
++  for (int i = 0; i < count; ++i) {
+     all += (i ? 3 * gap : 0) + sign + gap + ImGui::CalcTextSize(words[i]).x;
+   }
+   ImVec2 at = ImGui::GetCursorScreenPos();
+   at.x += (width - all) / 2;
+-  const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, 0.75f);
+   ImDrawList* list = ImGui::GetWindowDrawList();
+-  for (int i = 0; i < (back ? 2 : 1); ++i) {
+-    const f32 top = at.y + (font_size - sign) / 2;
+-    const f32 line = font_size / 10;
+-    if (i == 0) {
+-      list->AddLine(ImVec2(at.x, top), ImVec2(at.x + sign, top + sign), color, line);
+-      list->AddLine(ImVec2(at.x + sign, top), ImVec2(at.x, top + sign), color, line);
+-    } else {
+-      list->AddCircle(ImVec2(at.x + sign / 2, top + sign / 2), sign / 2, color, 0, line);
+-    }
++  for (int i = 0; i < count; ++i) {
++    DrawSign(*list, signs[i], ImVec2(at.x, at.y + (font_size - sign) / 2), sign, color);
+     at.x += sign + gap;
+     list->AddText(at, color, words[i]);
+     at.x += ImGui::CalcTextSize(words[i]).x + 3 * gap;
+@@ -192,17 +379,20 @@ bool PromptDialog::Draw(ImGuiIO& io) {
+     first_draw = true;
+   }
+   if (take_presses_) {
+-    const u16 presses = take_presses_();
++    const u32 presses = take_presses_();
+     // What was pressed for the title just as the prompt came up must not answer it.
+     if (std::chrono::steady_clock::now() - opened_at_ >= kPressDelay) {
+       HandlePresses(presses);
+     }
++    if (entry_ && get_held_ && !closing_) {
++      entry_->HandleHeld(get_held_(), std::chrono::steady_clock::now());
++    }
+   }
+ 
+   // Made for a screen seen from across a room: at 1080 lines the text is 36 pixels high.
+   const f32 size = std::max(io.DisplaySize.y / 30.0f, 14.0f);
+   const f32 padding = size * 1.2f;
+-  const f32 window_width = std::min(size * 32.0f, io.DisplaySize.x * 0.9f);
++  const f32 window_width = std::min(size * (entry_ ? 38.0f : 32.0f), io.DisplaySize.x * 0.9f);
+   const f32 width = window_width - 2 * padding;
+   ImFont* font = FindPromptFont(*io.Fonts);
+   ImGui::PushFont(font, size);
+@@ -225,27 +415,28 @@ bool PromptDialog::Draw(ImGuiIO& io) {
+     ImGui::PopFont();
+     ImGui::Separator();
+     DrawBody(width, io.DisplaySize.y * 0.5f, size);
+-    if (first_draw) {
++    if (first_draw && !entry_) {
+       ImGui::SetKeyboardFocusHere();
+     }
+-    bool entered = false;
+-    if (config_.text_input) {
+-      ImGui::SetNextItemWidth(width);
+-      entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
+-                                 ImGuiInputTextFlags_EnterReturnsTrue);
+-    }
++    const bool entered = entry_ && DrawField(width);
+     if (entered) {
+       selected_ = 0;
+     }
+-    if ((DrawButtons(width) || entered) && !closing_) {
+-      if (config_.text_input && selected_ == 1) {
++    bool pressed = false;
++    if (entry_ && take_presses_) {
++      DrawKeyboard(width);
++    } else {
++      pressed = DrawButtons(width);
++    }
++    if ((pressed || entered) && !closing_) {
++      if (entry_ && selected_ == 1) {
+         Cancel();
+       } else {
+-        Choose(selected_, config_.text_input ? GetText() : std::string());
++        Choose(selected_, GetText());
+       }
+     }
+     if (take_presses_) {
+-      DrawHint(width, size * 0.75f);
++      DrawHint(width, size * 0.75f, entry_ ? kDark : ImGui::GetColorU32(ImGuiCol_Text, 0.75f));
+     }
+     if (closing_) {
+       ImGui::CloseCurrentPopup();
+--- a/src/ui/prompt.h
++++ b/src/ui/prompt.h
+@@ -12,6 +12,7 @@
+ 
+ #include <chrono>
+ #include <concepts>
++#include <optional>
+ #include <string>
+ #include <type_traits>
+ #include <vector>
+@@ -21,6 +22,8 @@
+ #include <rex/ui/dialog.h>
+ #include <rex/utility.h>
+ 
++#include "ui/text_entry.h"
++
+ namespace rex::ui {
+ 
+ class PromptDone : public rex::MoveOnly {
+@@ -63,8 +66,10 @@ class PromptDialog final : public DialogBase {
+  public:
+   /**
+    * @param take_presses Returns the pad buttons pressed since the last call. Empty without a pad.
++   * @param get_held Returns the pad buttons that were down at that call.
+    */
+-  PromptDialog(PromptConfig config, PromptDone done, MoveOnlyFunction<u16()> take_presses = {});
++  PromptDialog(PromptConfig config, PromptDone done, MoveOnlyFunction<u32()> take_presses = {},
++               MoveOnlyFunction<u32()> get_held = {});
+   ~PromptDialog() override;
+ 
+   void Choose(u32 button, std::string text);
+@@ -72,10 +77,11 @@ class PromptDialog final : public DialogBase {
+ 
+   /**
+    * Moves between the buttons with the directional pad and presses one with A. B presses the only
+-   * button of a message and cancels a text field. With a choice of buttons B does nothing, because
++   * button of a message and cancels a text field. A text field has a keyboard on the screen in place
++   * of the buttons, see TextEntry. With a choice of buttons B does nothing, because
+    * a title is then not told that nobody chose.
+    */
+-  void HandlePresses(u16 presses);
++  void HandlePresses(u32 presses);
+   u32 GetSelectedButton() const { return selected_; }
+ 
+   bool Draw(ImGuiIO& io) override;
+@@ -85,14 +91,19 @@ class PromptDialog final : public DialogBase {
+   void Cancel();
+   void DrawBody(f32 width, f32 most_height, f32 font_size);
+   bool DrawButtons(f32 width);
+-  void DrawHint(f32 width, f32 font_size);
++  void DrawHint(f32 width, f32 font_size, u32 color);
++  bool DrawField(f32 width);
++  void DrawKeyboard(f32 width);
+ 
+   PromptConfig config_;
+   PromptDone done_;
+   std::vector<std::string> buttons_;
+   std::vector<char> buffer_;
++  std::optional<TextEntry> entry_;
++  bool field_active_ = false;
+   std::string label_;
+-  MoveOnlyFunction<u16()> take_presses_;
++  MoveOnlyFunction<u32()> take_presses_;
++  MoveOnlyFunction<u32()> get_held_;
+   std::chrono::steady_clock::time_point opened_at_;
+   u32 selected_ = 0;
+   bool opened_ = false;
+--- /dev/null
++++ b/src/ui/text_entry.cpp
+@@ -0,0 +1,270 @@
++/**
++ * @file        ui/text_entry.cpp
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "ui/text_entry.h"
++
++#include <algorithm>
++#include <array>
++#include <utility>
++
++#include <rex/hid/pad.h>
++
++namespace rex::ui {
++
++namespace {
++
++constexpr u32 kCharacterRows = 4;
++// Only characters up to U+00FF. The fonts of many titles have no others.
++constexpr std::array<std::array<std::u16string_view, kCharacterRows>, TextEntry::kPages> kPageRows =
++    {{{u"1234567890", u"qwertyuiop", u"asdfghjkl-", u"zxcvbnm_@."},
++      {u"!\"#$%&'()*", u"+,-./:;<=>", u"?@[\\]^_`{|",
++       u"}~\u00A1\u00BF\u00A3\u00A5\u00A7\u00AB\u00BB\u00B0"},
++      {u"\u00E0\u00E1\u00E2\u00E3\u00E4\u00E5\u00E6\u00E7\u00E8\u00E9",
++       u"\u00EA\u00EB\u00EC\u00ED\u00EE\u00EF\u00F1\u00F2\u00F3\u00F4",
++       u"\u00F5\u00F6\u00F8\u00F9\u00FA\u00FB\u00FC\u00FD\u00FF\u00DF",
++       u"\u00F0\u00FE\u00AA\u00BA\u00B5\u00A9\u00AE\u00B1\u00D7\u00F7"}}};
++
++constexpr u32 kRepeating = hid::kPadDPadUp | hid::kPadDPadDown | hid::kPadDPadLeft |
++                           hid::kPadDPadRight | hid::kPadX | hid::kPadLeftShoulder |
++                           hid::kPadRightShoulder;
++
++char16_t ToUpper(char16_t character) {
++  const bool plain = character >= u'a' && character <= u'z';
++  const bool accented = character >= 0xE0 && character <= 0xFE && character != 0xF7;
++  return plain || accented ? static_cast<char16_t>(character - 0x20) : character;
++}
++
++bool IsHighSurrogate(char16_t unit) {
++  return unit >= 0xD800 && unit < 0xDC00;
++}
++
++bool IsLowSurrogate(char16_t unit) {
++  return unit >= 0xDC00 && unit < 0xE000;
++}
++
++/** Shortens a text without leaving half a character at its end. */
++std::u16string_view Shorten(std::u16string_view text, size_t max_length) {
++  if (text.size() <= max_length) {
++    return text;
++  }
++  text = text.substr(0, max_length);
++  if (!text.empty() && IsHighSurrogate(text.back())) {
++    text.remove_suffix(1);
++  }
++  return text;
++}
++
++}  // namespace
++
++TextEntry::TextEntry(std::u16string_view text, size_t max_length)
++    : text_(Shorten(text, max_length)), max_length_(max_length), cursor_(text_.size()) {}
++
++std::vector<TextEntry::Key> TextEntry::GetRow(u32 row) const {
++  static constexpr std::array kAtLeft = {Action::kLeft, Action::kSymbols, Action::kCaps};
++  static constexpr std::array kAtRight = {Action::kRight, Action::kAccents, Action::kDone};
++  std::vector<Key> keys = {{.action = kAtLeft[row / 2]}};
++  if (row < kCharacterRows) {
++    for (const char16_t character : kPageRows[static_cast<size_t>(page_)][row]) {
++      keys.push_back({.character = caps_ ? ToUpper(character) : character,
++                      .column = static_cast<u32>(keys.size())});
++    }
++  } else {
++    keys.push_back({.action = Action::kDelete, .column = 1, .span = 5});
++    keys.push_back({.action = Action::kSpace, .column = 6, .span = 5});
++  }
++  keys.push_back({.action = kAtRight[row / 2], .column = kColumns - 1});
++  return keys;
++}
++
++TextEntry::Key TextEntry::GetSelected() const {
++  for (const Key& key : GetRow(row_)) {
++    if (IsSelected(row_, key)) {
++      return key;
++    }
++  }
++  return {};
++}
++
++TextEntry::Answer TextEntry::HandlePresses(u32 presses, TimePoint now) {
++  for (u32 bit = 0; bit < 32; ++bit) {
++    const u32 button = presses & (1u << bit);
++    if ((button & kRepeating) != 0) {
++      Do(button);
++      repeating_ = button;
++      next_repeat_ = now + kFirstRepeat;
++    }
++  }
++  if ((presses & hid::kPadLeftThumb) != 0) {
++    caps_ = !caps_;
++  }
++  if ((presses & hid::kUILeftTrigger) != 0) {
++    Show(Page::kSymbols);
++  }
++  if ((presses & hid::kUIRightTrigger) != 0) {
++    Show(Page::kAccents);
++  }
++  if ((presses & hid::kPadY) != 0) {
++    Insert(u' ');
++  }
++  if ((presses & hid::kPadB) != 0) {
++    return Answer::kCancel;
++  }
++  if ((presses & hid::kPadA) != 0) {
++    if (const Answer answer = Press(GetSelected()); answer != Answer::kNone) {
++      return answer;
++    }
++  }
++  return (presses & hid::kPadStart) != 0 ? Answer::kDone : Answer::kNone;
++}
++
++void TextEntry::HandleHeld(u32 held, TimePoint now) {
++  if ((held & repeating_) == 0) {
++    repeating_ = 0;
++  } else if (now >= next_repeat_) {
++    Do(repeating_);
++    next_repeat_ = now + kNextRepeat;
++  }
++}
++
++void TextEntry::Do(u32 button) {
++  switch (button) {
++    case hid::kPadDPadUp:
++      Move(0, -1);
++      break;
++    case hid::kPadDPadDown:
++      Move(0, 1);
++      break;
++    case hid::kPadDPadLeft:
++      Move(-1, 0);
++      break;
++    case hid::kPadDPadRight:
++      Move(1, 0);
++      break;
++    case hid::kPadX:
++      Delete();
++      break;
++    case hid::kPadLeftShoulder:
++      MoveCursor(false);
++      break;
++    case hid::kPadRightShoulder:
++      MoveCursor(true);
++      break;
++    default:
++      break;
++  }
++}
++
++void TextEntry::Move(i32 columns, i32 rows) {
++  // The column stays as it is on the way over a wide key, so that up and down lead back.
++  const auto step = [&] { row_ = static_cast<u32>(static_cast<i32>(row_ + kRows) + rows) % kRows; };
++  const Action before = GetSelected().action;
++  step();
++  // A key at the side takes two rows.
++  if (rows != 0 && before != Action::kCharacter && GetSelected().action == before) {
++    step();
++  }
++  if (columns != 0) {
++    const Key key = GetSelected();
++    column_ = columns > 0 ? (key.column + key.span) % kColumns
++                          : (key.column + kColumns - 1) % kColumns;
++  }
++}
++
++TextEntry::Answer TextEntry::Press(const Key& key) {
++  switch (key.action) {
++    case Action::kCharacter:
++      Insert(key.character);
++      break;
++    case Action::kLeft:
++      MoveCursor(false);
++      break;
++    case Action::kRight:
++      MoveCursor(true);
++      break;
++    case Action::kSymbols:
++      Show(Page::kSymbols);
++      break;
++    case Action::kAccents:
++      Show(Page::kAccents);
++      break;
++    case Action::kCaps:
++      caps_ = !caps_;
++      break;
++    case Action::kSpace:
++      Insert(u' ');
++      break;
++    case Action::kDelete:
++      Delete();
++      break;
++    case Action::kDone:
++      return Answer::kDone;
++  }
++  return Answer::kNone;
++}
++
++void TextEntry::Show(Page page) {
++  page_ = page_ == page ? Page::kLetters : page;
++}
++
++void TextEntry::MoveCursor(bool right) {
++  if (IsTextSelected()) {
++    // As in every text field, this only ends the selection, at the side that was asked for.
++    cursor_ = right ? text_.size() : 0;
++    selected_ = false;
++    changed_ = true;
++    return;
++  }
++  if (right ? cursor_ == text_.size() : cursor_ == 0) {
++    return;
++  }
++  cursor_ = right ? cursor_ + 1 : cursor_ - 1;
++  if (cursor_ > 0 && cursor_ < text_.size() && IsLowSurrogate(text_[cursor_]) &&
++      IsHighSurrogate(text_[cursor_ - 1])) {
++    cursor_ = right ? cursor_ + 1 : cursor_ - 1;
++  }
++  changed_ = true;
++}
++
++void TextEntry::Insert(char16_t character) {
++  if (IsTextSelected()) {
++    Delete();
++  }
++  if (text_.size() >= max_length_) {
++    return;
++  }
++  text_.insert(cursor_, 1, character);
++  ++cursor_;
++  selected_ = false;
++  changed_ = true;
++}
++
++void TextEntry::Delete() {
++  if (IsTextSelected()) {
++    text_.clear();
++    cursor_ = 0;
++    selected_ = false;
++    changed_ = true;
++    return;
++  }
++  const size_t end = cursor_;
++  MoveCursor(false);
++  text_.erase(cursor_, end - cursor_);
++}
++
++bool TextEntry::SetText(std::u16string_view text, size_t cursor, bool selected) {
++  const std::u16string_view fits = Shorten(text, max_length_);
++  text_ = fits;
++  cursor_ = std::min(cursor, text_.size());
++  selected_ = selected;
++  return fits.size() == text.size();
++}
++
++bool TextEntry::TakeChanged() {
++  return std::exchange(changed_, false);
++}
++
++}  // namespace rex::ui
+--- /dev/null
++++ b/src/ui/text_entry.h
+@@ -0,0 +1,107 @@
++/**
++ * @file        ui/text_entry.h
++ * @brief       A text and the keyboard on the screen that a pad types it with
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#pragma once
++
++#include <chrono>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <rex/types.h>
++
++namespace rex::ui {
++
++/**
++ * Holds a text and decides what the pad does to it. PromptDialog draws it.
++ *
++ * The keys and buttons are those of the Xbox 360: the directional pad moves over the keys and A
++ * presses one. X deletes, Y is the space bar, the shoulder buttons move the cursor, the triggers
++ * show symbols and accents, the left stick's button is caps, Start accepts and B cancels.
++ */
++class TextEntry {
++ public:
++  using TimePoint = std::chrono::steady_clock::time_point;
++
++  enum class Answer { kNone, kDone, kCancel };
++  enum class Action : u8 { kCharacter, kLeft, kRight, kSymbols, kAccents, kCaps, kDelete, kSpace, kDone };
++  enum class Page : u8 { kLetters, kSymbols, kAccents };
++
++  struct Key {
++    Action action = Action::kCharacter;
++    char16_t character = 0; /**< Of kCharacter, with caps taken into account. */
++    u32 column = 0;
++    u32 span = 1;
++  };
++
++  /** The outer columns hold the wide keys at the sides. */
++  static constexpr u32 kColumns = 12;
++  /** Each key at the sides takes two rows, and the last ones the row below the characters. */
++  static constexpr u32 kRows = 5;
++  static constexpr u32 kPages = 3;
++  static constexpr std::chrono::milliseconds kFirstRepeat{400};
++  static constexpr std::chrono::milliseconds kNextRepeat{80};
++
++  /**
++   * @param text What the title suggests. All of it is selected, so that typing replaces it.
++   * @param max_length Longest text in UTF-16 code units.
++   */
++  TextEntry(std::u16string_view text, size_t max_length);
++
++  /** @param presses The buttons that went down since the last call, as bits of PadButton. */
++  Answer HandlePresses(u32 presses, TimePoint now);
++
++  /**
++   * Repeats a movement or a deletion while its button stays down. Only a button that HandlePresses
++   * got repeats.
++   */
++  void HandleHeld(u32 held, TimePoint now);
++
++  /** Takes over what a real keyboard did. Returns false if the text was too long and was cut. */
++  bool SetText(std::u16string_view text, size_t cursor, bool selected);
++
++  const std::u16string& GetText() const { return text_; }
++  size_t GetCursor() const { return cursor_; }
++  /** Whether all of the text is selected. */
++  bool IsTextSelected() const { return selected_ && !text_.empty(); }
++  size_t GetMaxLength() const { return max_length_; }
++
++  /** Returns whether the pad changed the text or the cursor since the last call. */
++  bool TakeChanged();
++
++  std::vector<Key> GetRow(u32 row) const;
++  bool IsSelected(u32 row, const Key& key) const {
++    return row == row_ && column_ >= key.column && column_ < key.column + key.span;
++  }
++  bool HasCaps() const { return caps_; }
++  Page GetPage() const { return page_; }
++
++ private:
++  Answer Press(const Key& key);
++  void Do(u32 button);
++  void Move(i32 columns, i32 rows);
++  void MoveCursor(bool right);
++  void Insert(char16_t character);
++  void Delete();
++  void Show(Page page);
++  Key GetSelected() const;
++
++  std::u16string text_;
++  size_t max_length_;
++  size_t cursor_;
++  u32 row_ = 0;
++  u32 column_ = 1;
++  Page page_ = Page::kLetters;
++  bool caps_ = false;
++  bool selected_ = true;
++  bool changed_ = true;
++  u32 repeating_ = 0;
++  TimePoint next_repeat_{};
++};
++
++}  // namespace rex::ui
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -629,7 +629,8 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
+           --inner.prompt_count;
+           inner.SyncOverlayBlock();
+         }),
+-        [this]() -> u16 { return state_->input ? state_->input->TakeUIPresses() : u16{0}; }));
++        [this]() -> u32 { return state_->input ? state_->input->TakeUIPresses() : 0; },
++        [this]() -> u32 { return state_->input ? state_->input->GetUIHeld() : 0; }));
+   });
+ }
+ 
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <cstring>
+@@ -306,12 +307,14 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
+                                          u32& length) -> kernel::X_RESULT {
+       length = 0;
+       if (prompt.canceled || prompt.button != 0) {
++        REXXAM_INFO("The title gets no text, the player cancelled");
+         extended_error = kernel::X_ERROR_CANCELLED;
+         return kernel::X_ERROR_SUCCESS;
+       }
+-      std::string padded = prompt.text;
+-      padded.resize(static_cast<size_t>(buffer_length) + 1, '\0');
+-      auto text = rex::string::ToUTF16(padded);
++      auto text = rex::string::ToUTF16(prompt.text);
++      REXXAM_INFO("The title gets a text of {} characters", text.size());
++      // The rest of the buffer becomes zero.
++      text.resize(static_cast<size_t>(buffer_length) + 1, u'\0');
+       rex::string::CopyAndSwapTruncating(buffer, text, buffer_length);
+       extended_error = kernel::X_ERROR_SUCCESS;
+       return kernel::X_ERROR_SUCCESS;
+@@ -343,7 +346,10 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, MappedWString default_tex
+                             .buttons = {"OK", "Cancel"},
+                             .text_input = true,
+                             .default_text = def_text_str,
+-                            .max_length = buffer_length};
++                            // The title's buffer also holds the zero at the end.
++                            .max_length = std::max<u32>(buffer_length, 2) - 1};
++    REXXAM_INFO("The title asks for a text of up to {} characters, kind {:08X}",
++                config.max_length, static_cast<u32>(flags));
+     result = XAMDispatchPrompt(std::move(config), close, overlapped.GetGuestAddress());
+   }
+   return result;
+--- a/tests/unit/hid/input_system_test.cpp
++++ b/tests/unit/hid/input_system_test.cpp
+@@ -177,9 +177,15 @@ REX_TEST_CASE("a prompt gets the presses of every pad during a UI block", "[hid]
+     CHECK(input.TakeUIPresses() == 0);
+ 
+     g_fake[0].states[1] = Buttons(0);
++    g_fake[0].states[2] = Buttons(0);
+     g_fake[0].states[1].thumb_lx = 32000;
+     CHECK(input.TakeUIPresses() == rex::hid::kPadDPadRight);
+     CHECK(input.TakeUIPresses() == 0);  // One step for each push.
++    CHECK(input.GetUIHeld() == rex::hid::kPadDPadRight);
++    g_fake[0].states[1].right_trigger = 200;
++    CHECK(input.TakeUIPresses() == rex::hid::kUIRightTrigger);
++    CHECK(input.TakeUIPresses() == 0);
++    g_fake[0].states[1].right_trigger = 0;
+     g_fake[0].states[1].thumb_lx = 0;
+     CHECK(input.TakeUIPresses() == 0);
+     g_fake[0].states[1].thumb_lx = -32000;
+--- /dev/null
++++ b/tests/unit/ui/text_entry_test.cpp
+@@ -0,0 +1,187 @@
++/**
++ * @file        tests/unit/ui/text_entry_test.cpp
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include "rex_test.h"
++
++#include <set>
++#include <string>
++
++#include <rex/hid/pad.h>
++
++#include "ui/text_entry.h"
++
++using rex::ui::TextEntry;
++using namespace std::chrono_literals;
++
++namespace {
++
++const TextEntry::TimePoint kStart{};
++
++TextEntry::Answer Press(TextEntry& entry, rex::u32 button) {
++  return entry.HandlePresses(button, kStart);
++}
++
++/** Moves to the key with a character on the page that is shown, and presses it. */
++bool Type(TextEntry& entry, char16_t character) {
++  for (rex::u32 down = 0; down < TextEntry::kRows; ++down) {
++    for (rex::u32 right = 0; right < TextEntry::kColumns; ++right) {
++      for (rex::u32 row = 0; row < TextEntry::kRows; ++row) {
++        for (const TextEntry::Key& key : entry.GetRow(row)) {
++          if (entry.IsSelected(row, key) && key.character == character && character != 0) {
++            Press(entry, rex::hid::kPadA);
++            return true;
++          }
++        }
++      }
++      Press(entry, rex::hid::kPadDPadRight);
++    }
++    Press(entry, rex::hid::kPadDPadDown);
++  }
++  return false;
++}
++
++}  // namespace
++
++REX_TEST_CASE("a pad types a name", "[ui][text_entry]") {
++  TextEntry entry(u"", 20);
++  Press(entry, rex::hid::kPadLeftThumb);
++  REQUIRE(Type(entry, u'H'));
++  Press(entry, rex::hid::kPadLeftThumb);
++  REQUIRE(Type(entry, u'i'));
++  Press(entry, rex::hid::kPadY);
++  Press(entry, rex::hid::kPadLeftThumb);
++  REQUIRE(Type(entry, u'Y'));
++  Press(entry, rex::hid::kPadLeftThumb);
++  REQUIRE(Type(entry, u'o'));
++  CHECK(entry.GetText() == u"Hi Yo");
++  Press(entry, rex::hid::kPadX);
++  CHECK(entry.GetText() == u"Hi Y");
++  CHECK(Press(entry, rex::hid::kPadStart) == TextEntry::Answer::kDone);
++  CHECK(Press(entry, rex::hid::kPadB) == TextEntry::Answer::kCancel);
++}
++
++REX_TEST_CASE("the text stays within its length", "[ui][text_entry]") {
++  TextEntry entry(u"abcdef", 3);
++  CHECK(entry.GetText() == u"abc");
++  Press(entry, rex::hid::kPadRightShoulder);  // Ends the selection.
++  REQUIRE(Type(entry, u'q'));
++  CHECK(entry.GetText() == u"abc");
++  CHECK_FALSE(entry.SetText(u"wxyz", 4, false));
++  CHECK(entry.GetText() == u"wxy");
++  CHECK(entry.GetCursor() == 3);
++  CHECK(TextEntry(u"a\xD83D\xDE00", 2).GetText() == u"a");  // Not half a character.
++}
++
++REX_TEST_CASE("letters go in and out at the cursor", "[ui][text_entry]") {
++  TextEntry entry(u"ac", 10);
++  Press(entry, rex::hid::kPadRightShoulder);
++  Press(entry, rex::hid::kPadLeftShoulder);
++  REQUIRE(Type(entry, u'b'));
++  CHECK(entry.GetText() == u"abc");
++  CHECK(entry.GetCursor() == 2);
++  for (int i = 0; i < 5; ++i) {
++    Press(entry, rex::hid::kPadLeftShoulder);
++  }
++  Press(entry, rex::hid::kPadX);
++  CHECK(entry.GetText() == u"abc");
++  for (int i = 0; i < 5; ++i) {
++    Press(entry, rex::hid::kPadRightShoulder);
++  }
++  CHECK(entry.GetCursor() == 3);
++  TextEntry smile(u"a\xD83D\xDE00", 10);
++  Press(smile, rex::hid::kPadRightShoulder);
++  Press(smile, rex::hid::kPadX);
++  CHECK(smile.GetText() == u"a");
++}
++
++REX_TEST_CASE("typing replaces what the title suggests", "[ui][text_entry]") {
++  TextEntry typed(u"Prisoner", 10);
++  CHECK(typed.IsTextSelected());
++  REQUIRE(Type(typed, u'x'));
++  CHECK(typed.GetText() == u"x");
++  CHECK_FALSE(typed.IsTextSelected());
++  TextEntry deleted(u"Prisoner", 10);
++  Press(deleted, rex::hid::kPadX);
++  CHECK(deleted.GetText().empty());
++  TextEntry kept(u"Prisoner", 10);
++  CHECK(Press(kept, rex::hid::kPadStart) == TextEntry::Answer::kDone);
++  CHECK(kept.GetText() == u"Prisoner");
++  Press(kept, rex::hid::kPadLeftShoulder);
++  CHECK(kept.GetCursor() == 0);
++}
++
++REX_TEST_CASE("the pages hold every plain character", "[ui][text_entry]") {
++  TextEntry entry(u"x", 10);
++  std::set<char16_t> all;
++  const auto look = [&] {
++    for (rex::u32 row = 0; row < TextEntry::kRows; ++row) {
++      rex::u32 column = 0;
++      for (const TextEntry::Key& key : entry.GetRow(row)) {
++        CHECK(key.column == column);
++        column += key.span;
++        all.insert(key.character);
++      }
++      CHECK(column == TextEntry::kColumns);
++    }
++  };
++  look();
++  Press(entry, rex::hid::kPadLeftThumb);
++  look();
++  Press(entry, rex::hid::kUILeftTrigger);
++  CHECK(entry.GetPage() == TextEntry::Page::kSymbols);
++  look();
++  Press(entry, rex::hid::kUIRightTrigger);
++  CHECK(entry.GetPage() == TextEntry::Page::kAccents);
++  look();
++  Press(entry, rex::hid::kUIRightTrigger);
++  CHECK(entry.GetPage() == TextEntry::Page::kLetters);
++  for (char16_t character = u'!'; character <= u'~'; ++character) {
++    CHECK(all.contains(character));
++  }
++}
++
++REX_TEST_CASE("the keys at the sides work and take two rows", "[ui][text_entry]") {
++  TextEntry entry(u"ab", 10);
++  Press(entry, rex::hid::kPadDPadLeft);
++  Press(entry, rex::hid::kPadA);
++  CHECK(entry.GetCursor() == 0);
++  Press(entry, rex::hid::kPadDPadDown);
++  Press(entry, rex::hid::kPadA);
++  CHECK(entry.GetPage() == TextEntry::Page::kSymbols);
++  Press(entry, rex::hid::kPadDPadDown);
++  Press(entry, rex::hid::kPadA);
++  CHECK(entry.HasCaps());
++  Press(entry, rex::hid::kPadDPadLeft);  // From the left side to the right one.
++  CHECK(Press(entry, rex::hid::kPadA) == TextEntry::Answer::kDone);
++  Press(entry, rex::hid::kPadDPadUp);
++  Press(entry, rex::hid::kPadA);
++  CHECK(entry.GetPage() == TextEntry::Page::kAccents);
++  Press(entry, rex::hid::kPadDPadUp);
++  Press(entry, rex::hid::kPadA);
++  CHECK(entry.GetCursor() == 1);
++  Press(entry, rex::hid::kPadDPadUp);
++  CHECK(Press(entry, rex::hid::kPadA) == TextEntry::Answer::kDone);
++}
++
++REX_TEST_CASE("a held button repeats after a while", "[ui][text_entry]") {
++  TextEntry entry(u"abcdef", 10);
++  Press(entry, rex::hid::kPadRightShoulder);
++  entry.HandleHeld(0, kStart);
++  entry.HandleHeld(rex::hid::kPadX, kStart + 10s);  // Held since before, so it was no press.
++  CHECK(entry.GetText() == u"abcdef");
++  entry.HandlePresses(rex::hid::kPadX, kStart);
++  entry.HandleHeld(rex::hid::kPadX, kStart + 390ms);
++  CHECK(entry.GetText() == u"abcde");
++  entry.HandleHeld(rex::hid::kPadX, kStart + 400ms);
++  entry.HandleHeld(rex::hid::kPadX, kStart + 410ms);
++  CHECK(entry.GetText() == u"abcd");
++  entry.HandleHeld(rex::hid::kPadX, kStart + 480ms);
++  CHECK(entry.GetText() == u"abc");
++  entry.HandleHeld(0, kStart + 500ms);
++  entry.HandleHeld(rex::hid::kPadX, kStart + 10s);
++  CHECK(entry.GetText() == u"abc");
++}
+--- a/tests/unit/ui/xam_prompt_test.cpp
++++ b/tests/unit/ui/xam_prompt_test.cpp
+@@ -289,3 +289,48 @@ REX_TEST_CASE("xam keyboard prompt returns typed text", "[ui][xam]") {
+   CHECK(completion == 0);
+   CHECK(text == u"hi");
+ }
++
++REX_TEST_CASE("xam keyboard prompt keeps to the title's buffer and can be cancelled", "[ui][xam]") {
++  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
++  rex::test_ui::FakeUIProvider provider;
++  rex::test::KernelFixture fixture({}, {&provider}, {}, "fake");
++  AttachUI(fixture);
++  const auto ask = [&](const auto& answer, rex::u32& error) {
++    std::atomic<bool> finished{false};
++    std::u16string buffer_after;
++    std::thread guest([&] {
++      fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
++        const rex::u32 buffer = PutWide(caller, fixture.GetRuntime(), u"123456");
++        const rex::u32 overlapped = caller.Alloc(0x1C);
++        caller.XAM("XamShowKeyboardUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"old"), 0, 0,
++                                         buffer, 5, overlapped});
++        CHECK(WaitOverlapped(fixture.GetRuntime(), overlapped) == 0);
++        error = caller.Load32(overlapped + 0x18);
++        for (rex::u32 i = 0; i < 7; ++i) {
++          buffer_after += static_cast<char16_t>(caller.Load8(buffer + 2 * i) * 256 +
++                                                caller.Load8(buffer + 2 * i + 1));
++        }
++      });
++      finished = true;
++    });
++    WaitForDialog(fixture);
++    answer();
++    WaitForGuest(fixture, finished);
++    guest.join();
++    return buffer_after;
++  };
++  rex::u32 error = 0xFFFFFFFF;
++  // Five places are four characters and the zero at the end. The sixth place is not the prompt's.
++  CHECK(ask(
++            [&] {
++              for (const char16_t character : std::u16string_view(u"\u00E9abcd")) {
++                Type(fixture, character);
++              }
++              Press(fixture, rex::VirtualKey::kReturn);
++            },
++            error) == std::u16string_view(u"\u00E9abc\0" u"6\0", 7));
++  CHECK(error == 0);
++  CHECK(ask([&] { fixture.GetUI().CancelPrompts(); }, error) ==
++        std::u16string_view(u"123456\0", 7));
++  CHECK(error == rex::kernel::X_ERROR_CANCELLED);
++}
