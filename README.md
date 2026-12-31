@@ -149,6 +149,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 
 | Game | Result | Version |
 |---|---|---|
+| Need for Speed: The Run | Playable | v0.6.1+ |
+| Need for Speed: Most Wanted (2012) | Playable | v0.6.1+ |
 | Forza Motorsport 4 | Playable | v0.6.0+ |
 | Ninja Blade | Playable | v0.6.0+ |
 | Banjo-Kazooie: Nuts & Bolts | Playable | v0.6.0+ |
@@ -162,7 +164,7 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Half-Life 2: The Orange Box | Playable | v0.5.7+ |
 | Portal 2 | Playable | v0.5.7+ |
 | Red Dead Redemption | Playable | v0.5.7+ |
-| Need for Speed: Most Wanted | Playable | v0.5.7+ |
+| Need for Speed: Most Wanted (2005) | Playable | v0.5.7+ |
 | Resident Evil 5 | Playable | v0.5.7+ |
 | Halo 3 | Playable | v0.5.6+ |
 | Assassin's Creed II | Playable | v0.5.5+ |
@@ -172,6 +174,8 @@ Played on one jailbroken PS5 with system 13.60 and Kstuff-NG v1.05. Each result 
 | Rainbow Six: Vegas | Playable | v0.5.0+ |
 | Batman: Arkham Asylum | Playable | v0.4.2+ |
 | N3: Ninety-Nine Nights | Playable | v0.5.5+ |
+
+**Need for Speed: The Run:** on its first start, some buildings or trees can be black or in the wrong place. Close the game and start it again.
 
 No game was played to its end. The first start of a game can take long, about 40 seconds in Halo 3. Later starts are short.
 
