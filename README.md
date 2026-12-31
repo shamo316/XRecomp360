@@ -24,14 +24,14 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Fixes come by themselves:** the app adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. For about 100 games it knows a reported problem, and sets what helps or warns.
 - **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, and L1, R1, L2 and R2 in place of LB, RB, LT and RT, where the app can find their button pictures. A switch turns it off.
 - **Picture:** in every game, hold L1 + R1 and press the touchpad, then press R1 for the page **Picture**. You see each change at once, and your choice is kept on the PS5 for each game. It needs a game made with v0.6.1 or later.
-  - **Frame generation (experimental):** shows a made picture between two pictures of the game, so a game that runs at 30 looks more like 60. The game itself does not get faster, and it reacts a little later. A game that already shows 60 stays as it is. Choose between Crux2, FSR 3 optical flow, MihawkGen (a small neural network) and Mihawk blend with ◀ ▶. Things that move fast can show faults such as torn edges, less with one kind than with another. It is off at first.
+  - **Frame generation (experimental):** shows a made picture between two pictures of the game, so a game that runs at 30 looks more like 60. The game itself does not get faster, and it reacts a little later. A game that already shows 60 stays as it is. Choose between Crux2, FSR 3 optical flow, MihawkGen (a small neural network) and Mihawk blend with ◀ ▶. It can cause screen tearing, and things that move fast can show faults, less with one kind than with another. It is off at first.
   - **Smoother edges:** softens the jagged edges on objects, with FXAA or SMAA. FXAA is on at first.
   - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution. It is off at first.
 - **On-screen keyboard:** a game that asks you to type something, such as the name of your character, shows a keyboard that you use with the controller. It needs a game made with v0.6.1 or later.
-- **DualSense triggers (experimental):** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. "Rumble" in the same box makes the controller's normal rumble weaker or stronger, also with the triggers off: 4 is as the game wants it, 0 is off. The triggers are off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
+- **DualSense triggers:** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. "Rumble" in the same box makes the controller's normal rumble weaker or stronger, also with the triggers off: 4 is as the game wants it, 0 is off. The triggers are off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
-- **Small game updates (experimental):** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
-- **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
+- **Small game updates:** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates).
+- **Send to PS5:** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
 - **Name and picture:** the PS5 library shows the game's own name and picture. The picture fills the icon. The switch **Game title on the PS5 home screen icon** writes the title on it as well.
@@ -101,7 +101,7 @@ More about this:
 - [What the button does by itself, what it cannot do, and how to repair a game that stopped on the console](docs/automatic-package.md)
 - [What the setup downloads, from where and under which licence](docs/ps5-setup.md). The page also lists it before it starts.
 
-## Small game updates (experimental)
+## Small game updates
 
 A whole `.pkg` takes long to make, copy and install, because it holds all files of the game. Most changes only need a new program or new settings, and a small update holds just these. With it you can:
 
@@ -109,7 +109,7 @@ A whole `.pkg` takes long to make, copy and install, because it holds all files 
 - get the fixes that a newer version of XRecomp360 has for your game,
 - get new features of later versions, when they are part of the program.
 
-The picture, the DualSense triggers and the rumble need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
+The picture, the DualSense triggers and the rumble need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**. **R1** then opens the page **Picture**.
 
 The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
 
@@ -121,7 +121,7 @@ The page **Game Updates** lists the games that this app made a `.pkg` of. Change
 - The update stays on the PS5, because the game loads it at every start. When you delete its folder, the game starts the program from its `.pkg` again. Your saves are somewhere else and stay.
 - A game made before v0.6.1 needs one full `.pkg` first. So does a game whose name, picture, add-ons or game files changed.
 - An update only fits a `.pkg` made on the same computer. It holds code made from your game, so keep it to yourself.
-- After the update to v0.6.1, press **Continue Setup** once. On Windows, do it before you make a game. On a Mac, you find it on the page **Game Updates** once a finished game is listed there. Then make each game's `.pkg` once more and install it.
+- After the update to v0.6.1, press **Continue Setup** once. On Windows, do it before you make a game. On a Mac, you find it on the page **Game Updates** once a finished game is listed there. A game that runs fine with v0.6.0 can stay as it is. To use small updates or the other new parts of v0.6.1 with it, make its `.pkg` once more and install it.
 
 ### With a USB drive
 
@@ -181,7 +181,9 @@ A game keeps its saves when it is deleted and installed again. They are in the P
 
 ## Send in a game log
 
-A game that stops, stutters or looks wrong can often be repaired with its `game.log`. The game writes this file itself.
+**Do you see wrong graphics or stutter? Close the game and start it again first.** The first time something new appears, a game can pause for a moment, because the PS5 prepares its shaders (graphics effects) then. It saves them, so the next time is smoother.
+
+If the problem is still there, it can often be repaired with the game's `game.log`. The same goes for a game that stops. The game writes this file itself.
 
 1. Play until the problem shows, and **leave the game running**. The PS5 only shows the game's folder while the game runs. If it stopped by itself, start it again: `game.log` is then the new run, and `game1.log` is the run before.
 2. Connect a computer to the PS5 by FTP, for example with [FileZilla](https://filezilla-project.org). The PS5 needs an FTP payload for that. Any of them works.
