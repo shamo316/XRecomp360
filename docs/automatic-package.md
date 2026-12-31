@@ -9,7 +9,7 @@ The buttons for this are on the page **Make .pkg**, on which the app opens. The 
 | Situation | What the app does |
 |---|---|
 | New game | Makes the project, names it after the file without additions such as "(USA, Europe) (En,Fr)", picks an app id, reads the executable |
-| No icon was chosen | Draws the picture for the PS5 library from the game's own picture and the project's name, see below |
+| No icon was chosen | Draws the picture for the PS5 library from the game's own picture, and with the project's name when its switch is on, see below |
 | A game with a profile in the app (`SDKData/profiles`) | Adds its function hints and its fixes, only for exactly the same code and a tested ReXGlue version. Own hooks of the project stay |
 | A game in the list of known problems (`SDKData/known-problems.json`) | Writes the setting that helps to `settings.txt`, or warns about Kinect and an installation on the hard disk. See below |
 | A game changes between fibers, which are several stacks in one thread | Finds the game's own functions for that and tells ReXGlue to use its versions, in `[shim]`. The game's SwitchToFiber cannot be recompiled, and the game would stop there |
@@ -111,7 +111,7 @@ A game keeps its code and program when:
 
 **Choose Games…** takes one or more games and puts them into a list. Nothing is made before **Start**. Then they move to the **Queue** page, also when there is only one, and the **Make .pkg** page is free for the next games. The first Start opens the Queue page.
 
-- The list shows the name, files and discs of each game, and the switches for PS5 buttons and 30 pictures a second. A game that has a project already comes with the name and switches of that project. The switches are saved in the project when the game's turn comes.
+- The list shows the name, files and discs of each game, and its switches, such as those for PS5 buttons, 30 pictures a second and the title on the icon. A game that has a project already comes with the name and switches of that project. The switches are saved in the project when the game's turn comes.
 - When a disc is missing, the app asks for it as soon as the game is added. Start leaves out a game for which that question has no answer. A disc that was left out can still be added in the list.
 - Before ReXGlue is set up, the app cannot read a game. The list says so, and a missing disc is then asked for after Start, before any code is made.
 - Games can be added while the app works. The button is then called **Add to Queue**, and nothing is made from them before it is pressed. Their turn comes after the games that wait already. A game that is in the queue already is not added twice, and the app says so.
@@ -134,9 +134,11 @@ The Queue page shows the game that is being made with its steps, the ones that w
 
 The name under the picture is the project's name, or the one on the **PS5 Builder** page. The picture is made each time a package is made:
 
-- Games from about 2009 on carry a file `nxeart` with a picture of 420 by 320 pixels. It fills the tile, with the name below.
-- Other games have a picture of 64 by 64 pixels in the executable. It is shown larger in the middle, above the name.
+- Games from about 2009 on carry a file `nxeart` with a picture of 420 by 320 pixels. It fills the tile.
+- Other games have a picture of 64 by 64 pixels in the executable. It fills the tile too, and looks soft.
 - If neither can be read, the tile holds the name alone.
+
+The switch "Game title on the PS5 home screen icon" is off at first. With it, the name stands in the lower part of the large picture, and the small one is in the middle above the name, as in every package up to version 0.6.1 build 37. The project keeps the switch in `ps5/versions.json` and not in `settings.txt`, because the program on the console has no use for it. A small update cannot change the picture, so the switch is not on the Game Updates page.
 
 An icon chosen on the **PS5 Builder** page is used as it is. The pictures come from the game file of the person who makes the package. They stay in that project, and none of them is in this repository or the app.
 

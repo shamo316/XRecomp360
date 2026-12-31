@@ -108,8 +108,8 @@ struct SwitchToggles: View {
         toggle("Sharper picture (experimental), more work for the PS5's graphics", \.sharpensPicture, "queue.sharp")
         toggle("Smoother edges (experimental)", \.smoothsEdges, "queue.edges")
         if isForPackage {
-            toggle("Show the game title on the PS5 home screen picture", \.namesPicture, "queue.name")
-                .help("Off lets the game's own picture fill the tile. The PS5 still shows the title when the game is selected. A game without a picture always gets its title.")
+            toggle("Game title on the PS5 home screen icon", \.namesPicture, "queue.name")
+                .help("Off lets the game's own picture fill the icon. The PS5 still shows the title when the game is selected. A game without a picture always gets its title.")
         }
         Text("DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad.").foregroundStyle(.secondary).accessibilityIdentifier("queue.triggers")
     }

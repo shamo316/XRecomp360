@@ -33,7 +33,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
-- **Name and picture:** the PS5 library shows the game's own name and picture.
+- **Name and picture:** the PS5 library shows the game's own name and picture. The picture fills the icon. The switch **Game title on the PS5 home screen icon** writes the title on it as well.
 - **Game log:** each game writes a `game.log`. The app can repair some games with it, and you can [send it in](#send-in-a-game-log) so that more games work.
 - **Sets itself up:** the app gets the tools it needs with one button. You need no Terminal and no other programs.
 - **Clean Up** in Settings removes what finished games leave on your computer. It shows the games and sizes and asks first. Your `.pkg` files stay.
@@ -87,7 +87,7 @@ The app looks for a new version when it opens and shows a banner with **Update a
 3. When a step cannot be done, it stops and says why. The next run goes on with what is there. **Cancel** stops the present game, and the ones that wait go on after **Continue**.
 4. **Show in Finder**, or **Open Folder** on Windows, shows the finished `.pkg`. Install it on your PS5.
 
-The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The picture in the PS5 library is made from the game's own picture and that name. The name, app id and icon can be changed on the **PS5 Builder** page of the Mac app. Each game on a console needs its own app id. A game made on both a Mac and a PC gets two, so the PS5 shows it twice, with separate saves. Stay with one computer for each game.
+The project gets its name from the file, without additions such as "(USA, Europe) (En,Fr,De)". The icon on the PS5 is the game's own picture. With the switch **Game title on the PS5 home screen icon**, which is off at first, the title stands on it too. A game without a picture always gets its title. To change the icon of a game that is already on your PS5, make its `.pkg` again and install it. The name, app id and icon can be changed on the **PS5 Builder** page of the Mac app. Each game on a console needs its own app id. A game made on both a Mac and a PC gets two, so the PS5 shows it twice, with separate saves. Stay with one computer for each game.
 
 Games that keep A, B, X and Y as small pictures, together in a larger one, or in Flash menus show cross, circle, square and triangle instead, and L1, R1, L2 and R2 where LB, RB, LT and RT stand beside them. Other games look as before. The switch **Show PS5 buttons in place of Xbox buttons**, which each chosen game has on the Make .pkg page, turns this off.
 

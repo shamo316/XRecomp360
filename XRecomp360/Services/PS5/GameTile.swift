@@ -20,7 +20,7 @@ public struct GameCard: Sendable, Equatable {
     }
 }
 
-/// Draws the picture for the PS5 library: what the game has, with its name in large letters.
+/// Draws the picture for the PS5 library: what the game has, and on wish its name in large letters.
 enum GameTile {
     static let side = 512
 

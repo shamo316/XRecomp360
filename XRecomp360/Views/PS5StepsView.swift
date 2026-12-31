@@ -52,7 +52,7 @@ struct PS5StepsView: View {
             .textFieldStyle(.roundedBorder)
             .disabled(recompiler.isBusy)
             if !state.hasIcon {
-                Toggle("Show the game title on the PS5 home screen picture", isOn: Binding(get: { state.namesPicture }, set: { recompiler.setNamesPicture($0) }))
+                Toggle("Game title on the PS5 home screen icon", isOn: Binding(get: { state.namesPicture }, set: { recompiler.setNamesPicture($0) }))
                     .disabled(recompiler.isBusy).accessibilityIdentifier("ps5.namesPicture").help("For the next .pkg. Only step 3 is needed again.")
             }
             step("1. Game files", state.hasGame ? output.game.path : state.package != nil ? "Removed after the .pkg was made. Step 3 unpacks them again" : "Copies the files out of your disc image, package or folder, which stays as it is", .ps5Files, done: state.hasGame) {
