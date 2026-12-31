@@ -103,7 +103,7 @@ struct PS5UpdateTests {
         try await makePackage(project, kit)
         #expect(output.updateRefusal(project.gameSource) == nil && output.lastUpdate == nil && output.update == nil)
         #expect(!output.hasGame, "The unpacked game is gone, and an update does not need it")
-        try output.apply(.init(showsPS5Buttons: false, sharpensPicture: true))
+        try output.apply(.init(showsPS5Buttons: false))
         try output.set("triggers", "pedals.5.0.3")  // from a test version, the app only carries it along
         let before = try await sandbox.snapshot(output.app), package = try Data(contentsOf: #require(output.package))
         let run = try await makeUpdate(project, kit)
@@ -122,18 +122,18 @@ struct PS5UpdateTests {
         let program = try Data(contentsOf: own.appending(path: "update.prx")), info = try Data(contentsOf: folder.appending(path: "info.bin"))
         #expect(String(decoding: program, as: UTF8.self) == "program 2\nfinished\n")
         let settings = try String(contentsOf: own.appending(path: "settings.txt"), encoding: .utf8)
-        #expect(settings == "# Settings of update 2\ngpu.anisotropic_override=5\ngpu.xenos.present_sharp=true\ngpu.xenos.ps5_button_icons=false\ntriggers=pedals.5.0.3\n")
+        #expect(settings == "# Settings of update 2\ngpu.xenos.ps5_button_icons=false\ntriggers=pedals.5.0.3\n")
         // The page says when the finished update has other switches than it shows, and no longer when they are switched back.
         var shown = try #require(UpdatableGame(project))
         #expect(!shown.updateIsBehind)
         let sent = shown.switches
-        shown.switches.smoothsEdges = true
+        shown.switches.holdsAt30 = true
         #expect(shown.updateIsBehind, "At once, before anything is written")
         try output.apply(shown.switches)
         #expect(UpdatableGame(project)?.updateIsBehind == true)
         try output.apply(sent)
         #expect(UpdatableGame(project)?.updateIsBehind == false)
-        try output.setSmoothsEdges(true)
+        try output.setHoldsAt30(true)
         #expect(UpdatableGame(project)?.updateIsBehind == true)
         #expect(info.count == 184 && number(info, at: 44) == 1 && number(info, at: 48) == 2 && Int(number(info, at: 56)) == program.count)
         #expect(info[64..<96] == Data(SHA256.hash(data: program)) && info[104..<136] == Data(SHA256.hash(data: Data(settings.utf8))))
@@ -147,7 +147,7 @@ struct PS5UpdateTests {
         #expect(try await makeUpdate(project, kit).isCleanSuccess)
         #expect(try output.lastUpdate == 3 && FileManager.default.contentsOfDirectory(atPath: output.updates.path).count == 1, "The new update takes the place of the old one")
         #expect(UpdatableGame(project)?.updateIsBehind == false, "It has the new switches")
-        try output.setSmoothsEdges(false)
+        try output.setHoldsAt30(false)
         // A new .pkg must win over the update that is still on the console.
         try await makePackage(project, kit)
         #expect(builds.last?.hasPrefix("4 ") == true && output.lastUpdate == nil && output.update == nil)
@@ -159,7 +159,7 @@ struct PS5UpdateTests {
         try output.apply(.init())
         #expect(try await makeUpdate(project, kit).isCleanSuccess)
         let last = try String(contentsOf: folder.appending(path: "update-6/settings.txt"), encoding: .utf8)
-        #expect(last == "# Settings of update 6\ngpu.xenos.ps5_button_icons=true\ntriggers=pedals.5.0.3\n", "Only the switches are off again: \(last)")
+        #expect(last == "# Settings of update 6\ngpu.xenos.ps5_button_icons=true\nhold_at_30=0\ntriggers=pedals.5.0.3\n", "Only the switches are off again: \(last)")
     }
 
     @Test func numbersRiseAlsoInANewProject() async throws {

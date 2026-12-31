@@ -10,6 +10,7 @@
 
 #include <rex/ui/ui_system.h>
 
+#include "effects/picture_effects.h"
 #include "trigger_menu.h"
 
 namespace {
@@ -78,20 +79,35 @@ class TriggerOverlay final : public rex::ui::DialogBase {
   }
   static float Wide(const char* text, float size) { return ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0, text).x; }
 
-  /// The second page.
+  /// The second page. Below the rows is what they lead to, measured each second.
   void Picture(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
     const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit, high = 56 * unit;
     for (int row = 0; row < TriggerMenu::kPictureRows; ++row) {
       const float top = at.y + 114 * unit + row * high, middle = top + high / 2;
-      const bool chosen = row == view.row, on = view.picture.on[size_t(row)];
+      const PictureRow& what = kPictureRowsAll[size_t(row)];
+      const uint8_t value = view.picture.value[size_t(row)];
+      const bool chosen = row == view.row, works = value == 0 || (row == kFrames ? effect_report.works[value].load() : row != kEdges || value != kSmaa || effect_report.smaa_works);
       if (chosen) list.AddRectFilled(ImVec2(at.x + 12 * unit, top + 2 * unit), ImVec2(at.x + size.x - 12 * unit, top + high - 2 * unit), kBand, 10 * unit);
-      Text(list, left, middle, kText, kPictureSwitches[size_t(row)].name);
-      const char* const value = on ? "On" : "Off";
-      const float knob = right - 72 * unit, half = 15 * unit;
-      Text(list, knob - 18 * unit - Wide(value, 30 * unit), middle, kText, value);
-      list.AddRectFilled(ImVec2(knob, middle - half), ImVec2(right, middle + half), on ? kChosen : chosen ? kChosenEmpty : kEmpty, half);
-      list.AddCircleFilled(ImVec2(on ? right - half : knob + half, middle), 11 * unit, kText);
+      Text(list, left, middle, kText, what.name);
+      const char* const name = what.values[value].name;
+      if (what.IsSwitch()) {
+        const float knob = right - 72 * unit, half = 15 * unit;
+        Text(list, knob - 18 * unit - Wide(name, 30 * unit), middle, kText, name);
+        list.AddRectFilled(ImVec2(knob, middle - half), ImVec2(right, middle + half), value ? kChosen : chosen ? kChosenEmpty : kEmpty, half);
+        list.AddCircleFilled(ImVec2(value ? right - half : knob + half, middle), 11 * unit, kText);
+        continue;
+      }
+      const float wide = Wide(name, 30 * unit), end = right - 30 * unit;
+      Text(list, end - wide, middle, !works ? kDim : value ? kChosen : kText, name);
+      Arrow(list, end - wide - 26 * unit, middle, -10 * unit, value ? kText : kDim);  // dimmed where there is no more
+      Arrow(list, end + 16 * unit, middle, 10 * unit, value + 1u < what.values.size() ? kText : kDim);
+      if (!works) Text(list, left, at.y + 298 * unit, kDim, "What is chosen here in grey does not work on this console.", 22 * unit);
     }
+    char text[100];
+    std::snprintf(text, sizeof text, "Game: %u pictures a second    Screen: %u", picture_rates.game.load(), picture_rates.shown.load());
+    Text(list, left, at.y + 330 * unit, kText, text, 24 * unit);
+    Text(list, left, at.y + 360 * unit, kDim, "Frame generation: Crux2 by Press5elect, FSR 3 by AMD, MihawkGen by Mihawk", 16 * unit);
+    Text(list, left, at.y + 380 * unit, kDim, "SMAA: OGBox by Press5elect. With changes from PSGopher by Press5elect", 16 * unit);
   }
 
   void Triggers(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
@@ -138,3 +154,4 @@ class TriggerOverlay final : public rex::ui::DialogBase {
 
 std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu, std::string title) { return std::make_unique<TriggerOverlay>(menu, std::move(title)); }
 bool IsTriggerOverlayShown() { return shown; }
+PictureRates picture_rates;

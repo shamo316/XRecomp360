@@ -1,0 +1,750 @@
+--- a/src/gpu/xenos/gpu_timestamp_ring.h
++++ b/src/gpu/xenos/gpu_timestamp_ring.h
+@@ -23,10 +23,13 @@ namespace rex::gpu {
+  * Query slots holding a begin and an end timestamp for each submission, and the GPU busy time of
+  * the submissions whose results came back. Overlapping submissions count their union once. Needs
+  * no device and is not thread safe.
++ *
++ * @tparam kSlots The most submissions that can wait for their results.
+  */
+-class GPUTimestampRing {
++template <u32 kSlots>
++class BasicGPUTimestampRing {
+  public:
+-  static constexpr u32 kSlotCount = 16;
++  static constexpr u32 kSlotCount = kSlots;
+   static constexpr u32 kNoSlot = UINT32_MAX;
+   /** A submission longer than this is implausible and counts as untimed. */
+   static constexpr f64 kMaxPlausibleNs = 10.0e9;
+@@ -46,7 +49,7 @@ class GPUTimestampRing {
+    * @param ns_per_tick Nanoseconds per timestamp tick.
+    */
+   void Configure(u32 valid_bits, f64 ns_per_tick) {
+-    *this = GPUTimestampRing();
++    *this = BasicGPUTimestampRing();
+     mask_ = valid_bits >= 64 ? ~u64{0} : (u64{1} << valid_bits) - 1;
+     ns_per_tick_ = ns_per_tick;
+   }
+@@ -153,4 +156,6 @@ class GPUTimestampRing {
+   Totals totals_;
+ };
+ 
++using GPUTimestampRing = BasicGPUTimestampRing<16>;
++
+ }  // namespace rex::gpu
+--- /dev/null
++++ b/src/gpu/xenos/host/graphics_time.h
+@@ -0,0 +1,184 @@
++/**
++ * @file        gpu/xenos/host/graphics_time.h
++ *
++ * Added for XRecomp360: how long the graphics processor works for each picture of the title.
++ */
++
++#pragma once
++
++#include <chrono>
++#include <cstdio>
++#include <deque>
++#include <string>
++#include <utility>
++
++#include <rex/types.h>
++#include "gpu/xenos/gpu_timestamp_ring.h"
++#include "gpu/xenos/host/picture_counts.h"
++
++namespace rex::gpu {
++
++/**
++ * Sorts the times that the graphics processor wrote for each submission into pictures, and compares
++ * its clock with that of the system. Work of two submissions at the same time counts once. Only for
++ * the graphics thread, needs no device.
++ */
++class GraphicsTime {
++ public:
++  using Clock = std::chrono::steady_clock;
++  /** A picture with 9,000 draws has more than 20 submissions, and several pictures can wait. */
++  static constexpr u32 kMostSubmissions = 256;
++  static constexpr u32 kNoSlot = BasicGPUTimestampRing<kMostSubmissions>::kNoSlot;
++
++  explicit GraphicsTime(vulkan::PictureCounts& counts) : counts_(counts) {}
++
++  void Configure(u32 valid_bits, f64 ns_per_tick) {
++    ring_.Configure(valid_bits, ns_per_tick);
++    mask_ = valid_bits >= 64 ? ~u64{0} : (u64{1} << valid_bits) - 1;
++    ns_per_tick_ = ns_per_tick;
++    pictures_.clear();
++    problem_.clear();
++    last_done_ = checked_ = untimed_ = 0;
++    picture_ns_ = rest_ns_ = 0.0;
++    is_picture_whole_ = true;
++    has_first_ = is_clock_checked_ = false;
++    all_ = {};
++    counts_.is_graphics_measured = false;
++  }
++
++  /** @return The place for the two times of a submission, or kNoSlot when all wait for results. */
++  u32 Begin(u64 submission) { return ring_.BeginSubmission(submission); }
++  u32 SlotOf(u64 submission) const { return ring_.SlotOf(submission); }
++
++  /** Takes the times of a finished submission. Call this or Drop for each one, in their order. */
++  void Complete(u64 submission, u64 begin_ticks, u64 end_ticks, Clock::time_point now) {
++    ring_.Complete(submission, begin_ticks, end_ticks);
++    CheckClock(end_ticks & mask_, now);
++    Done(submission);
++  }
++
++  /** The times of a finished submission are not there. */
++  void Drop(u64 submission) {
++    if (ring_.SlotOf(submission) != kNoSlot) {
++      ring_.Drop(submission);
++    }
++    is_picture_whole_ = false;
++    Done(submission);
++  }
++
++  /** The title finished a picture, and this was the last submission of it. */
++  void EndPicture(u64 last_submission) {
++    pictures_.push_back(last_submission);
++    ClosePictures();
++  }
++
++  /** Why the times cannot be right. Empty while they can. */
++  const std::string& GetProblem() const { return problem_; }
++
++  /** The totals of all submissions since the last call. */
++  GPUTimestampRing::Totals TakeTotals() { return std::exchange(all_, {}); }
++
++ private:
++  static constexpr u64 kCheckedResults = 64;
++  static constexpr std::chrono::seconds kClockTime{5};
++
++  void Done(u64 submission) {
++    const auto totals = ring_.TakeTotals();
++    all_.busy_ns += totals.busy_ns;
++    all_.timed += totals.timed;
++    all_.untimed += totals.untimed;
++    all_.no_slot += totals.no_slot;
++    last_done_ = submission;
++    picture_ns_ += totals.busy_ns;
++    rest_ns_ += totals.busy_ns;
++    const u32 us = static_cast<u32>(rest_ns_ / 1000.0);
++    rest_ns_ -= us * 1000.0;
++    counts_.graphics_busy_us += us;
++    counts_.submissions_unmeasured += static_cast<u32>(totals.untimed);
++    // One without a place is counted when it begins, so it belongs to a later picture. Drop knows it.
++    if (totals.untimed > totals.no_slot) {
++      is_picture_whole_ = false;
++    }
++    if (checked_ < kCheckedResults) {
++      const u64 bad = totals.untimed - totals.no_slot;
++      checked_ += totals.timed + bad;
++      untimed_ += bad;
++      if (checked_ >= kCheckedResults && untimed_ * 2 > checked_) {
++        Stop("most of its first times are missing or impossible");
++      }
++    }
++    ClosePictures();
++  }
++
++  void ClosePictures() {
++    while (!pictures_.empty() && pictures_.front() <= last_done_) {
++      pictures_.pop_front();
++      if (is_picture_whole_) {
++        const u32 us = static_cast<u32>(picture_ns_ / 1000.0);
++        ++counts_.pictures_measured;
++        counts_.measured_pictures_us += us;
++        // Only this thread makes it larger. The program sets it back to 0 now and then.
++        if (us > counts_.longest_graphics_us) {
++          counts_.longest_graphics_us = us;
++        }
++      }
++      picture_ns_ = 0.0;
++      is_picture_whole_ = true;
++    }
++  }
++
++  /** A clock with another speed than the driver says would give wrong times that look right. */
++  void CheckClock(u64 ticks, Clock::time_point now) {
++    if (is_clock_checked_) {
++      return;
++    }
++    if (!has_first_) {
++      has_first_ = true;
++      first_ticks_ = ticks;
++      first_time_ = now;
++      return;
++    }
++    const f64 real = std::chrono::duration<f64, std::nano>(now - first_time_).count();
++    if (now - first_time_ < kClockTime) {
++      return;
++    }
++    is_clock_checked_ = true;
++    const f64 speed = static_cast<f64>((ticks - first_ticks_) & mask_) * ns_per_tick_ / real;
++    // The results are read up to some pictures late, so this is not exact.
++    if (speed < 0.8 || speed > 1.25) {
++      char text[100];
++      std::snprintf(text, sizeof(text), "its clock runs at %.3f times the speed that the driver names",
++                    speed);
++      Stop(text);
++      return;
++    }
++    if (problem_.empty()) {
++      counts_.is_graphics_measured = true;
++    }
++  }
++
++  void Stop(const char* problem) {
++    problem_ = problem;
++    counts_.is_graphics_measured = false;
++  }
++
++  vulkan::PictureCounts& counts_;
++  BasicGPUTimestampRing<kMostSubmissions> ring_;
++  std::deque<u64> pictures_; /**< Last submissions of the finished pictures that still wait. */
++  std::string problem_;
++  GPUTimestampRing::Totals all_;
++  u64 mask_ = ~u64{0};
++  f64 ns_per_tick_ = 1.0;
++  u64 last_done_ = 0;
++  u64 checked_ = 0;
++  u64 untimed_ = 0;
++  f64 picture_ns_ = 0.0;
++  f64 rest_ns_ = 0.0; /**< Below a microsecond, for the next submission. */
++  bool is_picture_whole_ = true;
++  bool has_first_ = false;
++  bool is_clock_checked_ = false;
++  u64 first_ticks_ = 0;
++  Clock::time_point first_time_;
++};
++
++}  // namespace rex::gpu
+--- a/src/gpu/xenos/host/picture_counts.h
++++ b/src/gpu/xenos/host/picture_counts.h
+@@ -145,6 +145,13 @@ struct PictureCounts {
+   std::atomic<u32> extents_measured = 0; /**< Answered with the real place, not the full screen. */
+   std::atomic<u32> extents_late = 0;     /**< Pictures whose answers took too long. */
+   std::atomic<u32> waited_for_extents_us = 0;
++  /** Measured by the graphics processor's own clock, see GraphicsTime. */
++  std::atomic<bool> is_graphics_measured = false; /**< Its clock was checked, so the rest is right. */
++  std::atomic<u32> graphics_busy_us = 0;
++  std::atomic<u32> pictures_measured = 0;
++  std::atomic<u64> measured_pictures_us = 0; /**< Of these pictures together. */
++  std::atomic<u32> longest_graphics_us = 0;
++  std::atomic<u32> submissions_unmeasured = 0;
+ 
+   /** The last texture that failed. */
+   struct FailedTexture {
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -69,6 +69,9 @@ class VulkanSettings : public SettingOwner {
+               "Let the recording thread write the descriptor sets of draws");
+   REX_SETTING(bool, recorder_begins_commands, false,
+               "Let the recording thread reset and begin the command buffers it writes");
++  REX_SETTING(bool, measure_graphics, false,
++              "Let the graphics processor write down when it begins and ends its work, to see how "
++              "busy it is", kRequiresRestart);
+   REX_SETTING(bool, recording_thread, false,
+               "Write the commands for the driver on a thread of their own, while the next draws are "
+               "prepared", kRequiresRestart);
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1463,15 +1463,10 @@ bool VulkanCommandProcessor::SetupContext() {
+     REXGPU_WARN("No thread for writing the driver's commands, they are written in between");
+   }
+ #endif
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   InitializeGPUTiming();
+-#endif
+   are_descriptors_recorded_ = command_recorder_.IsRunning() &&
+                               GetVulkanSettings().recorder_writes_descriptors.Get();
+   can_recorder_begin_ = command_recorder_.IsRunning() &&
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS  // its first time is written when the commands begin
+-                        !gpu_timing_ &&
+-#endif
+                         GetVulkanSettings().recorder_begins_commands.Get();
+ #ifdef REXGLUE_ENABLE_PROFILING
+   gpu_profile_zones_->Initialize("GPU emulation", GetVulkanDevice());
+@@ -1493,9 +1488,7 @@ void VulkanCommandProcessor::ShutdownContext() {
+   is_recorder_used_ = false;
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   ShutdownGPUTiming();
+-#endif
+ #ifdef REXGLUE_ENABLE_PROFILING
+   gpu_profile_zones_->Shutdown();
+ #endif
+@@ -4914,11 +4907,15 @@ void VulkanCommandProcessor::ShutdownOcclusionQueryResources() {
+                                              vulkan_device->GetDevice(), occlusion_query_pool_);
+ }
+ 
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+ void VulkanCommandProcessor::InitializeGPUTiming() {
+   gpu_timing_ = false;
++  recording_times_ = {};
++  bool is_requested = GetVulkanSettings().measure_graphics.Get();
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   gpu_time_counters_ = {};
+-  if (!rex::platform::IsGPUTimingRequested()) {
++  is_requested |= rex::platform::IsGPUTimingRequested();
++#endif
++  if (!is_requested) {
+     rex::platform::SetRunInfo("gpu_timing", "off");
+     return;
+   }
+@@ -4927,23 +4924,23 @@ void VulkanCommandProcessor::InitializeGPUTiming() {
+       vulkan_device->GetQueueFamilies()[vulkan_device->GetQueueFamilyGraphicsCompute()]
+           .timestamp_valid_bits;
+   if (valid_bits == 0) {
+-    REXGPU_WARN("perf.gpu_timing: the Vulkan queue has no timestamps");
++    REXGPU_WARN("Time of the graphics processor: not measured, the Vulkan queue has no timestamps");
+     rex::platform::SetRunInfo("gpu_timing", "unavailable");
+     return;
+   }
+   VkQueryPoolCreateInfo pool_info = {};
+   pool_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+   pool_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+-  pool_info.queryCount = 2 * GPUTimestampRing::kSlotCount;
++  pool_info.queryCount = 2 * GraphicsTime::kMostSubmissions;
+   if (vulkan_device->GetFunctions().vkCreateQueryPool(
+           vulkan_device->GetDevice(), &pool_info, nullptr, &gpu_timestamp_pool_) != VK_SUCCESS) {
+     gpu_timestamp_pool_ = VK_NULL_HANDLE;
+-    REXGPU_WARN("perf.gpu_timing: failed to create the Vulkan timestamp query pool");
++    REXGPU_WARN("Time of the graphics processor: not measured, there is no memory for its times");
+     rex::platform::SetRunInfo("gpu_timing", "unavailable");
+     return;
+   }
+   gpu_timing_ = true;
+-  gpu_timestamp_ring_.Configure(valid_bits, vulkan_device->GetProperties().timestampPeriod);
++  graphics_time_.Configure(valid_bits, vulkan_device->GetProperties().timestampPeriod);
+   rex::platform::SetRunInfo("gpu_timing", "on");
+ }
+ 
+@@ -4961,26 +4958,27 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
++  const auto now = GraphicsTime::Clock::now();
+   for (u64 submission = first_submission + 1; submission <= last_submission; ++submission) {
+-    const u32 slot = gpu_timestamp_ring_.SlotOf(submission);
+-    if (slot == GPUTimestampRing::kNoSlot) {
+-      continue;
+-    }
++    const u32 slot = graphics_time_.SlotOf(submission);
+     u64 ticks[2];
+-    if (dfn.vkGetQueryPoolResults(device, gpu_timestamp_pool_, 2 * slot, 2, sizeof(ticks), ticks,
++    if (slot != GraphicsTime::kNoSlot &&
++        dfn.vkGetQueryPoolResults(device, gpu_timestamp_pool_, 2 * slot, 2, sizeof(ticks), ticks,
+                                   sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+-      gpu_timestamp_ring_.Complete(submission, ticks[0], ticks[1]);
++      graphics_time_.Complete(submission, ticks[0], ticks[1], now);
+     } else {
+-      gpu_timestamp_ring_.Drop(submission);
++      graphics_time_.Drop(submission);
+     }
+   }
+-  if (!gpu_time_counters_.Add(gpu_timestamp_ring_.TakeTotals())) {
+-    REXGPU_WARN("perf.gpu_timing: most Vulkan timestamp results are implausible, timing stopped");
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS
++  gpu_time_counters_.Add(graphics_time_.TakeTotals());
++#endif
++  if (const std::string problem = graphics_time_.GetProblem(); !problem.empty()) {
++    REXGPU_WARN("Time of the graphics processor: no longer measured, {}", problem);
+     rex::platform::SetRunInfo("gpu_timing", "unavailable");
+     gpu_timing_ = false;
+   }
+ }
+-#endif
+ 
+ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
+   if (active_occlusion_query_.valid) {
+@@ -5258,11 +5256,9 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+   submissions_in_flight_fences_.erase(submissions_in_flight_fences_.cbegin(),
+                                       submissions_in_flight_fences_awaited_end);
+   submission_completed_ += fences_awaited;
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   if (gpu_timing_) {
+     CollectGPUTimestamps(submission_completed_ - fences_awaited, submission_completed_);
+   }
+-#endif
+ #ifdef REXGLUE_ENABLE_PROFILING
+   gpu_profile_zones_->CompleteSubmissions(submission_completed_);
+ #endif
+@@ -5556,6 +5552,13 @@ bool VulkanCommandProcessor::BeginRecording(bool by_recorder) {
+   command_buffers_writable_.pop_back();
+   const CommandBuffer& command_buffer = recording_command_buffer_;
+   is_recording_ = true;
++  recording_times_ = {};
++  if (gpu_timing_) {
++    if (const u32 slot = graphics_time_.Begin(GetCurrentSubmission());
++        slot != GraphicsTime::kNoSlot) {
++      recording_times_ = {gpu_timestamp_pool_, 2 * slot};
++    }
++  }
+   is_beginning_left_to_recorder_ = by_recorder && can_recorder_begin_;
+   if (is_beginning_left_to_recorder_) {
+     return true;
+@@ -5571,16 +5574,7 @@ bool VulkanCommandProcessor::BeginRecording(bool by_recorder) {
+   if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+     REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
+   }
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-  recording_timestamp_slot_ = gpu_timing_
+-                                  ? gpu_timestamp_ring_.BeginSubmission(GetCurrentSubmission())
+-                                  : GPUTimestampRing::kNoSlot;
+-  if (recording_timestamp_slot_ != GPUTimestampRing::kNoSlot) {
+-    dfn.vkCmdResetQueryPool(command_buffer.buffer, gpu_timestamp_pool_, 2 * recording_timestamp_slot_, 2);
+-    dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+-                            gpu_timestamp_pool_, 2 * recording_timestamp_slot_);
+-  }
+-#endif
++  recording_times_.WriteBegin(dfn, command_buffer.buffer);
+   return true;
+ }
+ 
+@@ -5606,7 +5600,7 @@ void VulkanCommandProcessor::HandOverCommands() {
+     return;
+   }
+   command_recorder_.Record(deferred_command_buffer_, recording_command_buffer_.buffer,
+-                           TakePoolToBegin());
++                           TakePoolToBegin(), recording_times_);
+   is_recorder_used_ = true;
+ }
+ 
+@@ -5665,9 +5659,6 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     // The other thread must not still look for late pipelines while they are replaced. The presenter
+     // takes the picture of a swap at once, and with a wait next the thread would gain nothing.
+     const bool is_submitted_by_recorder =
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS  // its times are written after the commands
+-        !gpu_timing_ &&
+-#endif
+         command_recorder_.IsRunning() && late_pipelines_.empty() && !is_swap &&
+         (!is_result_awaited_ || is_recorder_used_);
+     late_pipelines_.clear();
+@@ -5753,6 +5744,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     submission.fence = fence;
+     submission.wait_semaphores = current_submission_wait_semaphores_;
+     submission.wait_stage_masks = current_submission_wait_stage_masks_;
++    submission.times = recording_times_;
+     if (is_submitted_by_recorder) {
+       command_recorder_.RecordAndSubmit(deferred_command_buffer_, command_buffer.buffer,
+                                         TakePoolToBegin(), std::move(submission));
+@@ -5761,7 +5753,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+       if (is_recorder_used_) {
+         // It holds the last commands of the submission too, as they come after the others.
+         command_recorder_.Record(deferred_command_buffer_, command_buffer.buffer,
+-                                 TakePoolToBegin());
++                                 TakePoolToBegin(), recording_times_);
+         is_recorder_used_ = false;
+       } else {
+         if (are_descriptors_recorded_) {
+@@ -5778,12 +5770,6 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+       }
+ #ifdef REXGLUE_ENABLE_PROFILING
+       gpu_profile_zones_->EndSubmission();
+-#endif
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-      if (recording_timestamp_slot_ != GPUTimestampRing::kNoSlot) {
+-        dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+-                                gpu_timestamp_pool_, 2 * recording_timestamp_slot_ + 1);
+-      }
+ #endif
+       const VkResult submit_result = AreSubmissionsLost()
+                                          ? VK_ERROR_DEVICE_LOST
+@@ -5821,6 +5807,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     frame_open_ = false;
+     // The frame's last submission is the one that ended.
+     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
++    if (gpu_timing_) {
++      graphics_time_.EndPicture(GetCurrentSubmission() - 1);
++    }
+ 
+     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
+       cache_clear_requested_ = false;
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -28,6 +28,7 @@
+ #include <rex/assert.h>
+ #include <rex/types.h>
+ #include "gpu/xenos/command_processor.h"
++#include "gpu/xenos/host/graphics_time.h"
+ #include "gpu/xenos/host/new_result.h"
+ #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+ #include <rex/utility.h>
+@@ -506,13 +507,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void DestroyScratchBuffer();
+   bool InitializeOcclusionQueryResources();
+   void ShutdownOcclusionQueryResources();
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-  /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
++  /** Creates the timestamp query pool when it is wanted and the queue has timestamps. */
+   void InitializeGPUTiming();
+   void ShutdownGPUTiming();
+   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
+   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
+-#endif
+   void BeginGuestOcclusionQuery(u32 sample_count_address);
+   bool EndGuestOcclusionQuery(u32 sample_count_address);
+   void DisableHostOcclusionQueries();
+@@ -940,12 +939,12 @@ class VulkanCommandProcessor : public CommandProcessor {
+       std::make_unique<gpu::vulkan::VulkanProfileZones>();
+ #endif
+ 
+-#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+-  /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
++  /** Set by perf.gpu_timing or gpu.vulkan.measure_graphics. Two queries of the pool per slot. */
+   bool gpu_timing_ = false;
+   VkQueryPool gpu_timestamp_pool_ = VK_NULL_HANDLE;
+-  GPUTimestampRing gpu_timestamp_ring_;
+-  u32 recording_timestamp_slot_ = GPUTimestampRing::kNoSlot;
++  GraphicsTime graphics_time_{gpu::vulkan::picture_counts};
++  gpu::vulkan::SubmissionTimes recording_times_; /**< Of the submission that is recorded. */
++#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   GPUTimeCounters gpu_time_counters_;
+ #endif
+ 
+--- a/src/gpu/xenos/vulkan/command_recorder.cpp
++++ b/src/gpu/xenos/vulkan/command_recorder.cpp
+@@ -42,8 +42,27 @@ void CommandRecorder::Shutdown() {
+   thread_.reset();
+ }
+ 
++// Both are written when all work before them is done. So the begin of a submission is never earlier
++// than the end of the one before it, and the console's clock was only measured this way.
++void SubmissionTimes::WriteBegin(const gpu::vulkan::VulkanDevice::Functions& dfn,
++                                 VkCommandBuffer command_buffer) const {
++  if (pool != VK_NULL_HANDLE) {
++    dfn.vkCmdResetQueryPool(command_buffer, pool, first_query, 2);
++    dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, first_query);
++  }
++}
++
++void SubmissionTimes::WriteEnd(const gpu::vulkan::VulkanDevice::Functions& dfn,
++                               VkCommandBuffer command_buffer) const {
++  if (pool != VK_NULL_HANDLE) {
++    dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
++                            first_query + 1);
++  }
++}
++
+ VkResult RecordedSubmission::Submit(VkCommandBuffer command_buffer) const {
+   const gpu::vulkan::VulkanDevice::Functions& dfn = device->GetFunctions();
++  times.WriteEnd(dfn, command_buffer);
+   if (const VkResult end_result = dfn.vkEndCommandBuffer(command_buffer);
+       end_result != VK_SUCCESS) {
+     return end_result;
+@@ -63,8 +82,9 @@ VkResult RecordedSubmission::Submit(VkCommandBuffer command_buffer) const {
+ }
+ 
+ void CommandRecorder::Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer,
+-                             VkCommandPool pool_to_begin) {
++                             VkCommandPool pool_to_begin, const SubmissionTimes& times) {
+   Part part;
++  part.times = times;
+   part.command_buffer = command_buffer;
+   part.pool_to_begin = pool_to_begin;
+   Add(commands, std::move(part));
+@@ -76,6 +96,7 @@ void CommandRecorder::RecordAndSubmit(DeferredCommandBuffer& commands,
+   Part part;
+   part.command_buffer = command_buffer;
+   part.pool_to_begin = pool_to_begin;
++  part.times = submission.times;
+   part.submission = std::move(submission);
+   Add(commands, std::move(part));
+ }
+@@ -123,7 +144,11 @@ VkResult CommandRecorder::Begin(const Part& part) const {
+   VkCommandBufferBeginInfo begin_info = {};
+   begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+   begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-  return dfn.vkBeginCommandBuffer(part.command_buffer, &begin_info);
++  const VkResult begin_result = dfn.vkBeginCommandBuffer(part.command_buffer, &begin_info);
++  if (begin_result == VK_SUCCESS) {
++    part.times.WriteBegin(dfn, part.command_buffer);
++  }
++  return begin_result;
+ }
+ 
+ void CommandRecorder::Run() {
+--- a/src/gpu/xenos/vulkan/command_recorder.h
++++ b/src/gpu/xenos/vulkan/command_recorder.h
+@@ -20,6 +20,19 @@
+ 
+ namespace rex::gpu::vulkan {
+ 
++/** Two queries for the times when the graphics processor begins and ends a submission. */
++struct SubmissionTimes {
++  VkQueryPool pool = VK_NULL_HANDLE; /**< Null when the submission is not measured. */
++  u32 first_query = 0;
++
++  /** The first command of the submission. */
++  void WriteBegin(const gpu::vulkan::VulkanDevice::Functions& dfn,
++                  VkCommandBuffer command_buffer) const;
++  /** The last command of the submission. */
++  void WriteEnd(const gpu::vulkan::VulkanDevice::Functions& dfn,
++                VkCommandBuffer command_buffer) const;
++};
++
+ /** What the driver needs to give a finished command buffer to the graphics processor. */
+ struct RecordedSubmission {
+   const gpu::vulkan::VulkanDevice* device = nullptr;
+@@ -27,6 +40,7 @@ struct RecordedSubmission {
+   VkFence fence = VK_NULL_HANDLE; /**< Already reset. */
+   std::vector<VkSemaphore> wait_semaphores;
+   std::vector<VkPipelineStageFlags> wait_stage_masks;
++  SubmissionTimes times;
+ 
+   /** Ends the command buffer and submits it. */
+   VkResult Submit(VkCommandBuffer command_buffer) const;
+@@ -49,9 +63,10 @@ class CommandRecorder {
+   /**
+    * Takes the commands, which are empty then, and writes them after those from before. With a pool,
+    * the thread first resets it and begins the command buffer, which is the only one of the pool.
++   * Only then it writes the begin of the times.
+    */
+   void Record(DeferredCommandBuffer& commands, VkCommandBuffer command_buffer,
+-              VkCommandPool pool_to_begin);
++              VkCommandPool pool_to_begin, const SubmissionTimes& times);
+   /** Waits until all commands are written. The caller can use the command buffer then. */
+   void Finish();
+ 
+@@ -76,6 +91,7 @@ class CommandRecorder {
+     const DeferredCommandBuffer* commands = nullptr;
+     VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+     VkCommandPool pool_to_begin = VK_NULL_HANDLE;
++    SubmissionTimes times;
+     RecordedSubmission submission; /**< Without a device when more commands follow. */
+   };
+   void Add(DeferredCommandBuffer& commands, Part part);
+--- /dev/null
++++ b/tests/unit/gpu/graphics_time_test.cpp
+@@ -0,0 +1,129 @@
++/**
++ * @file        tests/unit/gpu/graphics_time_test.cpp
++ *
++ * Added for XRecomp360: the time of the graphics processor for each picture.
++ */
++
++#include "rex_test.h"
++
++#include "gpu/xenos/host/graphics_time.h"
++
++using rex::gpu::GraphicsTime;
++using namespace rex;
++using namespace std::chrono_literals;
++
++namespace {
++
++/** 100 MHz, as on the console. */
++constexpr f64 kNsPerTick = 10.0;
++constexpr u64 kTicksPerMs = 100000;
++
++/** Pictures of two submissions, one every 20 ms, each with this much work. */
++void Play(GraphicsTime& time, u32 pictures, u64 ticks_of_work, f64 clock_speed = 1.0,
++          u64 first_tick = 1000) {
++  for (u32 i = 0; i < pictures; ++i) {
++    const u64 at = first_tick + static_cast<u64>(20.0 * kTicksPerMs * i * clock_speed);
++    const GraphicsTime::Clock::time_point now{1s + 20ms * i};
++    for (u64 n = 2 * i + 1; n <= 2 * i + 2; ++n) {
++      REQUIRE(time.Begin(n) != GraphicsTime::kNoSlot);
++    }
++    time.Complete(2 * i + 1, at, at + ticks_of_work / 2, now);
++    time.Complete(2 * i + 2, at + ticks_of_work / 2, at + ticks_of_work, now);
++    time.EndPicture(2 * i + 2);
++  }
++}
++
++}  // namespace
++
++TEST_CASE("GraphicsTime measures the pictures", "[gpu]") {
++  rex::gpu::vulkan::PictureCounts counts;
++  GraphicsTime time(counts);
++  time.Configure(64, kNsPerTick);
++  Play(time, 200, 5 * kTicksPerMs);
++  CHECK_FALSE(counts.is_graphics_measured);  // the clock is compared for five seconds first
++  time.Configure(64, kNsPerTick);
++  counts.graphics_busy_us = counts.pictures_measured = 0;
++  counts.measured_pictures_us = 0;
++  Play(time, 300, 5 * kTicksPerMs);
++  CHECK(time.GetProblem().empty());
++  CHECK(counts.is_graphics_measured);
++  CHECK(counts.pictures_measured == 300);
++  CHECK(counts.graphics_busy_us == 1500000);
++  CHECK(counts.measured_pictures_us == 1500000);
++  CHECK(counts.longest_graphics_us == 5000);
++  CHECK(counts.submissions_unmeasured == 0);
++}
++
++TEST_CASE("GraphicsTime counts overlapping submissions once", "[gpu]") {
++  rex::gpu::vulkan::PictureCounts counts;
++  GraphicsTime time(counts);
++  time.Configure(64, kNsPerTick);
++  time.Begin(1), time.Begin(2);
++  time.Complete(1, 0, 4 * kTicksPerMs, {});
++  time.EndPicture(1);
++  time.Complete(2, 1 * kTicksPerMs, 6 * kTicksPerMs, {});
++  time.EndPicture(2);
++  CHECK(counts.graphics_busy_us == 6000);
++  CHECK(counts.longest_graphics_us == 4000);
++  CHECK(counts.pictures_measured == 2);
++}
++
++TEST_CASE("GraphicsTime ends a picture before and after its results", "[gpu]") {
++  rex::gpu::vulkan::PictureCounts counts;
++  GraphicsTime time(counts);
++  time.Configure(64, kNsPerTick);
++  for (u64 n = 1; n <= 4; ++n) {
++    time.Begin(n);
++  }
++  time.EndPicture(2);  // still at work
++  time.Complete(1, 0, 100, {});
++  CHECK(counts.pictures_measured == 0);
++  time.Complete(2, 100, 200, {});
++  CHECK(counts.pictures_measured == 1);
++  time.Complete(3, 200, 300, {});
++  time.EndPicture(3);  // done already
++  CHECK(counts.pictures_measured == 2);
++  time.EndPicture(3);  // a picture without any work of its own
++  CHECK(counts.pictures_measured == 3);
++}
++
++TEST_CASE("GraphicsTime leaves out pictures with a part that has no time", "[gpu]") {
++  rex::gpu::vulkan::PictureCounts counts;
++  GraphicsTime time(counts);
++  time.Configure(64, kNsPerTick);
++  time.Begin(1), time.Begin(2), time.Begin(3);
++  time.Complete(1, 0, 1000, {});
++  time.Drop(2);
++  time.EndPicture(2);
++  time.Complete(3, 2000, 3000, {});
++  time.EndPicture(3);
++  CHECK(counts.pictures_measured == 1);
++  CHECK(counts.submissions_unmeasured == 1);
++  CHECK(counts.graphics_busy_us == 20);
++
++  // More submissions than places. The one without a place is dropped too.
++  for (u64 n = 4; n < 4 + GraphicsTime::kMostSubmissions; ++n) {
++    REQUIRE(time.Begin(n) != GraphicsTime::kNoSlot);
++  }
++  CHECK(time.Begin(4 + GraphicsTime::kMostSubmissions) == GraphicsTime::kNoSlot);
++}
++
++TEST_CASE("GraphicsTime does not trust impossible times", "[gpu]") {
++  rex::gpu::vulkan::PictureCounts counts;
++  GraphicsTime time(counts);
++  time.Configure(64, kNsPerTick);
++  Play(time, 300, 5 * kTicksPerMs, 0.25);
++  CHECK(time.GetProblem().find("0.250 times") != std::string::npos);
++  CHECK_FALSE(counts.is_graphics_measured);
++
++  time.Configure(64, kNsPerTick);
++  Play(time, 40, 0);  // the end is never after the begin
++  CHECK_FALSE(time.GetProblem().empty());
++  CHECK_FALSE(counts.is_graphics_measured);
++
++  // A clock with few bits that starts again.
++  time.Configure(36, kNsPerTick);
++  Play(time, 300, 5 * kTicksPerMs, 1.0, (u64{1} << 36) - 50 * kTicksPerMs);
++  CHECK(time.GetProblem().empty());
++  CHECK(counts.is_graphics_measured);
++}

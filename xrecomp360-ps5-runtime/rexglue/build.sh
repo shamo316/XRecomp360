@@ -44,7 +44,7 @@ rm -rf "$WORK/new"; mkdir "$WORK/new"
 for change in "$HERE"/rexglue-$VERSION*.patch; do patch -s -p1 -d "$WORK/new" < "$change"; done
 cp "$HERE"/src/* "$WORK/new/src/base/"
 python3 "$HERE/tools/sync.py" "$WORK/new" "$WORK/sdk"; rm -rf "$WORK/new"
-ID=$(cat "$HERE"/rexglue-$VERSION*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
+ID=$(cat "$HERE"/rexglue-$VERSION*.patch "$HERE"/src/* "$HERE"/app/* "$HERE"/effects/*.* "$HERE"/effects/mihawkgen/*/*.* "$HERE"/../graphics/src/*.c "$GENERATED"/../*/*.cpp $(echo "$HOOKS" | tr ";" " ") "$DRIVER/test/libradv.a" | sha256sum | cut -c1-8)
 mkdir -p "$WORK/title"; APP_TITLE=$APP_TITLE LOG_TITLE=$LOG_TITLE APP_VERSION=${APP_VERSION:-unknown} APP_PLATFORM=${APP_PLATFORM:-Mac} python3 -I -c 'import json, os; [print("#define", name, json.dumps(os.environ[name], ensure_ascii=False)) for name in ("APP_TITLE", "LOG_TITLE", "APP_VERSION", "APP_PLATFORM")]' > "$WORK/title/new"
 cmp -s "$WORK/title/new" "$WORK/title/app_title.h" || cp "$WORK/title/new" "$WORK/title/app_title.h"
 # The PS5 target of Clang takes memory from new to be aligned to 32 bytes. ReXGlue's own operator new gives 16.

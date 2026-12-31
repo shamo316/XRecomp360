@@ -105,12 +105,12 @@ struct SwitchToggles: View {
     var body: some View {
         toggle("Show PS5 buttons in place of Xbox buttons", \.showsPS5Buttons, "queue.buttons")
         toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", \.holdsAt30, "queue.hold30")
-        toggle("Sharper picture (experimental), more work for the PS5's graphics", \.sharpensPicture, "queue.sharp")
-        toggle("Smoother edges (experimental)", \.smoothsEdges, "queue.edges")
         if isForPackage {
             toggle("Game title on the PS5 home screen icon", \.namesPicture, "queue.name")
                 .help("Off lets the game's own picture fill the icon. The PS5 still shows the title when the game is selected. A game without a picture always gets its title.")
         }
+        Text("Sharper picture, smoother edges and frame generation: in the game, hold L1 + R1 + touchpad and choose Picture with R1.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("queue.picture")
         Text("DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad.").foregroundStyle(.secondary).accessibilityIdentifier("queue.triggers")
     }
 

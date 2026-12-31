@@ -256,9 +256,9 @@ static void CheckTitle() {
 /// The second page: L1 and R1 go from one to the other, and nothing there changes the triggers.
 static void CheckPicture() {
   Player player;
-  player.menu.SetPicture({{true, false}});
+  player.menu.SetPicture({{0, kFxaa, 0}});
   const auto before = player.menu.Ask().setting;
-  const auto on = [&](size_t row) { return player.menu.Ask().picture.on[row]; };
+  const auto value = [&](size_t row) { return int(player.menu.Ask().picture.value[row]); };
   player.Open();
   Check(!player.menu.Look()->on_picture, "the triggers come first");
   player.Tap(Menu::kDown), player.Tap(Menu::kR1);
@@ -266,34 +266,32 @@ static void CheckPicture() {
   player.Tap(Menu::kR1);
   Check(player.menu.Look()->on_picture, "and stays there");
   player.Tap(Menu::kLeft);
-  Check(!on(0) && !on(1), "left turns off");
+  Check(value(kFrames) == 0 && value(kEdges) == kFxaa, "there is nothing before the first");
+  for (int i = 1; i < 8; ++i) player.Tap(Menu::kRight), Check(value(kFrames) == std::min(i, 4), "right goes on, and stops at the last");
   player.Tap(Menu::kLeft);
-  Check(!on(0), "and does not turn on again");
-  player.Tap(Menu::kRight);
-  Check(on(0), "right turns on");
-  player.Tap(Menu::kCross);
-  Check(!on(0), "cross changes it");
+  Check(value(kFrames) == 3, "left goes back");
+  player.Tap(Menu::kCross), Check(value(kFrames) == 4, "cross goes on"), player.Tap(Menu::kCross), Check(value(kFrames) == 0, "and from the last to the first");
   for (int i = 0; i < 6; ++i) player.Tap(Menu::kDown);
   Check(player.Row() == Menu::kPictureRows - 1, "down stops at the last row");
   player.Tap(Menu::kCross);
-  Check(on(1) && !on(0), "each row is its own");
+  Check(value(kSharp) == 1 && value(kEdges) == kFxaa && value(kFrames) == 0, "each row is its own");
   Check(player.menu.Ask().setting == before && player.buzzes == 0 && player.samples == 0, "the triggers and the rumble stay as they are");
   player.Tap(Menu::kCircle);
-  Check(!player.menu.is_open() && player.menu.Ask().closed == 1 && on(1), "circle closes it");
+  Check(!player.menu.is_open() && player.menu.Ask().closed == 1 && value(kSharp) == 1, "circle closes it");
   player.Open();
   Check(player.menu.Look()->on_picture && player.Row() == 0, "the page is the same the next time, although L1 opened it");
   player.Tap(Menu::kL1);
   Check(!player.menu.Look()->on_picture, "L1 goes back");
   player.Tap(Menu::kCross);
-  Check(player.menu.Ask().picture == PictureChoice{{false, true}}, "cross does nothing there");
-  for (unsigned bits = 0; bits < 4; ++bits) {
-    PictureChoice choice;
-    for (size_t i = 0; i < 2; ++i) choice.on[i] = bits >> i & 1;
+  Check(player.menu.Ask().picture == PictureChoice{{0, kFxaa, 1}}, "cross does nothing there");
+  for (uint8_t frames = 0; frames < 5; ++frames) for (uint8_t edges = 0; edges < 3; ++edges) for (uint8_t sharp = 0; sharp < 2; ++sharp) {
+    const PictureChoice choice{{frames, edges, sharp}};
     const std::string text = WritePictureFile(choice);
     Check(ReadPictureFile(text) == choice, "the file comes back");
     for (size_t size = 0; size < text.size(); ++size) Check(!ReadPictureFile(text.substr(0, size)), "half a file is none");
   }
-  Check(ReadPictureFile("XRecomp360 picture 1\nnew on\nsharp on\nend\n", {{false, true}}) == PictureChoice{{true, true}}, "a file of another version");
+  Check(ReadPictureFile("XRecomp360 picture 1\nsmaa on\nframes on\nsharp on\nedges off\nend\n", {{0, kFxaa, 0}}) == PictureChoice{{0, kFxaa, 1}}, "the first test's file leaves frame generation off");
+  Check(ReadPictureFile("XRecomp360 picture 1\ngeneration later\nend\n", {{2, 1, 0}}) == PictureChoice{{2, 1, 0}}, "a value of another version");
   Check(!ReadPictureFile("XRecomp360 picture 2\nsharp on\nend\n"), "another kind of file");
 }
 

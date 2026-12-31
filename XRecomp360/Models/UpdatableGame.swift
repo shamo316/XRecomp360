@@ -54,16 +54,13 @@ extension PS5Output {
         return Self.switches(Self.values(in: update.appending(path: "\(appID)/update-\(lastUpdate)/settings.txt")), namesPicture: namesPicture)
     }
     private static func switches(_ values: [String: String], namesPicture: Bool) -> PackageQueue.Switches {
-        .init(holdsAt30: values["hold_at_30"] == "1", showsPS5Buttons: values[buttonsKey] != "false", sharpensPicture: values[sharpKey] == "true",
-              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]), namesPicture: namesPicture)
+        .init(holdsAt30: values["hold_at_30"] == "1", showsPS5Buttons: values[buttonsKey] != "false", namesPicture: namesPicture)
     }
 
     /// Writes only what changed.
     public func apply(_ new: PackageQueue.Switches) throws {
         if holdsAt30 != new.holdsAt30 { try setHoldsAt30(new.holdsAt30) }
         if showsPS5Buttons != new.showsPS5Buttons { try setShowsPS5Buttons(new.showsPS5Buttons) }
-        if sharpensPicture != new.sharpensPicture { try setSharpensPicture(new.sharpensPicture) }
-        if smoothsEdges != new.smoothsEdges { try setSmoothsEdges(new.smoothsEdges) }
         if namesPicture != new.namesPicture { try setNamesPicture(new.namesPicture) }
     }
 }

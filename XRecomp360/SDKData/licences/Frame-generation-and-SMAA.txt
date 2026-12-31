@@ -1,0 +1,21 @@
+Frame generation and SMAA in the games that XRecomp360 makes for the PS5
+
+Crux2 by Press5elect       https://github.com/Press5elect/Crux2
+OGBox by Press5elect       https://github.com/Press5elect/OGBox
+PSGopher by Press5elect    https://github.com/Press5elect/PSGopher
+  Copyright (C) 2026 Press5elect
+  The frame generation "Crux2", the picture made from the optical flow of FSR 3, and the shaders of SMAA for Vulkan. With changes by XRecomp360.
+  Additional terms under section 7(b) of the GNU General Public License, version 3: the three attributions above must be kept, in the source, in the
+  notices that go with the program, and where the program shows its legal notices.
+
+MihawkGen by Mihawk        https://github.com/mihawk-99/PS5_MihawkGen
+  Copyright (C) 2026 Mihawk
+  The frame generation "MihawkGen" and "Mihawk blend".
+
+These programs are free software: you can redistribute them and/or modify them under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your option) any later version. They are distributed in the hope that they will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. XRecomp360 has the same
+licence, and its text is the file LICENSE in the source code of XRecomp360, and at https://www.gnu.org/licenses/gpl-3.0.html. The source code of all
+of this is in xrecomp360-ps5-runtime/rexglue/effects there, and NOTICE.txt in that folder says which file is from whom.
+
+The optical flow of FSR 3 is from AMD's FidelityFX SDK (MIT): FidelityFX-SDK.txt. SMAA (MIT): SMAA.txt.

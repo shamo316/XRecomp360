@@ -194,12 +194,8 @@ public struct PS5Output: Sendable, Equatable {
     /// The program shows PS5 buttons in place of A, B, X and Y unless this is off.
     public var showsPS5Buttons: Bool { switches.showsPS5Buttons }
     static let buttonsKey = "gpu.xenos.ps5_button_icons"
-    /// The picture is enlarged for the screen along its edges, and textures stay sharp at a flat angle.
-    public var sharpensPicture: Bool { switches.sharpensPicture }
-    static let sharpKey = "gpu.xenos.present_sharp", filterKey = "gpu.anisotropic_override"
-    public var smoothsEdges: Bool { switches.smoothsEdges }
-    static let edgesKey = "gpu.xenos.swap_post_effect"
-    /// The lines of `settings.txt`: the limit, settings of ReXGlue, and in older projects the triggers of the DualSense. The app never changes that line.
+    /// The lines of `settings.txt`: the limit, settings of ReXGlue, and in older projects the triggers of the DualSense and the picture. Those are set in the
+    /// game now. The app never changes such a line, and the program starts from it until something is chosen in the game.
     var settingValues: [String: String] { Self.values(in: settings) }
     static func values(in file: URL) -> [String: String] {
         let lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map { $0.split(separator: "=", maxSplits: 1).map(String.init) }
@@ -711,12 +707,6 @@ extension PS5Output {
     public func setHoldsAt30(_ on: Bool) throws { try set("hold_at_30", on ? "1" : "0") }
     public func setShowsPS5Buttons(_ on: Bool) throws { try set(Self.buttonsKey, on ? "true" : "false") }
     /// Off takes the lines away, so that the game runs exactly as without the switch.
-    public func setSharpensPicture(_ on: Bool) throws {
-        try set(Self.sharpKey, on ? "true" : nil)
-        try set(Self.filterKey, on ? "5" : nil)
-    }
-    public func setSmoothsEdges(_ on: Bool) throws { try set(Self.edgesKey, on ? "fxaa" : nil) }
-
     /// Without a value the line goes.
     func set(_ key: String, _ value: String?) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

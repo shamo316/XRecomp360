@@ -6,6 +6,7 @@
 #include <chrono>
 #include <thread>
 
+#include "effects/picture_effects.h"
 #include "gpu/xenos/host/screen_blanks.h"
 
 ScreenReport screen_report;
@@ -56,6 +57,7 @@ static bool WaitForBlank() {
   std::this_thread::sleep_until(next);
 #endif
   ++screen_report.blanks;
+  refresh_clock.Tick();
   return true;
 }
 

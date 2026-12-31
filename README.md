@@ -23,13 +23,14 @@ It is not an emulator that you load games into. It recompiles the game's code wi
 - **Queue:** choose many games at once. They are made one after another, and a game that fails does not stop the others.
 - **Fixes come by themselves:** the app adds known fixes for the exact game, and repairs code that ReXGlue got wrong where it can. For about 100 games it knows a reported problem, and sets what helps or warns.
 - **PS5 buttons:** games show cross, circle, square and triangle in place of A, B, X and Y, and L1, R1, L2 and R2 in place of LB, RB, LT and RT, where the app can find their button pictures. A switch turns it off.
-- **Picture:** two switches for each game make its picture sharper or its edges smoother. Both are off at first.
-  - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution.
-  - **Smoother edges:** softens the jagged edges on objects (FXAA anti-aliasing), while trying to keep the text crisp.
+- **Picture:** in every game, hold L1 + R1 and press the touchpad, then press R1 for the page **Picture**. You see each change at once, and your choice is kept on the PS5 for each game. It needs a game made with v0.6.1 or later.
+  - **Frame generation (experimental):** shows a made picture between two pictures of the game, so a game that runs at 30 looks more like 60. The game itself does not get faster, and it reacts a little later. A game that already shows 60 stays as it is. Choose between Crux2, FSR 3 optical flow, MihawkGen (a small neural network) and Mihawk blend with ◀ ▶. Things that move fast can show faults such as torn edges, less with one kind than with another. It is off at first.
+  - **Smoother edges:** softens the jagged edges on objects, with FXAA or SMAA. FXAA is on at first.
+  - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution. It is off at first.
 - **On-screen keyboard:** a game that asks you to type something, such as the name of your character, shows a keyboard that you use with the controller. It needs a game made with v0.6.1 or later.
 - **DualSense triggers (experimental):** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. "Rumble" in the same box makes the controller's normal rumble weaker or stronger, also with the triggers off: 4 is as the game wants it, 0 is off. The triggers are off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
-- **Small game updates (experimental):** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn **Sharper picture**, **Smoother edges** or the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
+- **Small game updates (experimental):** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
 - **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
 - **Add-ons (DLC)** that you own go into the same `.pkg` as their game.
 - **Your saves stay** when you delete a game and install it again.
@@ -104,11 +105,11 @@ More about this:
 
 A whole `.pkg` takes long to make, copy and install, because it holds all files of the game. Most changes only need a new program or new settings, and a small update holds just these. With it you can:
 
-- turn **Sharper picture**, **Smoother edges**, the PS5 buttons or the hold at 30 pictures a second on or off, and try what looks best to you,
+- turn the PS5 buttons or the hold at 30 pictures a second on or off,
 - get the fixes that a newer version of XRecomp360 has for your game,
 - get new features of later versions, when they are part of the program.
 
-The DualSense triggers and the rumble need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
+The picture, the DualSense triggers and the rumble need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
 
 The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
 
@@ -258,13 +259,16 @@ XRecomp360 stands on the work of many others. Thank you.
 - [ReXGlue](https://github.com/rexglue/rexglue-sdk) by Tom Clay and contributors turns the Xbox 360 game into a new program and runs it. BSD-3-Clause, its tool `rexglue` GPL-2.0-or-later.
 - [Xenia](https://github.com/xenia-project/xenia) by Ben Vanik and contributors is the emulator that ReXGlue builds on. BSD-3-Clause.
 - [PS5 Button Icons and Controls](https://zacksly.itch.io) by Zacksly are the PS5 buttons shown in games. Licensed under [CC BY 3.0](http://creativecommons.org/licenses/by/3.0/). They were changed for this app.
-- [FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD is the way the switch "Sharper picture" enlarges a game's picture. MIT.
-- FXAA 3.11 by NVIDIA, as Xenia and ReXGlue bring it, is the way the switch "Smoother edges" smooths a game's picture. BSD.
+- [FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD is the way "Sharper picture" enlarges a game's picture. MIT.
+- FXAA 3.11 by NVIDIA, as Xenia and ReXGlue bring it, is one of the two ways "Smoother edges" smooths a game's picture. BSD.
+- SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez ([source](https://github.com/iryoku/smaa)) is the other one. MIT. Its shaders for Vulkan are from OGBox by Press5elect.
+- Frame generation is Crux2 by Press5elect, from [OGBox by Press5elect](https://github.com/Press5elect/OGBox) with changes from [PSGopher by Press5elect](https://github.com/Press5elect/PSGopher). GPL-3.0-or-later, with the added term that these names are kept. The optical flow in it is that of FSR 3 from [AMD's FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK). MIT.
+- [MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) by Mihawk is the frame generation with a neural network, and the blend. GPL-3.0-or-later.
 - [Sparkle](https://github.com/sparkle-project/Sparkle) by Andy Matuschak and contributors updates the app. MIT.
 - [N3 Recompiled](https://github.com/Tzeentchnet/N3-Ninety-Nine-Nights-Recomp) by Tzeentchnet is the source of known fixes for N3. BSD-3-Clause.
 - [Xenia Canary's game reports](https://github.com/xenia-canary/game-compatibility) are the source of the known problems of games. Only facts were taken. BSD-3-Clause.
 
-The licence texts of ReXGlue, Xenia (in the one of ReXGlue), the button icons, FidelityFX Super Resolution, FXAA, Sparkle and N3 Recompiled are in [`XRecomp360/SDKData/licences`](XRecomp360/SDKData/licences) and in the app.
+The licence texts of ReXGlue, Xenia (in the one of ReXGlue), the button icons, FidelityFX Super Resolution, FXAA, SMAA, the frame generation, Sparkle and N3 Recompiled are in [`XRecomp360/SDKData/licences`](XRecomp360/SDKData/licences) and in the app.
 
 **Downloaded by Set Up**
 

@@ -1,0 +1,440 @@
+diff --git a/src/gpu/xenos/host/present_policy.h b/src/gpu/xenos/host/present_policy.h
+index 58299893..7d4a6c94 100644
+--- a/src/gpu/xenos/host/present_policy.h
++++ b/src/gpu/xenos/host/present_policy.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
+ #include <charconv>
+ #include <chrono>
+ #include <condition_variable>
+@@ -258,14 +259,16 @@ class OverlayPaintPacer {
+    *
+    * @param last_paint The time the previous paint started.
+    * @param force True to skip the wait.
++   * @param longer True to give the next guest frame more time.
+    * @return True when a guest frame was ready.
+    */
+-  bool Wait(std::chrono::steady_clock::time_point last_paint, bool force) {
++  bool Wait(std::chrono::steady_clock::time_point last_paint, bool force, bool longer = false) {
++    const std::chrono::nanoseconds interval = longer ? std::max(interval_, kLongerInterval) : interval_;
+     std::unique_lock<std::mutex> lock(mutex_);
+     if (!force && !guest_output_pending_) {
+       const auto elapsed = std::chrono::steady_clock::now() - last_paint;
+-      if (elapsed < interval_) {
+-        condition_.wait_for(lock, interval_ - elapsed, [this] { return guest_output_pending_; });
++      if (elapsed < interval) {
++        condition_.wait_for(lock, interval - elapsed, [this] { return guest_output_pending_; });
+       }
+     }
+     const bool pending = guest_output_pending_;
+@@ -274,6 +277,8 @@ class OverlayPaintPacer {
+   }
+ 
+  private:
++  static constexpr std::chrono::nanoseconds kLongerInterval = std::chrono::milliseconds(100);
++
+   std::chrono::nanoseconds interval_;
+   std::mutex mutex_;
+   std::condition_variable condition_;
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+index 8b5afc35..543a8fda 100644
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -180,12 +180,18 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+     if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+       SetPaintModeFromUIThread(PaintMode::kUIThreadOnRequest);
+ 
+-      overlay_paint_pacer_.Wait(last_ui_thread_paint_start_, force_paint);
++      overlay_paint_pacer_.Wait(last_ui_thread_paint_start_, force_paint, AreRepeatsUnwanted());
+       last_ui_thread_paint_start_ = std::chrono::steady_clock::now();
+ 
+       WaitForUITickFromUIThread();
+ 
+       paint_result = PaintAndPresent(draw_ui);
++      while ((paint_result == PaintResult::kPresented ||
++              paint_result == PaintResult::kPresentedSuboptimal) &&
++             surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable &&
++             HasMorePictures()) {
++        paint_result = PaintAndPresent(draw_ui);
++      }
+       if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+         request_repaint_immediately = true;
+       }
+@@ -235,6 +241,7 @@ bool Presenter::RefreshGuestOutput(
+   writable_properties.display_aspect_ratio_x = display_aspect_ratio_x;
+   writable_properties.display_aspect_ratio_y = display_aspect_ratio_y;
+   writable_properties.is_8bpc = false;
++  writable_properties.number = ++guest_output_number_;
+   bool is_active = writable_properties.IsActive();
+   if (is_active) {
+     if (!DriverRefreshGuestOutput(guest_output_mailbox_writable_, frontbuffer_width,
+@@ -250,6 +257,8 @@ bool Presenter::RefreshGuestOutput(
+     guest_output_active_last_refresh_ = false;
+   }
+ 
++  writable_properties.finished = std::chrono::steady_clock::now();
++
+   // Replaces the pending ready image rather than queueing behind it, for the lowest latency.
+   u32 last_acquired_and_ready =
+       guest_output_mailbox_acquired_and_ready_.load(std::memory_order_relaxed);
+@@ -371,7 +380,7 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+ 
+ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+     u32& mailbox_index_or_max_if_inactive_out, GuestOutputProperties* properties_out,
+-    GuestOutputPaintConfig* paint_config_out) {
++    GuestOutputPaintConfig* paint_config_out, bool take_ready) {
+   if (paint_config_out) {
+     std::unique_lock<std::mutex> config_lock(guest_output_paint_config_mutex_);
+     *paint_config_out = guest_output_paint_config_;
+@@ -384,7 +393,8 @@ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+   u32 old_acquired_and_ready =
+       guest_output_mailbox_acquired_and_ready_.load(std::memory_order_relaxed);
+   u32 desired_acquired_and_ready =
+-      (old_acquired_and_ready & ~static_cast<u32>(3)) | (old_acquired_and_ready >> 2);
++      take_ready ? (old_acquired_and_ready & ~static_cast<u32>(3)) | (old_acquired_and_ready >> 2)
++                 : old_acquired_and_ready;
+   while (old_acquired_and_ready != desired_acquired_and_ready &&
+          !guest_output_mailbox_acquired_and_ready_.compare_exchange_weak(
+              old_acquired_and_ready, desired_acquired_and_ready, std::memory_order_acq_rel,
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+index ca531b0b..9ab01895 100644
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -213,6 +213,9 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+     u32 display_aspect_ratio_x;
+     u32 display_aspect_ratio_y;
+     bool is_8bpc;
++    /** Rises with each picture of the title. */
++    u64 number = 0;
++    std::chrono::steady_clock::time_point finished;
+ 
+     GuestOutputProperties() { SetToInactive(); }
+ 
+@@ -319,11 +322,12 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+    * @param mailbox_index_or_max_if_inactive_out Receives the mailbox index or UINT32_MAX.
+    * @param properties_out Receives a copy of the image properties.
+    * @param paint_config_out Receives a copy of the paint configuration.
++   * @param take_ready False to stay at the image that was acquired last.
+    * @return The consumer lock, with an inactive image reported as UINT32_MAX.
+    */
+   [[nodiscard]] std::unique_lock<std::mutex> ConsumeGuestOutput(
+       u32& mailbox_index_or_max_if_inactive_out, GuestOutputProperties* properties_out,
+-      GuestOutputPaintConfig* paint_config_out);
++      GuestOutputPaintConfig* paint_config_out, bool take_ready = true);
+   /**
+    * Computes how the guest output is painted to the host render target.
+    *
+@@ -364,6 +368,11 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+    */
+   virtual PaintResult DriverPaintAndPresent(bool execute_ui_drawers) = 0;
+ 
++  /** True when another picture has to follow the one that was just presented. */
++  virtual bool HasMorePictures() const { return false; }
++  /** True while pictures that only repeat the last one would hold up those that come. */
++  virtual bool AreRepeatsUnwanted() const { return false; }
++
+   /** Executes the UI drawers on behalf of the painting implementations. */
+   void ExecuteOverlayLayersFromUIThread(gpu::OverlayDrawContext& ui_draw_context);
+ 
+@@ -589,6 +598,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+   std::atomic<u32> guest_output_mailbox_acquired_and_ready_{0};
+   /** Differs from the acquired and ready images and is written only by guest output refreshing. */
+   u32 guest_output_mailbox_writable_ = 1;
++  u64 guest_output_number_ = 0;
+   /**
+    * Serializes consumers of the guest output images, painting and CPU buffer capture.
+    *
+diff --git a/src/gpu/xenos/host/vulkan/picture_effects.h b/src/gpu/xenos/host/vulkan/picture_effects.h
+new file mode 100644
+index 00000000..289941c7
+--- /dev/null
++++ b/src/gpu/xenos/host/vulkan/picture_effects.h
+@@ -0,0 +1,75 @@
++/**
++ * @file        gpu/xenos/host/vulkan/picture_effects.h
++ *
++ * Added for XRecomp360: lets the program work on each finished picture of the title before it is
++ * enlarged for the screen, and show more pictures than the title makes. ReXGlue has no such effect
++ * itself.
++ */
++
++#pragma once
++
++#include <atomic>
++#include <chrono>
++
++#include <rex/types.h>
++
++#include "gpu/xenos/host/vulkan/api.h"
++
++namespace rex::gpu::vulkan {
++
++/** What the effects get for each picture that goes to the screen. */
++struct PictureEffectInput {
++  VkInstance instance = VK_NULL_HANDLE;
++  PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
++  VkPhysicalDevice physical_device = VK_NULL_HANDLE;
++  VkDevice device = VK_NULL_HANDLE;
++  /** Bits that the timestamps of the queue have, 0 without timestamps. */
++  u32 timestamp_bits = 0;
++  /** Nanoseconds of a tick of the timestamps. */
++  f32 timestamp_period = 0.0f;
++  /** Open, outside of a render pass, and submitted to the queue of the graphics. */
++  VkCommandBuffer commands = VK_NULL_HANDLE;
++  /** The submission that the commands become part of, and the last one that is finished. */
++  u64 submission = 0;
++  u64 completed_submission = 0;
++  /**
++   * The title's picture, in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL and ready for fragment
++   * shaders. It has to be copied to be used in a later submission. Null while HasMore.
++   */
++  VkImageView picture = VK_NULL_HANDLE;
++  u32 width = 0;
++  u32 height = 0;
++  /** Rises by 1 with each picture of the title. The same number comes again when it is repeated. */
++  u64 number = 0;
++  std::chrono::steady_clock::time_point finished;
++};
++
++/** Implemented by the program. Only the thread that paints calls it. */
++class PictureEffects {
++ public:
++  /** Submissions that can wait for the graphics processor at once. */
++  static constexpr u32 kMostSubmissions = 3;
++
++  virtual ~PictureEffects() = default;
++
++  /**
++   * Records the commands for the next picture on the screen.
++   *
++   * @return A picture of the same size, in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL for fragment
++   * shaders, or null to show the title's picture as it is.
++   */
++  virtual VkImageView Apply(const PictureEffectInput& input) = 0;
++  /** True when another picture follows at once, for which no new one of the title is needed. */
++  virtual bool HasMore() const = 0;
++  /** True while a repeated picture on the screen would hold up those that come. */
++  virtual bool SetsPace() const = 0;
++  /** The commands of the last Apply were not submitted. */
++  virtual void Lost() = 0;
++  /** The device goes away, and none of the submissions is running. */
++  virtual void End() = 0;
++};
++
++/** Set by the program before the title starts. */
++inline std::atomic<PictureEffects*> picture_effects{nullptr};
++
++}  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 11378070..f58fd667 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -39,6 +39,7 @@
+ 
+ #include <rex/platform/perf.h>
+ #include "gpu/xenos/host/present_policy.h"
++#include "gpu/xenos/host/vulkan/picture_effects.h"
+ 
+ namespace rex {
+ namespace gpu {
+@@ -240,6 +241,10 @@ VulkanPresenter::~VulkanPresenter() {
+     }
+   }
+   paint_context_.DestroySwapchainAndVulkanSurface();
++  if (PictureEffects* const effects = picture_effects) {
++    paint_context_.submission_tracker.AwaitAllSubmissionsCompletion();
++    effects->End();
++  }
+ #ifdef REXGLUE_ENABLE_PROFILING
+   profile_zones_.Shutdown();
+ #endif
+@@ -1219,6 +1224,16 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+   return true;
+ }
+ 
++bool VulkanPresenter::HasMorePictures() const {
++  const PictureEffects* const effects = picture_effects;
++  return effects != nullptr && effects->HasMore();
++}
++
++bool VulkanPresenter::AreRepeatsUnwanted() const {
++  const PictureEffects* const effects = picture_effects;
++  return effects != nullptr && effects->SetsPace();
++}
++
+ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_drawers) {
+   u64 current_paint_submission_index = paint_context_.submission_tracker.GetCurrentSubmission();
+   u64 paint_submission_count = static_cast<u64>(paint_context_.submissions.size());
+@@ -1323,18 +1338,71 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+   GuestOutputProperties guest_output_properties;
+   GuestOutputPaintConfig guest_output_paint_config;
+   std::shared_ptr<GuestOutputImage> guest_output_image;
++  // The program's effects can show more pictures of their own before they need another one.
++  PictureEffects* const effects = picture_effects;
++  const bool is_effects_turn = effects != nullptr && effects->HasMore();
+   {
+     u32 guest_output_mailbox_index;
+     std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
+-        guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config));
+-    if (guest_output_mailbox_index != UINT32_MAX) {
++        guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config,
++        !is_effects_turn));
++    if (is_effects_turn) {
++      guest_output_properties = paint_context_.effect_properties;
++    } else if (guest_output_mailbox_index != UINT32_MAX) {
+       REX_ASSERT(guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed);
+       guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+     }
+     // Holding the reference makes leaving the consumer critical section safe.
+   }
+ 
+-  if (guest_output_image) {
++  const size_t submission_slot =
++      static_cast<size_t>(current_paint_submission_index % paint_submission_count);
++  VkImageView effect_view = VK_NULL_HANDLE;
++  if (effects != nullptr && (guest_output_image || is_effects_turn)) {
++    paint_context_.effect_properties = guest_output_properties;
++    paint_context_.effect_sources[submission_slot] = guest_output_image;
++    const VulkanInstance* const instance = vulkan_device_->GetVulkanInstance();
++    PictureEffectInput input;
++    input.instance = instance->GetInstance();
++    input.get_instance_proc_addr = instance->GetFunctions().vkGetInstanceProcAddr;
++    input.physical_device = vulkan_device_->GetPhysicalDevice();
++    input.device = device;
++    input.timestamp_bits =
++        vulkan_device_->GetQueueFamilies()[vulkan_device_->GetQueueFamilyGraphicsCompute()]
++            .timestamp_valid_bits;
++    input.timestamp_period = vulkan_device_->GetProperties().timestampPeriod;
++    input.commands = draw_command_buffer;
++    input.submission = current_paint_submission_index;
++    input.completed_submission =
++        paint_context_.submission_tracker.UpdateAndGetCompletedSubmission();
++    if (guest_output_image) {
++      input.picture = guest_output_image->GetView();
++    }
++    input.width = guest_output_properties.frontbuffer_width;
++    input.height = guest_output_properties.frontbuffer_height;
++    input.number = guest_output_properties.number;
++    input.finished = guest_output_properties.finished;
++    effect_view = effects->Apply(input);
++  }
++  PaintContext::GuestOutputDescriptorSet effect_set =
++      PaintContext::kGuestOutputDescriptorSetCount;
++  if (effect_view != VK_NULL_HANDLE) {
++    effect_set = static_cast<PaintContext::GuestOutputDescriptorSet>(
++        PaintContext::kGuestOutputDescriptorSetEffects0Sampled + submission_slot);
++    VkDescriptorImageInfo effect_image_info;
++    effect_image_info.sampler = VK_NULL_HANDLE;
++    effect_image_info.imageView = effect_view;
++    effect_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    VkWriteDescriptorSet effect_write = {};
++    effect_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    effect_write.dstSet = paint_context_.guest_output_descriptor_sets[effect_set];
++    effect_write.descriptorCount = 1;
++    effect_write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
++    effect_write.pImageInfo = &effect_image_info;
++    dfn.vkUpdateDescriptorSets(device, 1, &effect_write, 0, nullptr);
++  }
++
++  if (guest_output_image || effect_view != VK_NULL_HANDLE) {
+     VkExtent2D max_framebuffer_extent =
+         objects::GetMax2DFramebufferExtent(vulkan_device_->GetProperties());
+     GuestOutputPaintFlow guest_output_flow = GetGuestOutputPaintFlow(
+@@ -1345,7 +1413,8 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+       REX_PROFILE_GPU_SCOPE(profile_zones_, "Guest output");
+       size_t guest_output_image_paint_ref_index = SIZE_MAX;
+       size_t guest_output_image_paint_ref_new_index = SIZE_MAX;
+-      for (size_t i = 0; i < paint_context_.guest_output_image_paint_refs.size(); ++i) {
++      for (size_t i = 0; guest_output_image && i < paint_context_.guest_output_image_paint_refs.size();
++           ++i) {
+         const std::pair<u64, std::shared_ptr<GuestOutputImage>>& guest_output_image_paint_ref =
+             paint_context_.guest_output_image_paint_refs[i];
+         if (guest_output_image_paint_ref.second == guest_output_image) {
+@@ -1357,7 +1426,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+           guest_output_image_paint_ref_new_index = i;
+         }
+       }
+-      if (guest_output_image_paint_ref_index == SIZE_MAX) {
++      if (guest_output_image && guest_output_image_paint_ref_index == SIZE_MAX) {
+         if (guest_output_image_paint_ref_new_index == SIZE_MAX) {
+           guest_output_image_paint_ref_new_index = 0;
+           for (size_t i = 1; i < paint_context_.guest_output_image_paint_refs.size(); ++i) {
+@@ -1424,8 +1493,10 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+       }
+ 
+       if (guest_output_flow.has_effect) {
+-        paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_index].first =
+-            current_paint_submission_index;
++        if (guest_output_image) {
++          paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_index].first =
++              current_paint_submission_index;
++        }
+         paint_context_.guest_output_image_paint_last_submission = current_paint_submission_index;
+         VkViewport guest_output_viewport;
+         guest_output_viewport.x = 0.0f;
+@@ -1481,9 +1552,11 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+             guest_output_paint_pipeline_layouts_[guest_output_paint_pipeline_layout_index];
+ 
+         PaintContext::GuestOutputDescriptorSet effect_src_descriptor_set =
+-            static_cast<PaintContext::GuestOutputDescriptorSet>(
+-                PaintContext::kGuestOutputDescriptorSetGuestOutput0Sampled +
+-                guest_output_image_paint_ref_index);
++            effect_view != VK_NULL_HANDLE
++                ? effect_set
++                : static_cast<PaintContext::GuestOutputDescriptorSet>(
++                      PaintContext::kGuestOutputDescriptorSetGuestOutput0Sampled +
++                      guest_output_image_paint_ref_index);
+         dfn.vkCmdBindDescriptorSets(
+             draw_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+             guest_output_paint_pipeline_layout, 0, 1,
+@@ -1647,6 +1720,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+       if (submit_result == VK_ERROR_DEVICE_LOST) {
+         vulkan_device_->LogFaultInfo();
+       }
++      if (effects != nullptr) {
++        effects->Lost();
++      }
+       fence_acquisition.SubmissionFailedOrDiscarded();
+       ui_fence_acquisition.SubmissionFailedOrDiscarded();
+       if (ui_setup_command_buffer_index != SIZE_MAX) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index 3df4cd6f..d79c3afb 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -172,6 +172,8 @@ class VulkanPresenter final : public Presenter {
+       bool& is_8bpc_out) override;
+ 
+   PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
++  bool HasMorePictures() const override;
++  bool AreRepeatsUnwanted() const override;
+ 
+  private:
+   class GuestOutputImage : public rex::NonCopyable {
+@@ -310,8 +312,11 @@ class VulkanPresenter final : public Presenter {
+     enum GuestOutputDescriptorSet : u8 {
+       kGuestOutputDescriptorSetGuestOutput0Sampled,
+ 
+-      kGuestOutputDescriptorSetCount =
++      /** For the picture that the effects of the program made, one for each submission. */
++      kGuestOutputDescriptorSetEffects0Sampled =
+           kGuestOutputDescriptorSetGuestOutput0Sampled + kGuestOutputMailboxSize,
++
++      kGuestOutputDescriptorSetCount = kGuestOutputDescriptorSetEffects0Sampled + kSubmissionCount,
+     };
+ 
+     struct UISetupCommandBuffer {
+@@ -396,6 +401,11 @@ class VulkanPresenter final : public Presenter {
+         guest_output_image_paint_refs;
+     u64 guest_output_image_paint_last_submission = 0;
+ 
++    /** The title's pictures that the effects of the program read in each submission. */
++    std::array<std::shared_ptr<GuestOutputImage>, kSubmissionCount> effect_sources;
++    /** Of the picture that the effects got last. */
++    GuestOutputProperties effect_properties;
++
+     /** Command buffers optionally run before the draw command buffer, outside the render pass. */
+     std::vector<UISetupCommandBuffer> ui_setup_command_buffers;
+     size_t ui_setup_command_buffer_current_index = SIZE_MAX;

@@ -114,21 +114,19 @@ import Testing
             #expect(try String(contentsOf: settings, encoding: .utf8).contains("gpu.xenos.ps5_button_icons=\(on)\n"))
         }
         let linesBefore = try String(contentsOf: output.settings, encoding: .utf8)
-        #expect(!output.sharpensPicture && !output.smoothsEdges, "Both are off unless somebody turns them on")
-        try output.setSharpensPicture(true)
-        try output.setSmoothsEdges(true)
+        // Older versions wrote the picture's switches here. The app does not write them, and leaves what it finds: the game starts from it.
+        for name in ["present_sharp", "anisotropic", "swap_post_effect"] { #expect(!linesBefore.contains(name), "They are only set in the game") }
+        let picture = ["gpu.anisotropic_override=5", "gpu.xenos.present_sharp=true", "gpu.xenos.swap_post_effect=fxaa"]
+        try Data((linesBefore + picture.map { $0 + "\n" }.joined()).utf8).write(to: output.settings)
+        try output.apply(.init(holdsAt30: !output.holdsAt30))
         try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
-        #expect(output.sharpensPicture && output.smoothsEdges && output.showsPS5Buttons)
-        let lines = try String(contentsOf: settings, encoding: .utf8).split(separator: "\n")
-        #expect(Set(lines).isSuperset(of: ["gpu.xenos.present_sharp=true", "gpu.anisotropic_override=5", "gpu.xenos.swap_post_effect=fxaa"]))
-        try output.setSharpensPicture(false)
-        try output.setSmoothsEdges(false)
-        #expect(try String(contentsOf: output.settings, encoding: .utf8) == linesBefore, "Off leaves nothing behind")
+        for file in [settings, output.settings] { #expect(Set(try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")).isSuperset(of: picture)) }
+        try Data(linesBefore.utf8).write(to: output.settings)
         // A test version wrote the triggers of the DualSense here. The app never writes them, and leaves what it finds.
         #expect(!linesBefore.contains("triggers"), "They are only set in the game")
         for line in ["triggers=pedals.2.1.3", "triggers=gun.2.4.3", "triggers=off"] {
             try Data((linesBefore + line + "\n").utf8).write(to: output.settings)
-            try output.apply(.init(holdsAt30: !output.holdsAt30, sharpensPicture: true))
+            try output.apply(.init(holdsAt30: !output.holdsAt30))
             try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
             #expect(try String(contentsOf: settings, encoding: .utf8).split(separator: "\n").filter { $0.hasPrefix("triggers") }.map(String.init) == [line])
         }

@@ -51,7 +51,7 @@ class TriggerMenu {
   static constexpr uint32_t kCombo = kL1 | kR1 | kTouchPad;
   static constexpr uint32_t kEveryButton = 0x10FFFE;  // the other bits are not known to be buttons
   static constexpr uint8_t kPressed = 30;             // from here on a trigger counts as pressed, as in the Xbox 360's own library
-  static constexpr int kRows = 5, kRumbleRow = kRows - 1, kPads = 4, kPictureRows = int(kPictureSwitches.size());
+  static constexpr int kRows = 5, kRumbleRow = kRows - 1, kPads = 4, kPictureRows = int(kPictureRowsAll.size());
   static constexpr std::chrono::milliseconds kFirstWait{400}, kNextWait{120};
   static constexpr std::chrono::milliseconds kTouchWait{120}, kTouchTap{70};
 
@@ -195,7 +195,7 @@ class TriggerMenu {
     }
     if (on_picture_ && pressed & kCross) {
       std::lock_guard guard(mutex_);
-      picture_.on[size_t(row_)] = !picture_.on[size_t(row_)];
+      picture_.Next(size_t(row_));
       return;
     }
     constexpr uint32_t kDirections[] = {kUp, kDown, kLeft, kRight};
@@ -209,8 +209,8 @@ class TriggerMenu {
     } else if (direction_ && !(buttons & direction_)) {
       direction_ = 0;
     } else if (direction_ && now >= next_) {
-      // The feel does not run through while the button is held.
-      if (row_ != 0 || direction_ == kDown || on_picture_) go = direction_;
+      // The feel, and what is chosen for the picture, do not run through while the button is held.
+      if (on_picture_ ? direction_ == kUp || direction_ == kDown : row_ != 0 || direction_ == kDown) go = direction_;
       next_ = now + kNextWait;
     }
     if (!go) return;
@@ -218,7 +218,7 @@ class TriggerMenu {
     const int step = go == kDown || go == kRight ? 1 : -1;
     if (on_picture_) {
       if (go == kUp || go == kDown) row_ = std::clamp(row_ + step, 0, kPictureRows - 1);
-      else picture_.on[size_t(row_)] = step > 0;
+      else picture_.Step(size_t(row_), step);
       return;
     }
     if (go == kUp || go == kDown) {

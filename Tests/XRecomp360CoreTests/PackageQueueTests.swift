@@ -76,7 +76,7 @@ struct PackageQueueTests {
         var queue = PackageQueue()
         queue.add([one, two])
         #expect(queue.items[0].switches == .init(holdsAt30: false, showsPS5Buttons: true))
-        let switches = PackageQueue.Switches(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true, smoothsEdges: true)
+        let switches = PackageQueue.Switches(holdsAt30: true, showsPS5Buttons: false)
         queue.set(switches, for: queue.items[0].id)
         queue.start()
         let first = queue.startNext()!
@@ -182,7 +182,7 @@ struct KeptQueueTests {
         queue.add([GameDisc(url: url("two"), number: 2, count: 2, game: "A 1", program: "x")])
         let two = try #require(queue.items.last).id
         queue.goWithoutDiscs(two)
-        queue.set(.init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true), for: two)
+        queue.set(.init(holdsAt30: true, showsPS5Buttons: false), for: two)
         queue.rename(two, "Second Disc")
         queue.start()
         queue.finish(queue.startNext()!.id, .done(url("pkg")))
@@ -195,7 +195,7 @@ struct KeptQueueTests {
         #expect(back.items.map(\.url) == ["running", "waiting", "two", "chosen"].map(url))
         #expect(back.items.map(\.state) == [.held, .held, .held, .chosen] && back.startNext() == nil, "Nothing starts by itself")
         let kept = back.items[2]
-        #expect(kept.name == "Second Disc" && kept.goesWithoutDiscs && kept.switches == .init(holdsAt30: true, showsPS5Buttons: false, sharpensPicture: true) && kept.discs == queue.items.first { $0.id == two }?.discs)
+        #expect(kept.name == "Second Disc" && kept.goesWithoutDiscs && kept.switches == .init(holdsAt30: true, showsPS5Buttons: false) && kept.discs == queue.items.first { $0.id == two }?.discs)
         #expect(back.items[3].warnings == ["Look"])
         #expect(try back.kept() == PackageQueue(kept: back.kept()).kept())
         back.resume()
@@ -207,7 +207,7 @@ struct KeptQueueTests {
     @Test func aQueueWithTriggersFromATestVersionLoads() throws {
         var queue = PackageQueue()
         queue.add([URL(filePath: "/games/one.iso")])
-        let switches = PackageQueue.Switches(holdsAt30: true, sharpensPicture: true)
+        let switches = PackageQueue.Switches(holdsAt30: true)
         queue.set(switches, for: queue.items[0].id)
         let now = String(decoding: try queue.kept(), as: UTF8.self)
         let old = now.replacing(#""holdsAt30":true"#, with: #""holdsAt30":true,"pedals":{"brake":2,"throttle":1,"buzz":3}"#)

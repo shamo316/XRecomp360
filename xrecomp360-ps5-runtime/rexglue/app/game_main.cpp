@@ -5,6 +5,8 @@
 #include "gpu/xenos/host/picture_switches.h"
 #include "gpu/xenos/host/title_picture.h"
 
+#include "effects/picture_effects.h"
+
 #include "console_drivers.h"
 #include "console_screen.h"
 #include "graphics_lines.h"
@@ -21,6 +23,7 @@
 #include <rex/kernel/title_sound.h>
 
 #include <algorithm>
+#include <cmath>
 
 #ifdef __PROSPERO__
 extern "C" int wsi_videoout_set_flip_rate(int rate);
@@ -84,6 +87,29 @@ void SayPauses() {
   }
 }
 
+/// What the graphics processor's own clock says. Without this line the "Graphics thread" can seem to be the limit when it is not.
+/// The last step, which enlarges the picture for the screen, is not in it, and the effects have a line of their own.
+void SayGraphicsLoad() {
+  auto& counts = rex::gpu::vulkan::picture_counts;
+  static auto before = log_start;
+  const auto now = std::chrono::steady_clock::now();
+  const double time_us = std::chrono::duration<double, std::micro>(now - std::exchange(before, now)).count();
+  const unsigned busy_us = counts.graphics_busy_us.exchange(0), pictures = counts.pictures_measured.exchange(0), longest_us = counts.longest_graphics_us.exchange(0);
+  const unsigned missing = counts.submissions_unmeasured.exchange(0);
+  const uint64_t pictures_us = counts.measured_pictures_us.exchange(0);
+  if (counts.is_graphics_measured) {
+    Say("Graphics processor: busy %.0f %% of the time, per picture %.1f ms on average and %.1f ms at most, %u pictures measured, %u parts without a time", 100 * busy_us / time_us,
+        double(pictures_us) / 1e3 / std::max(pictures, 1u), longest_us / 1e3, pictures, missing);
+  }
+  static unsigned game_before = 0, shown_before = 0, made_before = 0, left_out_before = 0;
+  auto& effects = effect_report;
+  const auto since = [](std::atomic<unsigned>& count, unsigned& last) { const unsigned now = count; return now - std::exchange(last, now); };
+  const unsigned game = since(effects.game, game_before), shown = since(effects.shown, shown_before), made = since(effects.made, made_before), left_out = since(effects.left_out, left_out_before);
+  const unsigned effect_us = effects.graphics_us.exchange(0), measured = effects.measured.exchange(0), longest = effects.longest_us.exchange(0);
+  Say("Effects: the game made %.1f pictures a second and the screen got %.1f, %u made by frame generation, %u left out so that none waits long. The graphics processor needed %.2f ms for each on average and %.2f ms at most. %s",
+      game * 1e6 / time_us, shown * 1e6 / time_us, made, left_out, effect_us / 1e3 / std::max(measured, 1u), longest / 1e3, DescribePicture(trigger_menu.Ask().picture).c_str());
+}
+
 /// How evenly the game finished its pictures since the last call.
 void SayPictures(WhatRuns& what_runs) {
   auto& counts = rex::gpu::vulkan::picture_counts;
@@ -95,6 +121,7 @@ void SayPictures(WhatRuns& what_runs) {
   for (size_t i = 0; i < counts.times.size(); ++i) all += n[i] = counts.times[i].exchange(0);
   Say("Pictures: %u (to 20 ms: %u, 28: %u, 38: %u, 55: %u, 100: %u, longer: %u), longest %.0f ms, held back %u, waited %.1f s for the graphics processor", all, n[0], n[1],
       n[2], n[3], n[4], n[5], counts.longest_us.exchange(0) / 1e3, counts.held_back.exchange(0), counts.waited_us.exchange(0) / 1e6);
+  SayGraphicsLoad();
   const unsigned draws = counts.draws.exchange(0);
   Say("Graphics thread: computed %.1f s, had no work for %.1f s, %u draws per picture, waited %u times and %.1f s for results, second thread %.1f s",
       counts.computed_us.exchange(0) / 1e6, counts.had_no_work_us.exchange(0) / 1e6, all ? draws / all : 0, counts.waits_for_results.exchange(0),
@@ -282,13 +309,14 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder, std::
 /// Turns on and off what the second page of the overlay switches, and keeps it for the next start.
 class PictureKeeper {
  public:
-  /// words are the settings for ReXGlue. The two switches of the Make .pkg page are among them and count until something is chosen in the game.
+  /// words are the settings for ReXGlue. "Sharper picture" was a switch in older versions of the app, and its line counts until something is chosen in the game.
   PictureKeeper(const std::vector<std::string>& words, uint32_t title) {
     char name[24];
     std::snprintf(name, sizeof name, "%08X.picture", unsigned(title));
     file_ = std::filesystem::path(COPIES_FOLDER).parent_path() / "triggers" / name;
     const auto has = [&](std::string_view word) { return std::find(words.begin(), words.end(), word) != words.end(); };
-    kept_.on = {has("--gpu.xenos.present_sharp=true"), has("--gpu.xenos.swap_post_effect=fxaa")};
+    kept_.value[kEdges] = kFxaa;  // on until something else is chosen in the game
+    kept_.value[kSharp] = has("--gpu.xenos.present_sharp=true");
     std::string text(200, 0);
     if (FILE* file = std::fopen(file_.c_str(), "rb")) {
       text.resize(std::fread(text.data(), 1, text.size(), file));
@@ -299,6 +327,7 @@ class PictureKeeper {
     trigger_menu.SetPicture(kept_);
     Say("Picture: %s", DescribePicture(kept_).c_str());
     Use(kept_);
+    StartPictureEffects([](const std::string& line) { Say("%s", line.c_str()); });
   }
 
   /// Call it ten times a second, and with last after the game has ended.
@@ -310,13 +339,26 @@ class PictureKeeper {
       if (Save()) Say("Picture: saved for the next start");
       else Say("Picture: %s is not written, %s", file_.c_str(), std::strerror(errno));
     }
+    if (++tenths_ % 10) return;
+    const auto now = std::chrono::steady_clock::now();
+    const double seconds = std::chrono::duration<double>(now - std::exchange(before_, now)).count();
+    const unsigned game = effect_report.game, shown = effect_report.shown;
+    picture_rates.game = unsigned(std::lround((game - std::exchange(game_, game)) / seconds));
+    picture_rates.shown = unsigned(std::lround((shown - std::exchange(shown_, shown)) / seconds));
   }
 
  private:
   void Use(const PictureChoice& choice) {
     used_ = choice;
-    rex::gpu::picture_switches.sharp = choice.on[kSharp];
-    rex::gpu::picture_switches.smooth_edges = choice.on[kEdges];
+    static_assert(std::size(kFrameValues) == kFrameMethods);
+    effect_switches.smaa = choice.value[kEdges] == kSmaa;
+    effect_switches.frame_generation = FrameMethod(choice.value[kFrames]);
+    rex::gpu::picture_switches.sharp = choice.value[kSharp];
+    rex::gpu::picture_switches.smooth_edges = choice.value[kEdges] == kFxaa;
+#ifdef __PROSPERO__
+    // A game that is held at 30 has each picture for two refreshes, and then there would be no room for those between them.
+    if (rex::gpu::refreshes_per_picture == 2) wsi_videoout_set_flip_rate(choice.value[kFrames] ? 0 : 1);
+#endif
   }
   bool Save() const {
     std::error_code error;
@@ -332,6 +374,9 @@ class PictureKeeper {
 
   std::filesystem::path file_;
   PictureChoice kept_, used_;
+  int tenths_ = 0;
+  unsigned game_ = 0, shown_ = 0;
+  std::chrono::steady_clock::time_point before_ = std::chrono::steady_clock::now();
 };
 
 /// A game with button icons made for it by hand does not need the search for them in its textures. One setting turns off both.
@@ -407,6 +452,7 @@ void RunGame(const char* argument) {
   std::string trigger_line;
   std::vector<std::string> settings = ReadSettings(folder, trigger_line);
   TriggerKeeper triggers(trigger_line, FindTitleId(folder));
+  settings.push_back("--gpu.vulkan.measure_graphics=true");
   PictureKeeper picture(settings, FindTitleId(folder));
   WhatRuns what_runs;
   PictureWatch picture_watch;

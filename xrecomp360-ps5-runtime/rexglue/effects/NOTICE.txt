@@ -1,0 +1,27 @@
+The effects of this folder work on the finished picture of a game: SMAA smooths its edges, and frame generation makes pictures between two of the game.
+
+ps5_compute_fx.*, ps5_framegen_pacer.h
+  Crux2 by Press5elect (github.com/Press5elect/Crux2), as it is in OGBox by Press5elect (github.com/Press5elect/OGBox, commit e8c9516), with changes from
+  PSGopher by Press5elect (github.com/Press5elect/PSGopher). Copyright (C) 2026 Press5elect, GPL-3.0 or later.
+  Additional terms under section 7(b) of the GPL: the attributions "Crux2 by Press5elect", "OGBox by Press5elect" and "PSGopher by Press5elect" must be kept,
+  in the source, in this file, and where the program shows its legal notices. What XRecomp360 changed is marked "Changed for XRecomp360".
+  The optical flow in it is that of FSR 3 from AMD's FidelityFX SDK 2.3.0, MIT licence: licenses/FidelityFX.txt.
+  Its shaders in ps5_compute_fx_spirv.inc are made of shaders/of_passes.comp, shaders/ffx_opticalflow_callbacks_crux2.h and shaders/fg_warp.comp by Crux2, and of
+  shaders/fidelityfx by AMD, unchanged. shaders/make.sh does it.
+
+shaders/framegen.glsl, shaders/fg0.frag to fg7.frag, shaders/fg_warp.comp, what is made of them in effect_spirv.inc, and the order of the
+passes in Crux2Maker of frame_makers.h
+  Crux2 by Press5elect, as it is in OGBox by Press5elect. Copyright (C) 2026 Press5elect, GPL-3.0 or later, with the same additional terms.
+  XRecomp360 changed fg_warp.comp, marked "Changed for XRecomp360".
+
+mihawkgen/include, mihawkgen/src, mihawkgen/shaders, mihawkgen/model, mihawkgen/compile-shaders.sh
+  MihawkGen by Mihawk (github.com/mihawk-99/PS5_MihawkGen, see mihawkgen/SOURCE.txt), unchanged. Copyright (C) 2026 Mihawk, GPL-3.0 or later: mihawkgen/LICENSE.md.
+  The blend, which mixes two pictures without looking for motion, is one of its ways too.
+
+shaders/smaa_*.vert, shaders/smaa_*.frag, and what is made of them in effect_spirv.inc
+  OGBox by Press5elect. Copyright (C) 2026 Press5elect, GPL-3.0 or later, with the same additional terms.
+
+shaders/SMAA.hlsl, AreaTex.h, SearchTex.h
+  SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (github.com/iryoku/smaa): licenses/SMAA.txt.
+
+All other files here are part of XRecomp360, GPL-3.0 or later.

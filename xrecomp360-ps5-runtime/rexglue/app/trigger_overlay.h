@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -12,3 +13,9 @@ class TriggerMenu;
 std::unique_ptr<rex::ui::IDialog> MakeTriggerOverlay(const TriggerMenu& menu, std::string title);
 /// Whether one exists.
 bool IsTriggerOverlayShown();
+
+/// Pictures of the last second, for its second page.
+struct PictureRates {
+  std::atomic<unsigned> game = 0, shown = 0;
+};
+extern PictureRates picture_rates;
