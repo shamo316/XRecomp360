@@ -1,0 +1,77 @@
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -38,7 +38,7 @@
+      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
+      * it, on incompatible layout changes.
+      */
+-    static constexpr u32 kVersion = 17;
++    static constexpr u32 kVersion = 18;
+ 
+     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+     enum class DepthStencilMode : u32 {
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -926,6 +926,10 @@
+       }
+     }
+ 
++    // The coordinates before their offsets, for the gradients. An offset changes no gradient, but
++    // the gradients of the sum were wrong at the edges of triangles on an Apple GPU: Infinite
++    // Undiscovery showed dark lines on faces and clothes.
++    spv::Id gradient_coordinates[] = {spv::NoResult, spv::NoResult, spv::NoResult};
+     {
+       CubeFace cube_face = {};
+       for (u32 i = 0; i <= static_cast<u32>(instr.dimension != xenos::FetchOpDimension::k1D); ++i) {
+@@ -956,6 +960,7 @@
+             REX_ASSERT(size_component != spv::NoResult);
+             spv::Id component_offset_normalized = builder_->CreateNoContractionBinOp(
+                 spv::Op::OpFDiv, type_float, component_offset, size_component);
++            gradient_coordinates[i] = coordinate_ref;
+             coordinate_ref = builder_->CreateNoContractionBinOp(
+                 spv::Op::OpFAdd, type_float, coordinate_ref, component_offset_normalized);
+           }
+@@ -1234,6 +1239,11 @@
+                                                    unnormalized_scale[axis]),
+                 size[axis]);
+           };
++          for (u32 i = 0; i < 3; ++i) {
++            if (gradient_coordinates[i] == spv::NoResult) {
++              gradient_coordinates[i] = coordinates[i];
++            }
++          }
+           switch (instr.dimension) {
+             case xenos::FetchOpDimension::k1D: {
+               spv::Id gradient_h_1d, gradient_v_1d;
+@@ -1255,10 +1265,10 @@
+                 }
+               } else {
+                 builder_->addCapability(spv::Capability::DerivativeControl);
+-                gradient_h_1d =
+-                    builder_->createUnaryOp(spv::Op::OpDPdxCoarse, type_float, coordinates[0]);
+-                gradient_v_1d =
+-                    builder_->createUnaryOp(spv::Op::OpDPdyCoarse, type_float, coordinates[0]);
++                gradient_h_1d = builder_->createUnaryOp(spv::Op::OpDPdxCoarse, type_float,
++                                                        gradient_coordinates[0]);
++                gradient_v_1d = builder_->createUnaryOp(spv::Op::OpDPdyCoarse, type_float,
++                                                        gradient_coordinates[0]);
+               }
+               gradient_h_1d = builder_->CreateNoContractionBinOp(spv::Op::OpFMul, type_float,
+                                                                  gradient_h_1d, lod_gradient_scale);
+@@ -1294,7 +1304,7 @@
+               } else {
+                 id_vector_temp_.clear();
+                 for (u32 i = 0; i < 2; ++i) {
+-                  id_vector_temp_.push_back(coordinates[i]);
++                  id_vector_temp_.push_back(gradient_coordinates[i]);
+                 }
+                 spv::Id gradient_coordinate_vector =
+                     builder_->createCompositeConstruct(type_float2, id_vector_temp_);
+@@ -1331,7 +1341,7 @@
+               } else {
+                 id_vector_temp_.clear();
+                 for (u32 i = 0; i < 3; ++i) {
+-                  id_vector_temp_.push_back(coordinates[i]);
++                  id_vector_temp_.push_back(gradient_coordinates[i]);
+                 }
+                 spv::Id gradient_coordinate_vector =
+                     builder_->createCompositeConstruct(type_float3, id_vector_temp_);
