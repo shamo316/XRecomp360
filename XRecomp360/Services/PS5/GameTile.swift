@@ -24,7 +24,10 @@ public struct GameCard: Sendable, Equatable {
 enum GameTile {
     static let side = 512
 
-    static func draw(_ title: String, _ card: GameCard?) -> Data? {
+    static func hasPicture(_ card: GameCard?) -> Bool { image(card?.picture) != nil || image(card?.icon) != nil }
+
+    /// Without a picture the name is always there, because the tile would be empty.
+    static func draw(_ title: String, _ card: GameCard?, named: Bool) -> Data? {
         guard let context = canvas() else { return nil }
         let side = CGFloat(Self.side), whole = CGRect(x: 0, y: 0, width: side, height: side)
         context.setFillColor(CGColor(srgbRed: 0.06, green: 0.08, blue: 0.14, alpha: 1))
@@ -32,9 +35,15 @@ enum GameTile {
         var text = CGRect(x: 28, y: 28, width: side - 56, height: side - 56)
         if let picture = image(card?.picture) {
             fill(context, whole, with: picture)
+            guard named else { return png(context) }
             shade(context, to: 300)
             text.size.height = 200
         } else if let icon = image(card?.icon) {
+            guard named else {
+                // Soft at this size, but it fills the tile like every other game's picture.
+                fill(context, whole, with: icon)
+                return png(context)
+            }
             // Too small to fill the tile sharply, so only its colours are the background.
             fill(context, whole, with: blurred(icon) ?? icon)
             context.setFillColor(CGColor(srgbRed: 0.02, green: 0.03, blue: 0.06, alpha: 0.55))

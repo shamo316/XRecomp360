@@ -322,13 +322,17 @@ import Testing
 
     @Test func drawsTheGameForTheLibrary() throws {
         let wide = GameCard(title: "x", icon: try picture(64, 64, red: 0.5), picture: try picture(420, 320, red: 1))
-        let large = try #require(GameTile.draw("Example - Part Two", wide))
+        let large = try #require(GameTile.draw("Example - Part Two", wide, named: true))
         #expect(try pixel(large, 256, 40)[0] > 240, "The large picture fills the tile")
-        let small = try #require(GameTile.draw("Example - Part Two", GameCard(icon: try picture(64, 64, red: 1))))
+        let small = try #require(GameTile.draw("Example - Part Two", GameCard(icon: try picture(64, 64, red: 1)), named: true))
         #expect(try pixel(small, 256, 150)[0] > 240 && pixel(small, 20, 150)[0] < 120, "The small picture is in the middle, on a dark ground")
-        let name = try #require(GameTile.draw("Example", nil)), other = try #require(GameTile.draw("Another", GameCard(icon: Data("no picture".utf8))))
+        let name = try #require(GameTile.draw("Example", nil, named: true)), other = try #require(GameTile.draw("Another", GameCard(icon: Data("no picture".utf8)), named: true))
         #expect(name != other, "The name is on the tile")
-        for title in ["", "I", String(repeating: "Long name of a game ", count: 20), String(repeating: "W", count: 90)] { #expect(GameTile.draw(title, nil) != nil) }
+        #expect(try pixel(large, 5, 505)[0] < 60 && pixel(#require(GameTile.draw("Example", wide, named: false)), 5, 505)[0] > 240, "Without the name nothing darkens the picture")
+        let plain = try #require(GameTile.draw("Example", GameCard(icon: try picture(64, 64, red: 1)), named: false))
+        #expect(try plain == GameTile.draw("Another", GameCard(icon: picture(64, 64, red: 1)), named: false) && pixel(plain, 256, 256)[0] > 240 && pixel(plain, 5, 5)[0] > 240, "The small picture fills the tile")
+        #expect(GameTile.draw("Example", nil, named: false) == name, "A game without a picture keeps its name")
+        for title in ["", "I", String(repeating: "Long name of a game ", count: 20), String(repeating: "W", count: 90)] { #expect(GameTile.draw(title, nil, named: true) != nil) }
     }
 
     @Test func theGameIsOnTheTileUnlessAnIconWasChosen() async throws {
@@ -337,13 +341,17 @@ import Testing
         try await recompiler.buildForPS5(project, sdk: sdk, kit: kit) { _ in }
         try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
         let shown = output.app.appending(path: "sce_sys/icon0.png")
-        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil))
+        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil, named: false))
+        // The choice is kept, and is no difference between an update and the page.
+        #expect(!output.namesPicture && !output.switches.namesPicture)
+        try output.apply(.init(namesPicture: true))
+        #expect(PS5Output(project).switches.namesPicture && output.settingValues.isEmpty && output.made != nil)
         try output.setIcon(from: sandbox.file("own.png", picture(100, 100, red: 1)))
         try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
         #expect(try Data(contentsOf: shown) == Data(contentsOf: output.icon))
         try output.removeIcon()
         try await recompiler.packageForPS5(project, sdk: sdk, kit: kit) { _ in }
-        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil))
+        #expect(try Data(contentsOf: shown) == GameTile.draw(output.title, nil, named: false))
     }
 
     /// What the games of the person running the tests have. LIVE_CARDS is a folder with disc images or unpacked games, and LIVE_TILES a folder for the pictures.
@@ -355,7 +363,7 @@ import Testing
             let card = try await reader.card("default.xex", in: source, sdk: LiveSDK.sdk), title = ProjectNaming.name(of: source, title: card.title)
             print("CARD \(name): “\(card.title ?? "")”, project “\(title)”, icon \(card.icon?.count ?? 0), picture \(card.picture?.count ?? 0)")
             #expect(card.icon != nil && card.title != nil)
-            try #require(GameTile.draw(title, card)).write(to: tiles.appending(path: "\(name).png"))
+            try #require(GameTile.draw(title, card, named: true)).write(to: tiles.appending(path: "\(name).png"))
         }
     }
 

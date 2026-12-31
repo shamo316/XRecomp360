@@ -47,15 +47,15 @@ extension ProjectStoring {
 }
 
 extension PS5Output {
-    public var switches: PackageQueue.Switches { Self.switches(settingValues) }
+    public var switches: PackageQueue.Switches { Self.switches(settingValues, namesPicture: namesPicture) }
     /// `nil` without a finished update.
     var updateSwitches: PackageQueue.Switches? {
         guard let update, let lastUpdate else { return nil }
-        return Self.switches(Self.values(in: update.appending(path: "\(appID)/update-\(lastUpdate)/settings.txt")))
+        return Self.switches(Self.values(in: update.appending(path: "\(appID)/update-\(lastUpdate)/settings.txt")), namesPicture: namesPicture)
     }
-    private static func switches(_ values: [String: String]) -> PackageQueue.Switches {
+    private static func switches(_ values: [String: String], namesPicture: Bool) -> PackageQueue.Switches {
         .init(holdsAt30: values["hold_at_30"] == "1", showsPS5Buttons: values[buttonsKey] != "false", sharpensPicture: values[sharpKey] == "true",
-              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]))
+              smoothsEdges: ["fxaa", "fxaa_extreme"].contains(values[edgesKey]), namesPicture: namesPicture)
     }
 
     /// Writes only what changed.
@@ -64,5 +64,6 @@ extension PS5Output {
         if showsPS5Buttons != new.showsPS5Buttons { try setShowsPS5Buttons(new.showsPS5Buttons) }
         if sharpensPicture != new.sharpensPicture { try setSharpensPicture(new.sharpensPicture) }
         if smoothsEdges != new.smoothsEdges { try setSmoothsEdges(new.smoothsEdges) }
+        if namesPicture != new.namesPicture { try setNamesPicture(new.namesPicture) }
     }
 }

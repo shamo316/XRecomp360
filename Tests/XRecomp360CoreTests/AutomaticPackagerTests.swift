@@ -431,7 +431,7 @@ import Testing
         var changed = try await store.load(project.id)
         changed.ps5Title = "Another Name"
         changed = try await store.save(changed)
-        let picture = try #require(GameTile.draw("x", nil))
+        let picture = try #require(GameTile.draw("x", nil, named: true))
         try PS5Output(changed).setIcon(from: sandbox.file("picture.png", picture))
         try output.setHoldsAt30(true)
         let renamed = try await packager.run(project.id, sdk: LiveSDK.sdk, kit: kit) { _ in }

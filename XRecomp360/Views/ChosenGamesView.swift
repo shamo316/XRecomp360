@@ -57,7 +57,7 @@ struct ChosenGamesView: View {
             }
         }
         addOns(item)
-        SwitchToggles(switches: item.switches) { queue.set($0, for: item.id) }
+        SwitchToggles(switches: item.switches, isForPackage: true) { queue.set($0, for: item.id) }
     }
 
     /// The add-ons that go into the package. Files and whole folders can be chosen together.

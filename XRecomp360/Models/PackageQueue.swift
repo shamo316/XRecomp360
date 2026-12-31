@@ -17,12 +17,15 @@ public struct PackageQueue: Sendable {
         public var showsPS5Buttons: Bool
         public var sharpensPicture: Bool
         public var smoothsEdges: Bool
+        /// The game's name in large letters on its picture in the PS5 library. It is part of the package, and a small update cannot change it.
+        public var namesPicture: Bool
 
-        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false) {
+        public init(holdsAt30: Bool = false, showsPS5Buttons: Bool = true, sharpensPicture: Bool = false, smoothsEdges: Bool = false, namesPicture: Bool = false) {
             self.holdsAt30 = holdsAt30
             self.showsPS5Buttons = showsPS5Buttons
             self.sharpensPicture = sharpensPicture
             self.smoothsEdges = smoothsEdges
+            self.namesPicture = namesPicture
         }
 
         /// A queue that an older version kept has fewer switches, or the triggers of the DualSense, which are only set in the game now.
@@ -32,6 +35,7 @@ public struct PackageQueue: Sendable {
             showsPS5Buttons = try kept.decodeIfPresent(Bool.self, forKey: .showsPS5Buttons) ?? usual.showsPS5Buttons
             sharpensPicture = try kept.decodeIfPresent(Bool.self, forKey: .sharpensPicture) ?? usual.sharpensPicture
             smoothsEdges = try kept.decodeIfPresent(Bool.self, forKey: .smoothsEdges) ?? usual.smoothsEdges
+            namesPicture = try kept.decodeIfPresent(Bool.self, forKey: .namesPicture) ?? usual.namesPicture
         }
     }
 

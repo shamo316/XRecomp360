@@ -125,10 +125,13 @@ public struct PS5Output: Sendable, Equatable {
         var packed: [String: StartProgram]?
         var contents: [String: PackageContents]?
         var updates: [String: Int]?
+        /// `nil` is off. Not in `settings.txt`, because the program on the console has no use for it.
+        var namesPicture: Bool?
     }
     private var versionList: URL { root.appending(path: "versions.json") }
     private var versions: Versions { (try? JSONDecoder().decode(Versions.self, from: Data(contentsOf: versionList))) ?? Versions() }
     private func change(_ edit: (inout Versions) -> Void) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var all = versions
         edit(&all)
         try JSONEncoder().encode(all).write(to: versionList, options: .atomic)
@@ -141,6 +144,10 @@ public struct PS5Output: Sendable, Equatable {
     /// A step alone can pack a program that an earlier version of the app built, and the game is then still that of the earlier one.
     var programVersion: String? { versions.programs[appID] }
     func setProgramVersion(_ app: String) throws { try change { $0.programs[appID] = app } }
+
+    /// Whether the app writes the game's name on the game's own picture. A picture that the person chose never gets it.
+    public var namesPicture: Bool { versions.namesPicture ?? false }
+    public func setNamesPicture(_ on: Bool) throws { try change { $0.namesPicture = on ? true : nil } }
 
     var built: StartProgram? { versions.built?[appID] }
     /// `nil` when the last package was made before the program looked for updates.
@@ -641,8 +648,8 @@ extension Recompiler {
                 var card: GameCard?
                 if let reader, let program = PS5Output.executable(in: output.game) { card = try? await reader.card(program.lastPathComponent, in: game, sdk: sdk) }
                 try Task.checkCancellation()
-                tile = GameTile.draw(output.title, card)
-                onEvent(.line(OutputLine(.app, "The picture in the PS5 library is \(card?.picture != nil || card?.icon != nil ? "the game's own, with its name" : "the name of the game").")))
+                tile = GameTile.draw(output.title, card, named: output.namesPicture)
+                onEvent(.line(OutputLine(.app, "The picture in the PS5 library is \(!GameTile.hasPicture(card) ? "the name of the game" : output.namesPicture ? "the game's own, with its name" : "the game's own, without its name").")))
             }
             let contents = output.contents(project.gameSource, addOns: addOns)
             let made = GameVersion.next(app: output.programVersion, after: GameVersion.higher(output.lastNumber, try await store.lastNumber(of: output.appID)))

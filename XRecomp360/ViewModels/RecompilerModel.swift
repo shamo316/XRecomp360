@@ -12,7 +12,7 @@ final class RecompilerModel {
     }
 
     struct PS5State: Equatable {
-        var hasGame = false, hasProgram = false, hasIcon = false, holdsAt30 = false, showsPS5Buttons = true
+        var hasGame = false, hasProgram = false, hasIcon = false, namesPicture = false, holdsAt30 = false, showsPS5Buttons = true
         var package: URL?
         var made: GameVersion?
     }
@@ -330,6 +330,12 @@ final class RecompilerModel {
     }
 
     /// The next .pkg has it.
+    func setNamesPicture(_ on: Bool) {
+        do { try ps5?.setNamesPicture(on) } catch { report(error, "The setting could not be saved") }
+        if let project { readPS5(project) }
+    }
+
+    /// The next .pkg has it.
     func setHoldsAt30(_ on: Bool) {
         do { try ps5?.setHoldsAt30(on) } catch { report(error, "The setting could not be saved") }
         if let project { readPS5(project) }
@@ -344,7 +350,7 @@ final class RecompilerModel {
     private func readPS5(_ project: Project) {
         let output = PS5Output(project)
         ps5 = output
-        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, package: output.package, made: output.made)
+        ps5State = PS5State(hasGame: output.hasGame, hasProgram: output.hasProgram, hasIcon: output.hasIcon, namesPicture: output.namesPicture, holdsAt30: output.holdsAt30, showsPS5Buttons: output.showsPS5Buttons, package: output.package, made: output.made)
     }
 
     func cancel() {
