@@ -1,0 +1,97 @@
+diff --git a/src/gpu/xenos/host/picture_switches.h b/src/gpu/xenos/host/picture_switches.h
+new file mode 100644
+index 00000000..42769440
+--- /dev/null
++++ b/src/gpu/xenos/host/picture_switches.h
+@@ -0,0 +1,25 @@
++/**
++ * @file        gpu/xenos/host/picture_switches.h
++ *
++ * Added for XRecomp360: settings of the picture that the program can change while a title runs.
++ */
++
++#pragma once
++
++#include <atomic>
++
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++/** Each is 0 for off and 1 for on. With -1 the setting from the start counts. */
++struct PictureSwitches {
++  /** The sharp enlarging, and textures filtered up to 16 times. */
++  std::atomic<i32> sharp{-1};
++  /** The smoothing of edges, FXAA. */
++  std::atomic<i32> smooth_edges{-1};
++};
++
++inline PictureSwitches picture_switches;
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+index 32f13e01..8b5afc35 100644
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -26,6 +26,7 @@
+ #include <rex/utility.h>
+ #include "gpu/xenos/host/ui_tick_pacing.h"
+ #endif
++#include "gpu/xenos/host/picture_switches.h"
+ #include "gpu/xenos/host/present_policy.h"
+ #include "gpu/xenos/host/presenter.h"
+ 
+@@ -374,6 +375,9 @@ std::unique_lock<std::mutex> Presenter::ConsumeGuestOutput(
+   if (paint_config_out) {
+     std::unique_lock<std::mutex> config_lock(guest_output_paint_config_mutex_);
+     *paint_config_out = guest_output_paint_config_;
++    if (const i32 sharp = picture_switches.sharp; sharp >= 0) {
++      paint_config_out->SetSharp(sharp != 0);
++    }
+   }
+ 
+   std::unique_lock<std::mutex> consumer_lock(guest_output_mailbox_consumer_mutex_);
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 32b104df..5bedf17e 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -34,6 +34,7 @@
+ #include "gpu/xenos/draw_range_gather.h"
+ #include "gpu/xenos/draw_state.h"
+ #include "gpu/xenos/host/picture_counts.h"
++#include "gpu/xenos/host/picture_switches.h"
+ #include "gpu/xenos/host/texture_counts.h"
+ #include "gpu/xenos/host/thread_place.h"
+ #include "xenos/shader/shader.h"
+@@ -1932,6 +1933,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   }
+ 
+   SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
++  if (const i32 smooth_edges = picture_switches.smooth_edges; smooth_edges >= 0) {
++    swap_post_effect = smooth_edges != 0 ? SwapPostEffect::kFXAA : SwapPostEffect::kNone;
++  }
+ 
+   u32 frontbuffer_width_scaled, frontbuffer_height_scaled;
+   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index 29b56bae..2772ae4c 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -38,6 +38,7 @@
+ #include "gpu/xenos/host/immediate_drawer.h"
+ #include "gpu/xenos/host/presenter.h"
+ #include "gpu/xenos/host/picture_limit.h"
++#include "gpu/xenos/host/picture_switches.h"
+ #include "gpu/xenos/host/screen_blanks.h"
+ 
+ namespace {
+@@ -136,6 +137,9 @@ u32 XenosGraphicsDriverBase::GetResolutionScaleY() const {
+ }
+ 
+ i32 XenosGraphicsDriverBase::GetAnisotropicOverride() const {
++  if (const i32 sharp = picture_switches.sharp; sharp >= 0) {
++    return sharp != 0 ? 5 : 3;
++  }
+   return graphics_settings_ != nullptr ? graphics_settings_->anisotropic_override.Get() : 3;
+ }
+ 

@@ -36,7 +36,10 @@ class TriggerOverlay final : public rex::ui::DialogBase {
         if (!one->Sources.empty() && std::strcmp(one->Sources[0]->Name, "Prompt") == 0) font = one;
       }
       ImGui::PushFont(font, 30 * unit);
-      Panel(*ImGui::GetWindowDrawList(), place, size, unit, *view);
+      ImDrawList& list = *ImGui::GetWindowDrawList();
+      Frame(list, place, size, unit, *view);
+      if (view->on_picture) Picture(list, place, size, unit, *view);
+      else Triggers(list, place, size, unit, *view);
       ImGui::PopFont();
     }
     ImGui::End();
@@ -54,19 +57,52 @@ class TriggerOverlay final : public rex::ui::DialogBase {
     list.AddText(ImGui::GetFont(), size, ImVec2(x, middle - size / 2), color, text);
   }
 
-  void Panel(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
+  /// What both pages have: the ground, the title, their names and the last line.
+  void Frame(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
+    const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit;
+    list.AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), kBack, 16 * unit);
+    // The font has no bold letters, so these are drawn twice.
+    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, title_.c_str(), 36 * unit);
+    const char* const pages = "L1 / R1";
+    Text(list, right - Wide(pages, 22 * unit), at.y + 44 * unit, kSoft, pages, 22 * unit);
+    float x = left;
+    for (const bool picture : {false, true}) {
+      const char* const name = picture ? "Picture" : "Triggers and rumble";
+      const float wide = Wide(name, 26 * unit);
+      const bool here = picture == view.on_picture;
+      Text(list, x, at.y + 84 * unit, here ? kText : kDim, name, 26 * unit);
+      if (here) list.AddRectFilled(ImVec2(x, at.y + 101 * unit), ImVec2(x + wide, at.y + 104 * unit), kChosen);
+      x += wide + 36 * unit;
+    }
+    Text(list, left, at.y + size.y - 30 * unit, kSoft, view.on_picture ? "D-pad or Cross: change    Circle: close and save" : "D-pad: change    Circle: close and save", 22 * unit);
+  }
+  static float Wide(const char* text, float size) { return ImGui::GetFont()->CalcTextSizeA(size, 1e6f, 0, text).x; }
+
+  /// The second page.
+  void Picture(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
+    const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit, high = 56 * unit;
+    for (int row = 0; row < TriggerMenu::kPictureRows; ++row) {
+      const float top = at.y + 114 * unit + row * high, middle = top + high / 2;
+      const bool chosen = row == view.row, on = view.picture.on[size_t(row)];
+      if (chosen) list.AddRectFilled(ImVec2(at.x + 12 * unit, top + 2 * unit), ImVec2(at.x + size.x - 12 * unit, top + high - 2 * unit), kBand, 10 * unit);
+      Text(list, left, middle, kText, kPictureSwitches[size_t(row)].name);
+      const char* const value = on ? "On" : "Off";
+      const float knob = right - 72 * unit, half = 15 * unit;
+      Text(list, knob - 18 * unit - Wide(value, 30 * unit), middle, kText, value);
+      list.AddRectFilled(ImVec2(knob, middle - half), ImVec2(right, middle + half), on ? kChosen : chosen ? kChosenEmpty : kEmpty, half);
+      list.AddCircleFilled(ImVec2(on ? right - half : knob + half, middle), 11 * unit, kText);
+    }
+  }
+
+  void Triggers(ImDrawList& list, ImVec2 at, ImVec2 size, float unit, const TriggerMenu::View& view) const {
     const bool off = view.setting.kind == TriggerKind::kOff;
     const TriggerFeelName& feel = kTriggerFeels[off ? 0 : int(view.setting.kind) - 1];
     const TriggerStrengths& strengths = view.setting.strengths[off ? 0 : int(view.setting.kind) - 1];
     const float left = at.x + 28 * unit, right = at.x + size.x - 28 * unit, high = 56 * unit;
-    list.AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), kBack, 16 * unit);
-    // The font has no bold letters, so these are drawn twice.
-    for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, title_.c_str(), 36 * unit);
-    Text(list, left, at.y + 80 * unit, kSoft, "DualSense triggers and rumble", 24 * unit);
     const char* const names[] = {"Mode", feel.l2, feel.r2, "Buzz", "Rumble"};
     const uint8_t values[] = {0, strengths.l2, strengths.r2, strengths.buzz, view.rumble};
     for (int row = 0; row < TriggerMenu::kRows; ++row) {
-      const float top = at.y + 106 * unit + row * high, middle = top + high / 2;
+      const float top = at.y + 114 * unit + row * high, middle = top + high / 2;
       const bool chosen = row == view.row, dim = off && row > 0 && row != TriggerMenu::kRumbleRow;
       if (chosen) list.AddRectFilled(ImVec2(at.x + 12 * unit, top + 2 * unit), ImVec2(at.x + size.x - 12 * unit, top + high - 2 * unit), kBand, 10 * unit);
       const ImU32 color = dim ? kDim : kText;
@@ -86,7 +122,6 @@ class TriggerOverlay final : public rex::ui::DialogBase {
       const char number[] = {char('0' + values[row]), 0};
       Text(list, right - ImGui::CalcTextSize(number).x, middle, color, number);
     }
-    Text(list, left, at.y + size.y - 36 * unit, kSoft, "D-pad: change    Circle: close and save", 22 * unit);
   }
 
   static void Arrow(ImDrawList& list, float x, float y, float way, ImU32 color) {

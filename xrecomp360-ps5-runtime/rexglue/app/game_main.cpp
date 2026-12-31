@@ -2,6 +2,7 @@
 // XRecomp360: a recompiled game as an installed app. It runs until the game or the console ends it, and writes game.log.
 #include "gpu/xenos/host/picture_counts.h"
 #include "gpu/xenos/host/picture_limit.h"
+#include "gpu/xenos/host/picture_switches.h"
 #include "gpu/xenos/host/title_picture.h"
 
 #include "console_drivers.h"
@@ -205,7 +206,7 @@ class TriggerKeeper {
       saved_.Remember();
     } else if (is_new_ && !last && hint_time_.Look(has_pictures, NowMs() - last_message_ms)) {
       is_new_ = false;
-      Notify("Hold L1 + R1 and press the touchpad for trigger and rumble settings");
+      Notify("Hold L1 + R1 and press the touchpad for trigger, rumble and picture settings");
       Say("Triggers: the message about the overlay was shown");
       saved_.Remember();
     }
@@ -277,6 +278,61 @@ std::vector<std::string> ReadSettings(const std::filesystem::path& folder, std::
   if (file) std::fclose(file);
   return words;
 }
+
+/// Turns on and off what the second page of the overlay switches, and keeps it for the next start.
+class PictureKeeper {
+ public:
+  /// words are the settings for ReXGlue. The two switches of the Make .pkg page are among them and count until something is chosen in the game.
+  PictureKeeper(const std::vector<std::string>& words, uint32_t title) {
+    char name[24];
+    std::snprintf(name, sizeof name, "%08X.picture", unsigned(title));
+    file_ = std::filesystem::path(COPIES_FOLDER).parent_path() / "triggers" / name;
+    const auto has = [&](std::string_view word) { return std::find(words.begin(), words.end(), word) != words.end(); };
+    kept_.on = {has("--gpu.xenos.present_sharp=true"), has("--gpu.xenos.swap_post_effect=fxaa")};
+    std::string text(200, 0);
+    if (FILE* file = std::fopen(file_.c_str(), "rb")) {
+      text.resize(std::fread(text.data(), 1, text.size(), file));
+      std::fclose(file);
+      if (const auto choice = ReadPictureFile(text, kept_)) kept_ = *choice;
+      else Say("Picture: what was chosen in the game before is damaged");
+    }
+    trigger_menu.SetPicture(kept_);
+    Say("Picture: %s", DescribePicture(kept_).c_str());
+    Use(kept_);
+  }
+
+  /// Call it ten times a second, and with last after the game has ended.
+  void Look(bool last = false) {
+    const auto news = trigger_menu.Ask();
+    if (news.picture != used_) Use(news.picture), Say("Picture: %s", DescribePicture(used_).c_str());
+    if (used_ != kept_ && (last || news.opened == news.closed)) {
+      kept_ = used_;
+      if (Save()) Say("Picture: saved for the next start");
+      else Say("Picture: %s is not written, %s", file_.c_str(), std::strerror(errno));
+    }
+  }
+
+ private:
+  void Use(const PictureChoice& choice) {
+    used_ = choice;
+    rex::gpu::picture_switches.sharp = choice.on[kSharp];
+    rex::gpu::picture_switches.smooth_edges = choice.on[kEdges];
+  }
+  bool Save() const {
+    std::error_code error;
+    std::filesystem::create_directories(file_.parent_path(), error);
+    const std::string text = WritePictureFile(kept_);
+    FILE* file = std::fopen(file_.c_str(), "wb");
+    if (!file) return false;
+    const bool good = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    if (std::fclose(file) != 0 || !good) return false;
+    std::filesystem::permissions(file_, std::filesystem::perms(0666), error);
+    return true;
+  }
+
+  std::filesystem::path file_;
+  PictureChoice kept_, used_;
+};
 
 /// A game with button icons made for it by hand does not need the search for them in its textures. One setting turns off both.
 void ChooseButtonIcons(std::vector<std::string>& words) {
@@ -351,6 +407,7 @@ void RunGame(const char* argument) {
   std::string trigger_line;
   std::vector<std::string> settings = ReadSettings(folder, trigger_line);
   TriggerKeeper triggers(trigger_line, FindTitleId(folder));
+  PictureKeeper picture(settings, FindTitleId(folder));
   WhatRuns what_runs;
   PictureWatch picture_watch;
   std::thread pulse([&] {  // shows later whether the program still ran, and what it had left
@@ -359,6 +416,7 @@ void RunGame(const char* argument) {
       unsigned pictures = 0;
       for (const auto& some : rex::gpu::vulkan::picture_counts.times) pictures += some;
       triggers.Look(pictures > 0);
+      picture.Look();
       if (picture_watch.Look(pictures) && update_report.result == kUpdateRuns) update_worked(), Say("Update %u has shown pictures for five seconds, so it counts as good", update_build);
 #ifdef __PROSPERO__
       // Until the shaders from before are made the screen would only be black. That can take most of a minute after an update of the driver.
@@ -398,6 +456,7 @@ void RunGame(const char* argument) {
   ended = true;
   pulse.join();
   triggers.Look(false, true);
+  picture.Look(true);
   shaders.Update(true);
   Say("RESULT the game ended (reason %d, code %d)", exit_reason.load(), code);
   if (exit_reason < 0) Notify("the game did not start, see game.log");

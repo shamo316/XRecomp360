@@ -2,6 +2,8 @@
 // The overlay in which the feel of the triggers and the strength of the rumble are changed while a game runs. L1, R1 and the pressed touch pad together open and close it.
 // Here is what the buttons do. console_drivers.cpp gives it every reading of a pad, trigger_overlay.cpp draws it, and saved_triggers.h keeps what was chosen.
 //
+// It has a second page for the picture, see picture_choice.h. L1 and R1 go from one to the other.
+//
 // While it is open the game sees a pad with nothing pressed, and also after that until every button is up. Otherwise the last press would reach it.
 #pragma once
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <string_view>
 #include <utility>
 
+#include "picture_choice.h"
 #include "rumble.h"
 #include "trigger_feel.h"
 
@@ -44,11 +47,11 @@ inline std::string OverlayTitle(std::string_view made_with) {
 class TriggerMenu {
  public:
   using Clock = std::chrono::steady_clock;
-  static constexpr uint32_t kL1 = 0x400, kR1 = 0x800, kTouchPad = 0x100000, kCircle = 0x2000, kUp = 0x10, kRight = 0x20, kDown = 0x40, kLeft = 0x80;
+  static constexpr uint32_t kL1 = 0x400, kR1 = 0x800, kTouchPad = 0x100000, kCircle = 0x2000, kCross = 0x4000, kUp = 0x10, kRight = 0x20, kDown = 0x40, kLeft = 0x80;
   static constexpr uint32_t kCombo = kL1 | kR1 | kTouchPad;
   static constexpr uint32_t kEveryButton = 0x10FFFE;  // the other bits are not known to be buttons
   static constexpr uint8_t kPressed = 30;             // from here on a trigger counts as pressed, as in the Xbox 360's own library
-  static constexpr int kRows = 5, kRumbleRow = kRows - 1, kPads = 4;
+  static constexpr int kRows = 5, kRumbleRow = kRows - 1, kPads = 4, kPictureRows = int(kPictureSwitches.size());
   static constexpr std::chrono::milliseconds kFirstWait{400}, kNextWait{120};
   static constexpr std::chrono::milliseconds kTouchWait{120}, kTouchTap{70};
 
@@ -70,6 +73,10 @@ class TriggerMenu {
   TriggerChoice Now() const {
     std::lock_guard guard(mutex_);
     return setting_.Now();
+  }
+  void SetPicture(const PictureChoice& picture) {
+    std::lock_guard guard(mutex_);
+    picture_ = picture;
   }
   /// 0 to 8, the same for every feel of the triggers and without one.
   uint8_t Rumble() const {
@@ -117,22 +124,25 @@ class TriggerMenu {
     int row;
     TriggerSetting setting;
     uint8_t rumble;
+    bool on_picture = false;  // the second page
+    PictureChoice picture{};
   };
   bool is_open() const { return open_.load(std::memory_order_relaxed); }
   std::optional<View> Look() const {
     std::lock_guard guard(mutex_);
     if (!open_) return std::nullopt;
-    return View{row_, setting_, rumble_};
+    return View{row_, setting_, rumble_, on_picture_, picture_};
   }
   /// How often it was opened and closed, and what is chosen now.
   struct News {
     unsigned opened = 0, closed = 0;
     TriggerSetting setting;
     uint8_t rumble = kGameRumble;
+    PictureChoice picture{};
   };
   News Ask() const {
     std::lock_guard guard(mutex_);
-    return {opened_, closed_, setting_, rumble_};
+    return {opened_, closed_, setting_, rumble_, picture_};
   }
 
  private:
@@ -176,6 +186,18 @@ class TriggerMenu {
 
   /// Says in answer if the strength of the buzz or of the rumble changed.
   void Move(uint32_t buttons, uint32_t pressed, Clock::time_point now, Answer& answer) {
+    // The one that is still held from opening it is not news.
+    if (pressed & (kL1 | kR1)) {
+      std::lock_guard guard(mutex_);
+      const bool picture = pressed & kR1;
+      if (picture != std::exchange(on_picture_, picture)) row_ = 0, direction_ = 0;
+      return;
+    }
+    if (on_picture_ && pressed & kCross) {
+      std::lock_guard guard(mutex_);
+      picture_.on[size_t(row_)] = !picture_.on[size_t(row_)];
+      return;
+    }
     constexpr uint32_t kDirections[] = {kUp, kDown, kLeft, kRight};
     uint32_t go = 0;
     for (const uint32_t direction : kDirections) {
@@ -188,12 +210,17 @@ class TriggerMenu {
       direction_ = 0;
     } else if (direction_ && now >= next_) {
       // The feel does not run through while the button is held.
-      if (row_ != 0 || direction_ == kDown) go = direction_;
+      if (row_ != 0 || direction_ == kDown || on_picture_) go = direction_;
       next_ = now + kNextWait;
     }
     if (!go) return;
     std::lock_guard guard(mutex_);
     const int step = go == kDown || go == kRight ? 1 : -1;
+    if (on_picture_) {
+      if (go == kUp || go == kDown) row_ = std::clamp(row_ + step, 0, kPictureRows - 1);
+      else picture_.on[size_t(row_)] = step > 0;
+      return;
+    }
     if (go == kUp || go == kDown) {
       // While the triggers are off there is nothing to change in their rows.
       row_ = setting_.kind == TriggerKind::kOff ? (step > 0 ? kRumbleRow : 0) : std::clamp(row_ + step, 0, kRows - 1);
@@ -222,6 +249,8 @@ class TriggerMenu {
   mutable std::mutex mutex_;  // for what the other threads look at
   TriggerSetting setting_;
   uint8_t rumble_ = kGameRumble;
+  PictureChoice picture_;
+  bool on_picture_ = false;  // stays for the next time
   int row_ = 0;
   unsigned opened_ = 0, closed_ = 0;
   std::atomic<bool> open_ = false;

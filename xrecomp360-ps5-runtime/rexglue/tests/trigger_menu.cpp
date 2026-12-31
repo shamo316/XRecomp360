@@ -253,6 +253,50 @@ static void CheckTitle() {
   for (const char* none : {"", "unknown"}) Check(OverlayTitle(none) == "XRecomp360", "without a version only the name");
 }
 
+/// The second page: L1 and R1 go from one to the other, and nothing there changes the triggers.
+static void CheckPicture() {
+  Player player;
+  player.menu.SetPicture({{true, false}});
+  const auto before = player.menu.Ask().setting;
+  const auto on = [&](size_t row) { return player.menu.Ask().picture.on[row]; };
+  player.Open();
+  Check(!player.menu.Look()->on_picture, "the triggers come first");
+  player.Tap(Menu::kDown), player.Tap(Menu::kR1);
+  Check(player.menu.Look()->on_picture && player.Row() == 0, "R1 goes to the picture, at its top");
+  player.Tap(Menu::kR1);
+  Check(player.menu.Look()->on_picture, "and stays there");
+  player.Tap(Menu::kLeft);
+  Check(!on(0) && !on(1), "left turns off");
+  player.Tap(Menu::kLeft);
+  Check(!on(0), "and does not turn on again");
+  player.Tap(Menu::kRight);
+  Check(on(0), "right turns on");
+  player.Tap(Menu::kCross);
+  Check(!on(0), "cross changes it");
+  for (int i = 0; i < 6; ++i) player.Tap(Menu::kDown);
+  Check(player.Row() == Menu::kPictureRows - 1, "down stops at the last row");
+  player.Tap(Menu::kCross);
+  Check(on(1) && !on(0), "each row is its own");
+  Check(player.menu.Ask().setting == before && player.buzzes == 0 && player.samples == 0, "the triggers and the rumble stay as they are");
+  player.Tap(Menu::kCircle);
+  Check(!player.menu.is_open() && player.menu.Ask().closed == 1 && on(1), "circle closes it");
+  player.Open();
+  Check(player.menu.Look()->on_picture && player.Row() == 0, "the page is the same the next time, although L1 opened it");
+  player.Tap(Menu::kL1);
+  Check(!player.menu.Look()->on_picture, "L1 goes back");
+  player.Tap(Menu::kCross);
+  Check(player.menu.Ask().picture == PictureChoice{{false, true}}, "cross does nothing there");
+  for (unsigned bits = 0; bits < 4; ++bits) {
+    PictureChoice choice;
+    for (size_t i = 0; i < 2; ++i) choice.on[i] = bits >> i & 1;
+    const std::string text = WritePictureFile(choice);
+    Check(ReadPictureFile(text) == choice, "the file comes back");
+    for (size_t size = 0; size < text.size(); ++size) Check(!ReadPictureFile(text.substr(0, size)), "half a file is none");
+  }
+  Check(ReadPictureFile("XRecomp360 picture 1\nnew on\nsharp on\nend\n", {{false, true}}) == PictureChoice{{true, true}}, "a file of another version");
+  Check(!ReadPictureFile("XRecomp360 picture 2\nsharp on\nend\n"), "another kind of file");
+}
+
 /// Which readings of the touch pad reach the game as Back.
 static void CheckTouch() {
   Player player;
@@ -333,6 +377,7 @@ int main(int, char** arguments) {
   CheckCombo();
   CheckHidden();
   CheckMoves();
+  CheckPicture();
   CheckFile(arguments[1]);
   CheckWithoutLine(arguments[1]);
   CheckRumbleFile(arguments[1]);
