@@ -65,6 +65,10 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
 
 void Fiber::SwitchTo(Fiber* target) {
   Fiber* from = g_current_fiber;
+  if (target == from) {
+    // A title may switch a fiber to itself. The stack pointer kept for it is from its last switch, and the stack has changed since.
+    return;
+  }
   g_current_fiber = target;
   rex_ps5_switch_stack(&from->stack_pointer_, target->stack_pointer_);
 }

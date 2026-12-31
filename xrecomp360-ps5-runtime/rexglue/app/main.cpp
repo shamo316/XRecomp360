@@ -186,10 +186,12 @@ void TestFibers() {
         } catch (const std::exception&) {
           ++fiber_visits;
         }
+        Fiber::SwitchTo(other_fiber);  // to itself, as Infinite Undiscovery does
         Fiber::SwitchTo(main_fiber);
       }
     }, nullptr);
     for (int i = 0; i < 1000; ++i) Fiber::SwitchTo(other_fiber);
+    Fiber::SwitchTo(main_fiber);
     other_fiber->Destroy();
     main_fiber->Destroy();
   }).join();
