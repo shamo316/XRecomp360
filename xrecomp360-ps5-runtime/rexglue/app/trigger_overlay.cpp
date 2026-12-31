@@ -25,7 +25,7 @@ class TriggerOverlay final : public rex::ui::DialogBase {
     const auto view = menu_.Look();
     if (!view) return false;
     const float unit = io.DisplaySize.y / 1080;  // of a picture with 1080 lines
-    const ImVec2 size{620 * unit, 398 * unit}, place{64 * unit, io.DisplaySize.y - size.y - 64 * unit};
+    const ImVec2 size{620 * unit, 454 * unit}, place{64 * unit, io.DisplaySize.y - size.y - 64 * unit};
     ImGui::SetNextWindowPos(place);
     ImGui::SetNextWindowSize(size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
@@ -62,12 +62,12 @@ class TriggerOverlay final : public rex::ui::DialogBase {
     list.AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), kBack, 16 * unit);
     // The font has no bold letters, so these are drawn twice.
     for (const float more : {0.0f, 0.9f}) Text(list, left + more * unit, at.y + 44 * unit, IM_COL32_WHITE, title_.c_str(), 36 * unit);
-    Text(list, left, at.y + 80 * unit, kSoft, "DualSense triggers", 24 * unit);
-    const char* const names[] = {"Mode", feel.l2, feel.r2, "Buzz"};
-    const uint8_t values[] = {0, strengths.l2, strengths.r2, strengths.buzz};
+    Text(list, left, at.y + 80 * unit, kSoft, "DualSense triggers and rumble", 24 * unit);
+    const char* const names[] = {"Mode", feel.l2, feel.r2, "Buzz", "Rumble"};
+    const uint8_t values[] = {0, strengths.l2, strengths.r2, strengths.buzz, view.rumble};
     for (int row = 0; row < TriggerMenu::kRows; ++row) {
       const float top = at.y + 106 * unit + row * high, middle = top + high / 2;
-      const bool chosen = row == view.row, dim = off && row > 0;
+      const bool chosen = row == view.row, dim = off && row > 0 && row != TriggerMenu::kRumbleRow;
       if (chosen) list.AddRectFilled(ImVec2(at.x + 12 * unit, top + 2 * unit), ImVec2(at.x + size.x - 12 * unit, top + high - 2 * unit), kBand, 10 * unit);
       const ImU32 color = dim ? kDim : kText;
       Text(list, left, middle, color, names[row]);

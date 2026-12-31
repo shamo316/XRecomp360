@@ -19,14 +19,14 @@ static void Check(bool good, const std::string& what) {
 struct Player {
   Menu menu;
   Menu::Clock::time_point now{100s};
-  int buzzes = 0;
+  int buzzes = 0, samples = 0;
 
   /// Returns whether the game saw it.
   bool Hold(uint32_t buttons, std::chrono::milliseconds time = 16ms, int pad = 0, uint8_t l2 = 0, uint8_t r2 = 0) {
     bool seen = false;
     for (const auto end = now + time; now < end; now += 16ms) {
       const auto answer = menu.Read(pad, buttons, l2, r2, now);
-      buzzes += answer.try_buzz;
+      buzzes += answer.try_buzz, samples += answer.try_rumble;
       seen |= !answer.hidden;
     }
     return seen;
@@ -89,8 +89,16 @@ static void CheckMoves() {
   Player player;
   player.Open();
   Check(player.menu.Now().kind == TriggerKind::kOff, "off");
-  player.Hold(Menu::kDown, 3s), player.Tap(Menu::kLeft);
-  Check(player.Row() == 0 && player.menu.Now().kind == TriggerKind::kOff, "nothing below while it is off");
+  player.Hold(Menu::kDown, 3s);
+  Check(player.Row() == 4, "only the rumble is below while it is off");
+  player.Tap(Menu::kRight);
+  Check(player.menu.Rumble() == 5 && player.menu.Look()->rumble == 5 && player.menu.Ask().rumble == 5 && player.samples == 1 && player.buzzes == 0 && player.menu.Now().kind == TriggerKind::kOff, "and can be changed and felt");
+  player.Hold(Menu::kRight, 5s), player.Hold(0);
+  Check(player.menu.Rumble() == 8 && player.samples == 4, "up to 8, and no sample without a change");
+  player.Hold(Menu::kLeft, 5s), player.Hold(0);
+  Check(player.menu.Rumble() == 0 && player.samples == 12, "down to 0");
+  player.Tap(Menu::kRight), player.Tap(Menu::kUp), player.Tap(Menu::kLeft);
+  Check(player.Row() == 0 && player.menu.Rumble() == 1 && player.menu.Now().kind == TriggerKind::kOff, "and up again");
   player.Hold(Menu::kRight, 3s), player.Hold(0);
   Check(player.menu.Now() == TriggerChoice{TriggerKind::kPedals, {2, 2, 5}}, "on, with its first strengths, and only one step however long");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight);
@@ -99,8 +107,9 @@ static void CheckMoves() {
   Check(player.Row() == 2 && player.Now() == TriggerStrengths{3, 1, 5} && player.buzzes == 0, "the throttle");
   player.Tap(Menu::kDown), player.Tap(Menu::kRight);
   Check(player.Row() == 3 && player.Now() == TriggerStrengths{3, 1, 6} && player.buzzes == 1, "the buzz, to be felt at once");
-  player.Tap(Menu::kDown);
-  Check(player.Row() == 3, "the last row");
+  player.Tap(Menu::kDown), player.Tap(Menu::kRight), player.Tap(Menu::kDown);
+  Check(player.Row() == 4 && player.menu.Rumble() == 2 && player.buzzes == 1 && player.Now() == TriggerStrengths{3, 1, 6}, "the last row is the rumble, and the triggers do not mind");
+  player.Tap(Menu::kUp);
   player.Hold(Menu::kRight, 390ms);
   Check(player.Now().buzz == 7, "one step at first");
   player.Hold(Menu::kRight, 100ms);
@@ -121,6 +130,7 @@ static void CheckMoves() {
   Check(!player.menu.Now().Any(), "off");
   player.Tap(Menu::kRight);
   Check(player.Now() == TriggerStrengths{3, 1, 0}, "and on again as before");
+  Check(player.menu.Rumble() == 2, "the rumble is the same for all of them");
   player.Tap(Menu::kDown), player.Hold(Menu::kRight, 300ms);
   player.menu.Pause(), player.now += 5s;
   player.Hold(Menu::kRight, 1s);
@@ -272,6 +282,51 @@ static void CheckTouch() {
   Check(touches(0, 1s) == 0, "the system's own menu ends it");
 }
 
+/// The rumble has a file of its own, which the one for the triggers and the line in settings.txt do not touch.
+static void CheckRumbleFile(const fs::path& folder) {
+  fs::remove_all(folder);
+  const fs::path path = folder / "triggers" / "4D530910.txt", own = folder / "triggers" / "4D530910.rumble";
+  std::vector<std::string> said;
+  const auto keeper = [&](std::string line = "") { return SavedTriggers(path, line, [&](const std::string& text) { said.push_back(text); }); };
+  const auto read = [](const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  using Result = SavedTriggers::Result;
+  TriggerSetting gun;
+  gun.kind = TriggerKind::kGun;
+  auto keep = keeper();
+  Check(keep.LoadRumble() == 4 && keep.SaveRumble(4) == Result::kSame && !fs::exists(folder) && said.empty(), "4 at first, and no file for it");
+  Check(keep.Save(gun) == Result::kSaved, "the triggers");
+  const std::string triggers = read(path);
+  Check(triggers == "XRecomp360 triggers 1\nline off\nnow gun\nfeel pedals.2.2.5\nfeel gun.1.1.5\nend\n", "byte for byte what the programs from before the rumble wrote and read");
+  Check(keeper().LoadRumble() == 4, "a file from before the rumble");
+  for (uint8_t strength : {0, 1, 2, 3, 5, 6, 7, 8, 4}) Check(keep.SaveRumble(strength) == Result::kSaved && keep.SaveRumble(strength) == Result::kSame && keeper().LoadRumble() == strength, "each strength comes back");
+  Check(keep.SaveRumble(7) == Result::kSaved && read(own) == "XRecomp360 rumble 1\nstrength 7\nend\n" && read(path) == triggers, "the file for the triggers stays as it is");
+  Check(!keeper().IsNew() && keeper().Load({}) == gun && said.size() == 1, "and is still read");
+  Check(keeper("pedals.2.1.3").Load(TriggerSetting(*ReadTriggers("pedals.2.1.3"))).kind == TriggerKind::kPedals && !fs::exists(path) && keeper("off").LoadRumble() == 7, "another line in settings.txt does not change the rumble");
+  const std::string good = read(own);
+  const auto broken = [&](const std::string& text) {
+    std::ofstream(own, std::ios::binary) << text;
+    said.clear();
+    return keeper().LoadRumble() == 4 && said.size() == 1;
+  };
+  for (size_t size = 0; size < good.size(); ++size) Check(broken(good.substr(0, size)), "half a file is 4");
+  for (const char* text : {"XRecomp360 rumble 1\nstrength 9\nend\n", "XRecomp360 rumble 1\nstrength -1\nend\n", "XRecomp360 rumble 2\nstrength 7\nend\n", "XRecomp360 rumble 1\nstrength 7\nend\n\n", "7"}) Check(broken(text), "a broken file is 4");
+  auto after = keeper();
+  after.LoadRumble();
+  Check(after.SaveRumble(6) == Result::kSaved && keeper().LoadRumble() == 6, "and is replaced");
+  fs::rename(own, own.string() + ".new");
+  Check(keeper().LoadRumble() == 6, "the program ended just before the new file got its place");
+  fs::remove_all(folder);
+  std::ofstream(folder) << "a file where the folder should be";
+  said.clear();
+  Check(after.SaveRumble(2) == Result::kFailed && said.size() == 1 && said[0].starts_with("Rumble: ") && said[0].find("4D530910.rumble is not written") != std::string::npos, "it cannot be written, and says so");
+  fs::remove(folder);
+  Check(after.SaveRumble(2) == Result::kSaved, "the next time it is tried again");
+  fs::remove_all(folder);
+}
+
 int main(int, char** arguments) {
   CheckTouch();
   CheckTitle();
@@ -280,5 +335,6 @@ int main(int, char** arguments) {
   CheckMoves();
   CheckFile(arguments[1]);
   CheckWithoutLine(arguments[1]);
+  CheckRumbleFile(arguments[1]);
   std::puts("trigger menu: all good");
 }

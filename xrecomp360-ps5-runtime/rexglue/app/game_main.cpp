@@ -165,7 +165,11 @@ std::string DescribeTriggers(const TriggerChoice& choice) {
   return text;
 }
 
-/// Shows the overlay for the triggers while it is open and keeps what was chosen there. The threads that read the pads and draw never wait for a file.
+std::string DescribeRumble(uint8_t strength) {
+  return !strength ? "off" : std::to_string(strength) + " of 8" + (strength == kGameRumble ? ", as strong as the game wants it" : "");
+}
+
+/// Shows the overlay for the triggers and the rumble while it is open and keeps what was chosen there. The threads that read the pads and draw never wait for a file.
 class TriggerKeeper {
  public:
   /// setting is what stands behind "triggers=" in settings.txt, or empty. Without it and without a choice from before, the triggers are off.
@@ -177,6 +181,8 @@ class TriggerKeeper {
     if (!read) Say("Triggers: their line in settings.txt is not understood");
     trigger_menu.Set(saved_.Load(TriggerSetting(read.value_or(TriggerChoice{}))));
     Say("Triggers: %s. L1, R1 and the touch pad together change them in the game", DescribeTriggers(trigger_menu.Now()).c_str());
+    trigger_menu.SetRumble(saved_.LoadRumble());
+    Say("Rumble: %s", DescribeRumble(trigger_menu.Rumble()).c_str());
   }
 
   /// Call it ten times a second, and with last after the game has ended.
@@ -199,7 +205,7 @@ class TriggerKeeper {
       saved_.Remember();
     } else if (is_new_ && !last && hint_time_.Look(has_pictures, NowMs() - last_message_ms)) {
       is_new_ = false;
-      Notify("Hold L1 + R1 and press the touchpad for trigger settings");
+      Notify("Hold L1 + R1 and press the touchpad for trigger and rumble settings");
       Say("Triggers: the message about the overlay was shown");
       saved_.Remember();
     }
@@ -209,7 +215,10 @@ class TriggerKeeper {
     Say("Triggers: %s", DescribeTriggers(news.setting.Now()).c_str());
     const auto result = saved_.Save(news.setting);
     Say("Triggers: %s", result == SavedTriggers::Result::kSame ? "nothing was changed" : result == SavedTriggers::Result::kSaved ? "saved for the next start" : "not saved, they count until the game ends");
+    const auto rumble = saved_.SaveRumble(news.rumble);
+    if (rumble != SavedTriggers::Result::kSame) Say("Rumble: %s, %s", DescribeRumble(news.rumble).c_str(), rumble == SavedTriggers::Result::kSaved ? "saved for the next start" : "not saved, it counts until the game ends");
     if (result == SavedTriggers::Result::kFailed) Notify("the triggers could not be saved, they stay like this until the game ends, see game.log");
+    else if (rumble == SavedTriggers::Result::kFailed) Notify("the rumble could not be saved, it stays like this until the game ends, see game.log");
   }
 
  private:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The overlay in which the feel of the triggers is changed while a game runs. L1, R1 and the pressed touch pad together open and close it.
+// The overlay in which the feel of the triggers and the strength of the rumble are changed while a game runs. L1, R1 and the pressed touch pad together open and close it.
 // Here is what the buttons do. console_drivers.cpp gives it every reading of a pad, trigger_overlay.cpp draws it, and saved_triggers.h keeps what was chosen.
 //
 // While it is open the game sees a pad with nothing pressed, and also after that until every button is up. Otherwise the last press would reach it.
@@ -13,7 +13,9 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include "rumble.h"
 #include "trigger_feel.h"
 
 /// Which feel is on, and the strengths of each one, so that changing the feel does not forget those of the other.
@@ -46,13 +48,14 @@ class TriggerMenu {
   static constexpr uint32_t kCombo = kL1 | kR1 | kTouchPad;
   static constexpr uint32_t kEveryButton = 0x10FFFE;  // the other bits are not known to be buttons
   static constexpr uint8_t kPressed = 30;             // from here on a trigger counts as pressed, as in the Xbox 360's own library
-  static constexpr int kRows = 4, kPads = 4;
+  static constexpr int kRows = 5, kRumbleRow = kRows - 1, kPads = 4;
   static constexpr std::chrono::milliseconds kFirstWait{400}, kNextWait{120};
   static constexpr std::chrono::milliseconds kTouchWait{120}, kTouchTap{70};
 
   struct Answer {
     bool hidden = false;  // the game gets a pad with nothing pressed
     bool try_buzz = false;
+    bool try_rumble = false;
     bool touch = false;  // whether the game may see the touch pad as pressed, which is Back for it
   };
 
@@ -60,9 +63,18 @@ class TriggerMenu {
     std::lock_guard guard(mutex_);
     setting_ = setting;
   }
+  void SetRumble(uint8_t strength) {
+    std::lock_guard guard(mutex_);
+    rumble_ = strength;
+  }
   TriggerChoice Now() const {
     std::lock_guard guard(mutex_);
     return setting_.Now();
+  }
+  /// 0 to 8, the same for every feel of the triggers and without one.
+  uint8_t Rumble() const {
+    std::lock_guard guard(mutex_);
+    return rumble_;
   }
 
   /// One reading of a pad. Only the pad that opened the overlay is used in it, and the game goes on seeing the others.
@@ -85,7 +97,7 @@ class TriggerMenu {
     }
     Answer answer{.hidden = true};
     if (combo || pressed & kCircle) Close();
-    else answer.try_buzz = Move(buttons, pressed, now);
+    else Move(buttons, pressed, now, answer);
     return answer;
   }
 
@@ -104,21 +116,23 @@ class TriggerMenu {
   struct View {
     int row;
     TriggerSetting setting;
+    uint8_t rumble;
   };
   bool is_open() const { return open_.load(std::memory_order_relaxed); }
   std::optional<View> Look() const {
     std::lock_guard guard(mutex_);
     if (!open_) return std::nullopt;
-    return View{row_, setting_};
+    return View{row_, setting_, rumble_};
   }
   /// How often it was opened and closed, and what is chosen now.
   struct News {
     unsigned opened = 0, closed = 0;
     TriggerSetting setting;
+    uint8_t rumble = kGameRumble;
   };
   News Ask() const {
     std::lock_guard guard(mutex_);
-    return {opened_, closed_, setting_};
+    return {opened_, closed_, setting_, rumble_};
   }
 
  private:
@@ -160,8 +174,8 @@ class TriggerMenu {
     open_ = false;
   }
 
-  /// Returns true if the strength of the buzz changed.
-  bool Move(uint32_t buttons, uint32_t pressed, Clock::time_point now) {
+  /// Says in answer if the strength of the buzz or of the rumble changed.
+  void Move(uint32_t buttons, uint32_t pressed, Clock::time_point now, Answer& answer) {
     constexpr uint32_t kDirections[] = {kUp, kDown, kLeft, kRight};
     uint32_t go = 0;
     for (const uint32_t direction : kDirections) {
@@ -177,22 +191,26 @@ class TriggerMenu {
       if (row_ != 0 || direction_ == kDown) go = direction_;
       next_ = now + kNextWait;
     }
-    if (!go) return false;
+    if (!go) return;
     std::lock_guard guard(mutex_);
     const int step = go == kDown || go == kRight ? 1 : -1;
     if (go == kUp || go == kDown) {
-      row_ = std::clamp(row_ + step, 0, setting_.kind == TriggerKind::kOff ? 0 : kRows - 1);  // nothing to change below while it is off
-      return false;
+      // While the triggers are off there is nothing to change in their rows.
+      row_ = setting_.kind == TriggerKind::kOff ? (step > 0 ? kRumbleRow : 0) : std::clamp(row_ + step, 0, kRows - 1);
+      return;
     }
     if (row_ == 0) {
       setting_.kind = TriggerKind(std::clamp(int(setting_.kind) + step, 0, kTriggerFeelCount));
-      return false;
+      return;
+    }
+    const auto change = [&](uint8_t& strength) { return std::exchange(strength, uint8_t(std::clamp(strength + step, 0, 8))) != strength; };
+    if (row_ == kRumbleRow) {
+      answer.try_rumble = change(rumble_);
+      return;
     }
     TriggerStrengths& strengths = setting_.Strengths();
-    uint8_t& strength = row_ == 1 ? strengths.l2 : row_ == 2 ? strengths.r2 : strengths.buzz;
-    const uint8_t before = strength;
-    strength = uint8_t(std::clamp(strength + step, 0, 8));
-    return row_ == 3 && strength != before;
+    const bool changed = change(row_ == 1 ? strengths.l2 : row_ == 2 ? strengths.r2 : strengths.buzz);
+    answer.try_buzz = row_ == 3 && changed;
   }
 
   // Only the thread that reads the pads uses these. ReXGlue makes one such call at a time.
@@ -203,6 +221,7 @@ class TriggerMenu {
 
   mutable std::mutex mutex_;  // for what the other threads look at
   TriggerSetting setting_;
+  uint8_t rumble_ = kGameRumble;
   int row_ = 0;
   unsigned opened_ = 0, closed_ = 0;
   std::atomic<bool> open_ = false;

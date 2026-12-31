@@ -27,7 +27,7 @@ It is not an emulator that you load games into. It recompiles the game's code wi
   - **Sharper picture:** keeps ground and wall textures clear at a distance and at an angle (stronger texture filtering), and scales the game's picture up to your TV more sharply. It doesn't raise the game's own resolution.
   - **Smoother edges:** softens the jagged edges on objects (FXAA anti-aliasing), while trying to keep the text crisp.
 - **On-screen keyboard:** a game that asks you to type something, such as the name of your character, shows a keyboard that you use with the controller. It needs a game made with v0.6.1 or later.
-- **DualSense triggers (experimental):** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. It is off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
+- **DualSense triggers (experimental):** in every game, hold L1 + R1 and press the touchpad to open a small box, and change it with the D-pad. With "Racing pedals", L2 and R2 push back like the brake and throttle of a car. With "Gun trigger", R2 resists and then gives way. A hit is felt as a short buzz. You set how strong each one is and feel it right away. "Rumble" in the same box makes the controller's normal rumble weaker or stronger, also with the triggers off: 4 is as the game wants it, 0 is off. The triggers are off at first, and your choice is kept on the PS5 for each game. It needs a DualSense and a game made with v0.6.1 or later.
 - **Games on several discs** become one `.pkg`, and the DLL files of a game are added too.
 - **Small game updates (experimental):** the page **Game Updates** changes a game that is already on your PS5, without making and installing the whole `.pkg` again. Turn **Sharper picture**, **Smoother edges** or the PS5 buttons on or off, and get later fixes and new features, by copying one small folder. The game must be made with v0.6.1 or later. See [Small game updates](#small-game-updates-experimental).
 - **Send to PS5 (experimental):** copies such an update to your PS5 over your own network, when an FTP program such as NASPkg runs on it.
@@ -108,7 +108,7 @@ A whole `.pkg` takes long to make, copy and install, because it holds all files 
 - get the fixes that a newer version of XRecomp360 has for your game,
 - get new features of later versions, when they are part of the program.
 
-The DualSense triggers need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
+The DualSense triggers and the rumble need no update. You change them in the game: hold **L1 + R1** and press the **touchpad**.
 
 The page **Game Updates** lists the games that this app made a `.pkg` of. Change a switch there, or use a newer version of the app, and choose **Make Update**. The result is one folder, much smaller than the game.
 

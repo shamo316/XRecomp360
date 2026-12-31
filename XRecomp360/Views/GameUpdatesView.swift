@@ -105,7 +105,7 @@ struct SwitchToggles: View {
         toggle("Hold at 30 pictures a second, only for a game that runs too fast on the PS5", \.holdsAt30, "queue.hold30")
         toggle("Sharper picture (experimental), more work for the PS5's graphics", \.sharpensPicture, "queue.sharp")
         toggle("Smoother edges (experimental)", \.smoothsEdges, "queue.edges")
-        Text("DualSense triggers: in the game, hold L1 + R1 + touchpad.").foregroundStyle(.secondary).accessibilityIdentifier("queue.triggers")
+        Text("DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad.").foregroundStyle(.secondary).accessibilityIdentifier("queue.triggers")
     }
 
     private func toggle(_ title: String, _ key: WritableKeyPath<PackageQueue.Switches, Bool>, _ name: String) -> some View {

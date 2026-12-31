@@ -205,6 +205,9 @@ class ConsoleInput final : public hid::IInputDriver {
     if (in_system_menu) trigger_menu.Pause();
     else menu = trigger_menu.Read(Place(*slot), state.buttons, state.trigger[0], state.trigger[1], TriggerMenu::Clock::now());
     if (menu.try_buzz) slot->feel.Try(TriggerFeel::Clock::now());
+    if (menu.try_rumble) slot->rumble.Try(Rumble::Clock::now());
+    if (!trigger_menu.is_open()) slot->rumble.StopTrying();
+    Vibrate(*slot);  // its strength can have changed, or the sample is over
     Feel(*slot, state, in_system_menu ? TriggerChoice{} : trigger_menu.Now());
     if (in_system_menu) return out;  // believed to mean that the system's own menu has the pad
     if (menu.hidden) return out;  // connected, with nothing pressed
@@ -237,7 +240,8 @@ class ConsoleInput final : public hid::IInputDriver {
     if (!slot) return Gone();
     const console::Vibration speeds{static_cast<u8>(motors.left_motor >> 8), static_cast<u8>(motors.right_motor >> 8)};
     slot->feel.Motors(speeds.large, speeds.small);
-    if (speeds.large != slot->speeds.large || speeds.small != slot->speeds.small) Vibrate(*slot, speeds);
+    slot->rumble.Game(speeds);
+    Vibrate(*slot);
     return Ok();
   }
 
@@ -247,7 +251,8 @@ class ConsoleInput final : public hid::IInputDriver {
     int user = -1, handle = -1;
     u64 id = 0;
     bool connected = false;
-    console::Vibration speeds{};
+    console::Vibration speeds{};  // what the motors have now
+    Rumble rumble;
     TriggerFeel feel;
     console::TriggerEffects effects{};  // what the pad has now, nothing at first
   };
@@ -318,6 +323,7 @@ class ConsoleInput final : public hid::IInputDriver {
     if (result != 0 && console_report.bad_readings++ == 0) std::fprintf(stderr, "[console] the pad could not be read: 0x%08x\n", unsigned(result));
     slot.connected = false;
     slot.speeds = {};
+    slot.rumble = {};
     slot.feel = {};
     slot.effects = {};  // a pad that comes back has none
     trigger_menu.Gone(Place(slot));
@@ -325,6 +331,11 @@ class ConsoleInput final : public hid::IInputDriver {
     return false;
   }
 
+  /// Tells the pad only what changes.
+  void Vibrate(Slot& slot) {
+    const console::Vibration speeds = slot.rumble.At(trigger_menu.Rumble(), Rumble::Clock::now());
+    if (speeds.large != slot.speeds.large || speeds.small != slot.speeds.small) Vibrate(slot, speeds);
+  }
   void Vibrate(Slot& slot, console::Vibration speeds) {
     const int result = scePadSetVibration(slot.handle, &speeds);
     slot.speeds = speeds;

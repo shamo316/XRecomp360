@@ -126,7 +126,7 @@ function switches(game, off = false) {
   const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
   return [check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
     check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)"),
-    el("p", { className: "quiet", textContent: "DualSense triggers: in the game, hold L1 + R1 + touchpad." })];
+    el("p", { className: "quiet", textContent: "DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad." })];
 }
 
 /** The add-ons (DLC) that go into the .pkg. Windows has no window that takes files and folders together, so there are two buttons. */

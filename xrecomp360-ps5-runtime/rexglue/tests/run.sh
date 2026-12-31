@@ -30,6 +30,8 @@ clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/shader_copies.cpp" 
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/trigger_feel.cpp" -o "$WORK/tf"
 clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$HERE/tests/trigger_menu.cpp" -o "$WORK/tm"
 "$WORK/tm" "$WORK/tm-files"
+clang++-20 -std=c++23 -O2 -Wall -Wextra -Werror "$HERE/tests/rumble.cpp" -o "$WORK/ru"
+"$WORK/ru"
 "$WORK/tf"
 "$WORK/rf"
 cmake -S "$HERE/app" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \

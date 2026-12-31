@@ -16,5 +16,5 @@ struct ConsoleReport {
   std::atomic<unsigned> trigger_effects, bad_trigger_effects, buzzes;  // how often the triggers got another feel, and how often that was a buzz
 };
 extern ConsoleReport console_report;
-/// How L2 and R2 push back, and the overlay that changes it. Off at first. Set it before the game starts.
+/// How L2 and R2 push back, how strong the rumble is, and the overlay that changes both. At first the triggers are off and the rumble is the game's own. Set it before the game starts.
 extern TriggerMenu trigger_menu;

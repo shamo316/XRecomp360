@@ -5,7 +5,7 @@
 // The file also has the line of settings.txt that counted when it was written. If the .pkg or an update brings another line, that one is newer and the file goes.
 // The app writes no such line since v0.6.1, so a missing one says nothing: what was chosen in the game goes on counting.
 //
-// A second small file says that the message about the overlay was shown for this game.
+// The strength of the rumble is in a second small file, and a third one says that the message about the overlay was shown for this game.
 #pragma once
 #include <unistd.h>
 
@@ -52,6 +52,15 @@ inline std::optional<TriggerFile> ReadTriggerFile(std::string_view text) {
   return file;
 }
 
+inline std::string WriteRumbleFile(uint8_t strength) { return std::string("XRecomp360 rumble 1\nstrength ") + char('0' + strength) + "\nend\n"; }
+/// Nothing if it is not exactly such a file.
+inline std::optional<uint8_t> ReadRumbleFile(std::string_view text) {
+  for (uint8_t strength = 0; strength <= 8; ++strength) {
+    if (text == WriteRumbleFile(strength)) return strength;
+  }
+  return std::nullopt;
+}
+
 class SavedTriggers {
  public:
   using Report = std::function<void(const std::string&)>;
@@ -88,27 +97,29 @@ class SavedTriggers {
   enum class Result { kSame, kSaved, kFailed };
   Result Save(const TriggerSetting& setting) {
     if (setting == saved_) return Result::kSame;
-    MakeFolder();
-    const std::string text = WriteTriggerFile(setting, line_);
-    const std::filesystem::path next = file_.string() + ".new";
-    std::string step = "written";
-    bool good = Put(next, text);
-    if (good) {
-      step = "put in its place";
-      good = Rename(next, file_);
-      // The console can refuse to put a file in the place of another one.
-      if (!good) std::remove(file_.c_str()), good = Rename(next, file_);
-      if (!good) good = Put(file_, text);
-    }
-    const int why = errno;
-    std::remove(next.c_str());
-    if (!good) {
-      report_("Triggers: " + file_.string() + " is not " + step + ", " + std::strerror(why));
-      return Result::kFailed;
-    }
-    std::error_code error;
-    std::filesystem::permissions(file_, std::filesystem::perms(0666), error);
+    if (!Write(file_, WriteTriggerFile(setting, line_), "Triggers: ")) return Result::kFailed;
     saved_ = setting;
+    return Result::kSaved;
+  }
+
+  /// The strength of the rumble has a file of its own. Programs from before it was there refuse a file for the triggers with a line that they do not know.
+  /// It does not go by the line in settings.txt, which is only about the triggers.
+  uint8_t LoadRumble() {
+    const std::string file = RumbleFile();
+    std::string text;
+    saved_rumble_ = kGameRumble;
+    if (!Get(file, text) && !(errno == ENOENT && Get(file + ".new", text) && ReadRumbleFile(text))) {
+      if (errno != ENOENT) report_("Rumble: " + file + " cannot be read, " + std::strerror(errno));
+      return saved_rumble_;
+    }
+    const auto strength = ReadRumbleFile(text);
+    if (!strength) report_("Rumble: what was changed in the game before is damaged, so it is as strong as the game wants it");
+    return saved_rumble_ = strength.value_or(kGameRumble);
+  }
+  Result SaveRumble(uint8_t strength) {
+    if (strength == saved_rumble_) return Result::kSame;
+    if (!Write(RumbleFile(), WriteRumbleFile(strength), "Rumble: ")) return Result::kFailed;
+    saved_rumble_ = strength;
     return Result::kSaved;
   }
 
@@ -137,7 +148,31 @@ class SavedTriggers {
   static inline int (*rename_file)(const char*, const char*) = nullptr;
 
  private:
+  std::string RumbleFile() const { return std::filesystem::path(file_).replace_extension(".rumble").string(); }
   std::string Hint() const { return std::filesystem::path(file_).replace_extension(".hint").string(); }
+  /// Puts a whole new file in the place of the old one. The report begins with what.
+  bool Write(const std::filesystem::path& file, const std::string& text, const std::string& what) {
+    MakeFolder();
+    const std::filesystem::path next = file.string() + ".new";
+    std::string step = "written";
+    bool good = Put(next, text);
+    if (good) {
+      step = "put in its place";
+      good = Rename(next, file);
+      // The console can refuse to put a file in the place of another one.
+      if (!good) std::remove(file.c_str()), good = Rename(next, file);
+      if (!good) good = Put(file, text);
+    }
+    const int why = errno;
+    std::remove(next.c_str());
+    if (!good) {
+      report_(what + file.string() + " is not " + step + ", " + std::strerror(why));
+      return false;
+    }
+    std::error_code error;
+    std::filesystem::permissions(file, std::filesystem::perms(0666), error);
+    return true;
+  }
   void MakeFolder() const {
     std::error_code error;
     const auto folder = file_.parent_path();
@@ -173,6 +208,7 @@ class SavedTriggers {
   std::string line_;
   Report report_;
   TriggerSetting saved_;
+  uint8_t saved_rumble_ = kGameRumble;
 };
 
 /// When the message about the overlay may come: ten seconds after the game's pictures have begun, and not close to another message. Ask ten times a second.
