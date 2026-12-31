@@ -1,11 +1,12 @@
-"""Draws the picture for the PS5 library: what the game has, with its name in large letters (GameTile of the Mac app)."""
+"""Draws the picture for the PS5 library: what the game has, and on wish its name in large letters (GameTile of the Mac app)."""
 import io, os
 
 SIDE = 512
 FONTS = (os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "Fonts", "arialbd.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf")
 
 
-def draw(title, picture, icon, target):
+def draw(title, picture, icon, target, named):
+    """Without a picture the name is always there, because the tile would be empty."""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     def opened(data):
@@ -20,6 +21,9 @@ def draw(title, picture, icon, target):
         left, top = (image.width - SIDE) // 2, (image.height - SIDE) // 2
         return image.crop((left, top, left + SIDE, top + SIDE))
     picture, icon = opened(picture), opened(icon)
+    if not named and (picture or icon):
+        fill(picture or icon).save(target, "PNG")  # the small one looks soft, but it fills the tile like every other game's picture
+        return
     canvas, area = Image.new("RGB", (SIDE, SIDE), (15, 20, 36)), (28, SIDE - 56, 28)  # from the top, height, left
     if picture:
         canvas = fill(picture)

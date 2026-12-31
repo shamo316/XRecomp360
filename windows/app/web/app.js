@@ -116,16 +116,17 @@ function newGame(game) {
   return el("div", { className: "game" }, name, ...game.path.map(path => el("p", { className: "quiet path", textContent: path })),
     game.missing.length ? el("p", { className: "warn", textContent: `This game has ${game.discs} discs. Disc ${game.missing.join(" and ")} is missing. Choose it too, or the game stops when it asks for it.` }) : null, notes(game.notes),
     addOns(game),
-    ...switches(game),
+    ...switches(game, false, true),
     el("div", { className: "row" }, el("span", { className: "quiet", textContent: `${game.app_id}, ${game.file}` }), game.earlier && !game.refusal ? updateButton(game) : null, removeButton(game)),
-    game.earlier && !game.refusal ? el("p", { className: "quiet", textContent: "Start makes a whole new .pkg. Make Update brings the repair and the switches to the game that is on your PS5." }) : null);
+    game.earlier && !game.refusal ? el("p", { className: "quiet", textContent: "Start makes a whole new .pkg, which the title on the icon needs. Make Update brings the repair and the other switches to the game that is on your PS5." }) : null);
 }
 
-/** The switches of a game, on the pages Make .pkg and Game Updates. */
-function switches(game, off = false) {
-  const check = (field, text) => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", {}, box, text); };
+/** The switches of a game, on the pages Make .pkg and Game Updates. A small update cannot change the icon, so only Make .pkg has that one. */
+function switches(game, off = false, forPackage = false) {
+  const check = (field, text, title = "") => { const box = el("input", { type: "checkbox", checked: game[field], disabled: off, "data-id": field + game.id, onchange: () => act("edit", { id: game.id, [field]: box.checked }) }); return el("label", { title }, box, text); };
   return [check("buttons", "Show PS5 buttons in place of Xbox buttons"), check("hold", "Hold at 30 pictures a second, only for a game that runs too fast on the PS5"),
     check("sharp", "Sharper picture (experimental), more work for the PS5’s graphics"), check("edges", "Smoother edges (experimental)"),
+    ...(forPackage ? [check("named", "Game title on the PS5 home screen icon", "Off lets the game’s own picture fill the icon. The PS5 still shows the title when the game is selected. A game without a picture always gets its title.")] : []),
     el("p", { className: "quiet", textContent: "DualSense triggers and rumble: in the game, hold L1 + R1 + touchpad." })];
 }
 

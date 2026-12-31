@@ -346,6 +346,20 @@ def main():
         first_made = gameversion.of(good.app_id)
         check(first_made == {**gameversion.following(version(), None), "finished": first_made["finished"]} and number_in(result) == first_made["number"] == param["contentVersion"], f"the version number in the package: {number_in(result)}, {gameversion.text(first_made)}")
         check(open(f"{good.app}/settings.txt").read() == "runtime.protect_zero=false\n", "the settings in the app")
+        # The icon in the app, for a game that has a picture. The choice reaches it, and a made-up game without one gets its title.
+        def icons(picture):
+            real, packager.card, found = packager.card, lambda *_: {"title": None, "icon": picture, "picture": None}, []
+            for good.data["names_icon"] in (False, True):
+                packager.Packager(good, Job(), lambda *_: None, os.path.join(work, "out")).finish_app(number_in(result))
+                with open(f"{good.app}/sce_sys/icon0.png", "rb") as f:
+                    found.append(f.read())
+            packager.card = real
+            del good.data["names_icon"]
+            return found
+        with open(f"{good.app}/sce_sys/icon0.png", "rb") as f:
+            packed = f.read()
+        plain, named = icons(packed)
+        check(plain != named and len({packed, *icons(None)}) == 1, "the icon has the title when it is chosen, and always without a picture")
         print("     steps:", [value for kind, value in events if kind == "step"], "notes:", notes)
         # Clean up, as on the Settings page. Everything that is not named there has to stay, and the game has to become the same package again.
         def tree(folder):

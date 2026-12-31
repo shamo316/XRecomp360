@@ -123,6 +123,18 @@ assert app.about_updates(first, entry)["finished_at"] == 600 and not app.about_u
 server.NATIVE = was
 del app.config["output"]
 
+server.tools.is_ready = lambda: True  # the runtime is only in the finished app
+# The title on the icon is off for every game, also for one of an earlier version, and the choice is kept without a line in settings.txt.
+app.queue = [{"id": first.id, "state": "new", "error": None, "notes": [], "result": None}]
+assert "names_icon" not in first.data and app.state()["queue"][0]["named"] is False
+for chosen in (True, False, True):
+    app.act("edit", {"id": first.id, "named": chosen})
+    again = next(p for p in library.projects() if p.id == first.id)
+    assert app.state()["queue"][0]["named"] is chosen and again.names_icon is chosen and not again.settings, "after a restart"
+app.act("edit", {"id": first.id, "sharp": True})
+app.act("edit", {"id": first.id, "sharp": False})
+assert next(p for p in library.projects() if p.id == first.id).names_icon, "another switch leaves it alone"
+
 app.queue = [{"id": p.id, "state": "waiting", "error": None, "notes": [], "result": None} for p in (first, second)]
 with contextlib.redirect_stderr(io.StringIO()):
     app.changed()
@@ -137,7 +149,6 @@ json.dumps(app.save_error)
 is_full[0] = False
 app.save()
 assert app.save_error is None
-server.tools.is_ready = lambda: True  # the runtime is only in the finished app
 with zipfile.ZipFile(app.report()) as z:
     assert f"  A, title ID 00000001, a, {first.app_id}\n" in z.read("about.txt").decode(), "the report names the games"
 shutil.rmtree(state)

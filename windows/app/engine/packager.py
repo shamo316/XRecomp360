@@ -690,7 +690,7 @@ class Packager:
         game = os.path.join(p.app, "game")
         found = card(self.job, game, executable(game) or "default.xex")
         try:
-            tile.draw(p.name, found["picture"], found["icon"], os.path.join(p.app, "sce_sys/icon0.png"))
+            tile.draw(p.name, found["picture"], found["icon"], os.path.join(p.app, "sce_sys/icon0.png"), p.names_icon)
         except Exception as error:  # the program's own picture stays
             self.note("warning", f"The picture for the PS5 library could not be drawn: {error}.")
 

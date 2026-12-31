@@ -68,6 +68,11 @@ class Project:
         return self.name
 
     @property
+    def names_icon(self):
+        """Whether the title stands on the picture in the PS5 library. It is not in settings.txt, because the program on the console has no use for it."""
+        return bool(self.data.get("names_icon"))
+
+    @property
     def package_name(self):
         """[Game name]-[X360]-[PPSA90123].pkg, as on the Mac."""
         return f"[{disc.file_name(self.data['name'])}]-[X360]-[{self.data['app_id']}].pkg"
