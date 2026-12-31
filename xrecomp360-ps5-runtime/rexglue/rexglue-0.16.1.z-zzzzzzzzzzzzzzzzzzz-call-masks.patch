@@ -1,0 +1,58 @@
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -800,6 +800,8 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
+     return;
+   }
+   OnHostRead(ptr, count * sizeof(u32));
++  const u64 caller_bin_mask = std::exchange(call_bin_mask_, bin_mask_);
++  const ScopeGuard restore_call_mask([&] { call_bin_mask_ = caller_bin_mask; });
+   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
+   reader.SetWriteOffset(count * sizeof(u32));
+   do {
+@@ -902,7 +904,8 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
+   }
+ 
+   if (packet & 1) {
+-    bool any_pass = (bin_select_ & bin_mask_) != 0;
++    const bool is_call = opcode == PM4_INDIRECT_BUFFER || opcode == PM4_INDIRECT_BUFFER_PFD;
++    bool any_pass = (bin_select_ & (is_call ? call_bin_mask_ : bin_mask_)) != 0;
+     if (!any_pass || opcode == PM4_XE_SWAP) {
+       gpu::vulkan::picture_counts.draws_out_of_tile +=
+           opcode == PM4_DRAW_INDX || opcode == PM4_DRAW_INDX_2;
+@@ -997,11 +1000,13 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
+     case PM4_SET_BIN_MASK_LO: {
+       u32 value = reader->ReadAndSwap<u32>();
+       bin_mask_ = (bin_mask_ & 0xFFFFFFFF00000000ull) | value;
++      call_bin_mask_ = bin_mask_;
+       result = true;
+     } break;
+     case PM4_SET_BIN_MASK_HI: {
+       u32 value = reader->ReadAndSwap<u32>();
+       bin_mask_ = (bin_mask_ & 0xFFFFFFFFull) | (static_cast<u64>(value) << 32);
++      call_bin_mask_ = bin_mask_;
+       result = true;
+     } break;
+     case PM4_SET_BIN_SELECT_LO: {
+@@ -1019,6 +1024,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
+       u64 val_hi = reader->ReadAndSwap<u32>();
+       u64 val_lo = reader->ReadAndSwap<u32>();
+       bin_mask_ = (val_hi << 32) | val_lo;
++      call_bin_mask_ = bin_mask_;
+       result = true;
+     } break;
+     case PM4_SET_BIN_SELECT: {
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -509,6 +509,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+ 
+   u64 bin_select_ = 0xFFFFFFFFull;
+   u64 bin_mask_ = 0xFFFFFFFFull;
++  /**
++   * The mask that decides the calls of the list that is being read: the last one that this list has
++   * set itself, or the one it was called with. D3D sets it once for several calls in a row, and the
++   * lists that they run leave masks of their own in bin_mask_.
++   */
++  u64 call_bin_mask_ = 0xFFFFFFFFull;
+ 
+   Shader* active_vertex_shader_ = nullptr;
+   Shader* active_pixel_shader_ = nullptr;
