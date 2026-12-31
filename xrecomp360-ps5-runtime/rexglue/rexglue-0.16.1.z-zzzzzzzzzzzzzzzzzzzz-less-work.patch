@@ -1,0 +1,267 @@
+--- a/src/gpu/xenos/pipeline/texture/button_icons.h
++++ b/src/gpu/xenos/pipeline/texture/button_icons.h
+@@ -65,6 +65,28 @@ inline ButtonSearchReport button_search;
+ /// When the title's movies name its buttons, one is enough, also beside a word in a wide texture without clear parts.
+ class ButtonIcons {
+  public:
++  /// Some titles fill the same textures again in every picture, and none of them shows a button. One title has more than thirty, and to look at all
++  /// of them each time took several milliseconds per picture on a console. Each texture has one of these.
++  class Rest {
++   public:
++    /// Call for each load. True when it needs no look, which is never the case for a texture that is seldom loaded.
++    bool IsResting(u64 now_ms, u64 texture_number) {
++      in_row_ = now_ms - last_ms_ <= kMostBetween ? in_row_ + 1 : 0;
++      last_ms_ = now_ms;
++      // Not all of them in one picture.
++      return in_row_ > kLeastInRow && (in_row_ + texture_number) % kLookEach != 0;
++    }
++    /// Something in it was changed. The title may write its own button there again with the next picture.
++    void Found() { in_row_ = 0; }
++
++    static constexpr u32 kLeastInRow = 60, kLookEach = 16;
++    static constexpr u64 kMostBetween = 250;
++
++   private:
++    u32 in_row_ = 0;
++    u64 last_ms_ = 0;
++  };
++
+   struct Texture {
+     u32 base_address = 0;  // physical
+     u32 mip_address = 0;
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -525,7 +525,8 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+     ButtonIcons::Pass(texture_key.GetWidth(), texture_key.GetHeight(), texture_key.format);
+   } else if (button_icons_ && base_outdated && !texture_key.scaled_resolve &&
+              texture_key.dimension == xenos::DataDimension::k2DOrStacked &&
+-             texture_key.GetDepthOrArraySize() == 1) {
++             texture_key.GetDepthOrArraySize() == 1 &&
++             !texture.GetButtonRest().IsResting(current_submission_time_, texture.GetUid())) {
+     const auto look_from = std::chrono::steady_clock::now();
+     const ButtonIcons::Ranges changed = button_icons_->Look(
+         {static_cast<u32>(texture_key.base_page) << 12,
+@@ -541,6 +542,7 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
+       texture_counts.longest_button_us = look_us;
+     }
+     if (!changed.empty()) {
++      texture.GetButtonRest().Found();
+       // Also textures that were loaded before are loaded again when they are used the next time.
+       auto watch_lock = GetSharedMemory().AcquireLock();
+       for (const PhysicalRange& range : changed) {
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -257,6 +257,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     }
+     void UpdateAndWatch(const ScopeGuard& watch_lock);
+ 
++    ButtonIcons::Rest& GetButtonRest() { return button_rest_; }
++
+     void WatchCallback(bool is_mip);
+     void SharedPageCallback(bool is_mip);
+ 
+@@ -287,6 +289,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+     }
+ 
+    private:
++    ButtonIcons::Rest button_rest_;
+     TextureCache& texture_cache_;
+ 
+     TextureKey key_;
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -303,6 +303,21 @@ void SharedMemory::ForgetUnusedTitleData() {
+   });
+ }
+ 
++/**
++ * One value of a result. Its size is known to the compiler, so no function is called for it: a game
++ * can get back some megabytes per picture.
++ */
++template <u32 kSize>
++static void GiveBackValue(u8* memory, const u8* result, const u8* old, u8* now) {
++  if (std::memcmp(old, result, kSize) == 0) {
++    return;
++  }
++  std::memcpy(memory, result, kSize);
++  if (now && std::memcmp(now, old, kSize) == 0) {
++    std::memcpy(now, result, kSize);
++  }
++}
++
+ void SharedMemory::GiveBackChanges(u8* destination, u32 start, std::span<const u8> data,
+                                    const TitleData* known) {
+   constexpr u32 kUnit = 4;  // the smallest that a shader writes
+@@ -326,14 +341,27 @@ void SharedMemory::GiveBackChanges(u8* destination, u32 start, std::span<const u
+     }
+     // What the title and the GPU both have now. A copy taken earlier keeps the old data.
+     TitleData::Block* const now = IsRemembered(block) ? &GetRememberedForWrite(block) : nullptr;
+-    for (u32 i = 0; i < size; i += kUnit) {
+-      const u32 unit = std::min(kUnit, size - i);
+-      if (std::memcmp(old->data() + within + i, result + i, unit) == 0) {
++    const u8* const before = old->data() + within;
++    u8* const kept = now ? now->data() + within : nullptr;
++    constexpr u32 kGroup = 8 * kUnit;
++    u32 i = 0;
++    for (; i + kGroup <= size; i += kGroup) {
++      if (std::memcmp(before + i, result + i, kGroup) == 0) {
+         continue;
+       }
+-      std::memcpy(memory + i, result + i, unit);
+-      if (now && std::memcmp(now->data() + within + i, old->data() + within + i, unit) == 0) {
+-        std::memcpy(now->data() + within + i, result + i, unit);
++      for (u32 at_value = i; at_value < i + kGroup; at_value += kUnit) {
++        GiveBackValue<kUnit>(memory + at_value, result + at_value, before + at_value,
++                             kept ? kept + at_value : nullptr);
++      }
++    }
++    for (; i + kUnit <= size; i += kUnit) {
++      GiveBackValue<kUnit>(memory + i, result + i, before + i, kept ? kept + i : nullptr);
++    }
++    if (i < size && std::memcmp(before + i, result + i, size - i) != 0) {
++      const bool is_kept_same = kept && std::memcmp(kept + i, before + i, size - i) == 0;
++      std::memcpy(memory + i, result + i, size - i);
++      if (is_kept_same) {
++        std::memcpy(kept + i, result + i, size - i);
+       }
+     }
+   }
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4433,12 +4433,16 @@ void VulkanCommandProcessor::TakeTitleReads() {
+   const u32 near = GetReadWatchMargin();
+   std::array<u32, 64> reads;
+   const u32 read_count = write_watch_.TakePhysicalReads(reads);
+-  for (u32 i = 0; i < read_count; ++i) {
+-    const u32 at = reads[i] & 0x7FFFFFFF;
+-    const bool is_write = reads[i] != at;
+-    for (auto& [key, watch] : resolve_watches_) {
+-      const u32 start = static_cast<u32>(key >> 32), size = static_cast<u32>(key);
+-      if (watch.is_read || at + near < start || at >= start + size + near) {
++  if (read_count == 0 && resolve_watches_.size() < kMostResults) {
++    return;
++  }
++  // Only once through the results. There can be thousands of them, and they lie far apart.
++  for (auto& [key, watch] : resolve_watches_) {
++    const u32 start = static_cast<u32>(key >> 32), size = static_cast<u32>(key);
++    for (u32 i = 0; i < read_count && !watch.is_read; ++i) {
++      const u32 at = reads[i] & 0x7FFFFFFF;
++      const bool is_write = reads[i] != at;
++      if (at + near < start || at >= start + size + near) {
+         continue;
+       }
+       if (size > kSmallResult) {
+--- a/tests/unit/gpu/button_icons_test.cpp
++++ b/tests/unit/gpu/button_icons_test.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "rex_test.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <cmath>
+ #include <cstdio>
+@@ -339,7 +340,40 @@ REX_TEST_CASE_METHOD(Fixture, "A button with an unusual letter changes for its c
+   CHECK(look(6, OddButton('Y', 32)) == 1);
+ }
+ 
+-REX_TEST_CASE("Buttons that touch each other are found in the cells of a grid", "[gpu]") {
++REX_TEST_CASE("A texture that is loaded in every picture is seldom searched for buttons", "[gpu]") {
++  using Rest = ButtonIcons::Rest;
++  // Loaded now and then, as in a menu: always searched.
++  Rest seldom;
++  for (rex::u64 k = 1; k <= 500; ++k) CHECK_FALSE(seldom.IsResting(k * (Rest::kMostBetween + 1), 3));
++
++  Rest often;
++  rex::u64 now = 1000;
++  for (u32 k = 0; k <= Rest::kLeastInRow; ++k) CHECK_FALSE(often.IsResting(now += 33, 3));
++  u32 looks = 0, resting = 0, longest = 0;
++  for (u32 k = 0; k < 10 * Rest::kLookEach; ++k) {
++    if (often.IsResting(now += 33, 3)) longest = std::max(longest, ++resting);
++    else ++looks, resting = 0;
++  }
++  CHECK(looks == 10);
++  CHECK(longest == Rest::kLookEach - 1);
++
++  // The title writes its own button there again each time, so none may be missed.
++  for (u32 k = 0; k < 300; ++k) {
++    often.Found();
++    CHECK_FALSE(often.IsResting(now += 33, 3));
++  }
++
++  // Many textures are not searched in the same picture.
++  std::array<Rest, 32> many;
++  std::array<u32, 200> searched{};
++  for (u32 k = 0; k < searched.size(); ++k) {
++    now += 33;
++    for (u32 t = 0; t < many.size(); ++t) searched[k] += !many[t].IsResting(now, t + 1);
++  }
++  for (u32 k = Rest::kLeastInRow + 1; k < searched.size(); ++k) CHECK(searched[k] == 2);
++}
++
++TEST_CASE("Buttons that touch each other are found in the cells of a grid", "[gpu]") {
+   const auto sheet = [](const std::string& letters, const std::string& odd, u32 cell, u32 left, u32 top, bool flipped) {
+     std::vector<Rgba> pixels(256 * 128, Rgba{0, 0, 0, 0});
+     for (u32 k = 0; k < letters.size(); ++k) {
+--- a/tests/unit/gpu/late_results_test.cpp
++++ b/tests/unit/gpu/late_results_test.cpp
+@@ -7,7 +7,9 @@
+ 
+ #include "rex_test.h"
+ 
++#include <algorithm>
+ #include <cstring>
++#include <random>
+ #include <vector>
+ 
+ #include <rex/guest.h>
+@@ -177,6 +179,49 @@ TEST_CASE("The title gets only what a shader changed", "[gpu]") {
+   CHECK(memory[48] == 9);
+ }
+ 
++TEST_CASE("Results of any place and size change the same as value by value", "[gpu]") {
++  rex::test::ReleaseTestMemory();
++  FakeTitleContext title(rex::test::GetTestMemory());
++  Copied shared(title);
++  const rex::u32 page_size = 1u << shared.GetPageSizeLog2(), start = 0x100000;
++  const rex::u32 length = 4 * page_size;
++  rex::u8* const memory = At(title, start, length);
++  std::mt19937 random(1);
++  for (rex::u32 round = 0; round < 60; ++round) {
++    static_cast<rex::IPhysicalWriteListener&>(shared).OnPhysicalWrite({start, length}, true);
++    for (rex::u32 i = 0; i < length; ++i) {
++      memory[i] = static_cast<rex::u8>(random());
++    }
++    const std::vector<rex::u8> before(memory, memory + length);
++    shared.RememberTitleData(start, length);
++    REQUIRE(shared.RequestRange(start, length));
++    const auto known = shared.TakeTitleData(start, length);
++    REQUIRE(known);
++
++    const rex::u32 at = (random() % 3000) * 4, size = 1 + random() % (length - at);
++    const rex::u32 one_of = round % 3 == 0 ? 1 : round % 3 == 1 ? 3 : 200;
++    std::vector<rex::u8> result(before.begin() + at, before.begin() + at + size);
++    for (rex::u32 i = 0; i < size; i += 4) {
++      if (random() % one_of == 0) {
++        result[i + random() % std::min(4u, size - i)] ^= 1 + random() % 255;
++      }
++    }
++    // The title goes on writing in the meantime.
++    for (rex::u32 i = 0; i < 500; ++i) {
++      memory[random() % length] ^= 1;
++    }
++    std::vector<rex::u8> expected(memory, memory + length);
++    for (rex::u32 i = 0; i < size; i += 4) {
++      const rex::u32 value = std::min(4u, size - i);
++      if (std::memcmp(&result[i], &before[at + i], value) != 0) {
++        std::memcpy(&expected[at + i], &result[i], value);
++      }
++    }
++    shared.GiveBackChanges(memory + at, start + at, result, known.get());
++    CHECK(std::memcmp(memory, expected.data(), length) == 0);
++  }
++}
++
+ TEST_CASE("A result of which nothing is remembered is given back whole", "[gpu]") {
+   rex::test::ReleaseTestMemory();
+   FakeTitleContext title(rex::test::GetTestMemory());
